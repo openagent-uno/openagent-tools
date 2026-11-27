@@ -111,6 +111,36 @@ def test_recorded_catalog_matches_the_complete_materialized_contract():
         assert recorded[manifest.name] == contract_payload(manifest)
 
 
+def test_fallback_manifests_never_declare_less_effect_than_the_recorded_catalog():
+    """A host may admit a principal to read-only tools by these declarations."""
+    from openagent_device_tools.sidecars import FALLBACK_MANIFESTS
+
+    risk = {"read_only": 0, "idempotent": 1, "mutating": 2}
+    recorded = {manifest.name: manifest for manifest in (COMPUTER_CONTROL_MANIFEST, AGENT_IN_CHROME_MANIFEST)}
+    compared = 0
+    for fallback in FALLBACK_MANIFESTS:
+        for tool in fallback.tools:
+            authoritative = recorded[fallback.name].tool(tool.name)
+            if authoritative is None:
+                continue
+            probes = [{}]
+            for rules in (tool.classification_by_argument, authoritative.classification_by_argument):
+                probes += [{argument: value} for argument, values in rules.items() for value in values]
+            for arguments in probes:
+                declared = risk[tool.classification_for(arguments).value]
+                assert declared >= risk[authoritative.classification_for(arguments).value], (tool.name, arguments)
+                compared += 1
+    assert compared > 20
+    browser = {tool.name: tool for tool in FALLBACK_MANIFESTS[1].tools}
+    # Each of these changes browser state for some argument, so none is a proven read.
+    for name in ("tabs_context_mcp", "read_console_messages", "read_network_requests"):
+        assert browser[name].classification.value == "mutating"
+    desktop = {tool.name: tool for tool in FALLBACK_MANIFESTS[0].tools}["computer"]
+    assert desktop.classification_for({"action": "get_screenshot"}).value == "read_only"
+    assert desktop.classification_for({"action": "type"}).value == "mutating"
+    assert desktop.classification_for({}).value == "mutating"
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("name", ["computer-control", "agent-in-chrome"])
 async def test_actual_mcp_sdk_catalog_matches_advertised_snapshot_exactly(name):

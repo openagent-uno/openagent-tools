@@ -170,6 +170,8 @@ AGENT_IN_CHROME_MANIFEST = ServerManifest(
             "tabs_context_mcp",
             "List available browser tabs.",
             {"createIfEmpty": {"type": "boolean"}},
+            # Creates a tab when asked to, so it is never a proven read.
+            mutating=True,
         ),
         _chrome_tool("tabs_create_mcp", "Open a blank tab.", {}, mutating=True),
         _chrome_tool(
@@ -236,6 +238,8 @@ AGENT_IN_CHROME_MANIFEST = ServerManifest(
                 "clear": {"type": "boolean"},
             },
             ["tabId"],
+            # `clear` discards captured state.
+            mutating=True,
         ),
         _chrome_tool(
             "read_network_requests",
@@ -247,6 +251,7 @@ AGENT_IN_CHROME_MANIFEST = ServerManifest(
                 "clear": {"type": "boolean"},
             },
             ["tabId"],
+            mutating=True,
         ),
         _chrome_tool(
             "resize_window",
@@ -356,6 +361,10 @@ def _authoritative_catalog(base: ServerManifest) -> ServerManifest:
         return base
 
 
+# The hand-written manifests above serve only a checkout whose recorded catalog
+# is missing. A host may admit a principal to read-only tools by these
+# classifications, so they are never looser than the recorded ones.
+FALLBACK_MANIFESTS = (COMPUTER_CONTROL_MANIFEST, AGENT_IN_CHROME_MANIFEST)
 COMPUTER_CONTROL_MANIFEST = _authoritative_catalog(COMPUTER_CONTROL_MANIFEST)
 AGENT_IN_CHROME_MANIFEST = _authoritative_catalog(AGENT_IN_CHROME_MANIFEST)
 

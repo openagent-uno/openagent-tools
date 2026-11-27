@@ -70,6 +70,13 @@ not permit an adapter or branch for a particular embedding application.
 
 `ToolManifest` declares schema and conservative effect classification;
 `ToolResult` retains full content, structured output, metadata and errors.
+A host may admit a principal to read-only tools on the strength of that
+classification, and a capability host can refuse any call above a ceiling the
+gateway passes with it. Classify a tool by the most consequential thing any
+argument can make it do. Declare `classification_by_argument` only for a string
+argument whose listed values are reads. The hand-written sidecar manifests
+serve only a checkout without the recorded catalog and are never looser than
+it ([regression](../tests/test_device_tools.py)).
 Preserve uncertain mutation outcomes rather than choosing another executor or
 replaying a write. Device consent, process generation and current capability
 catalog must still match when publishing a result. Host-owned authorization
