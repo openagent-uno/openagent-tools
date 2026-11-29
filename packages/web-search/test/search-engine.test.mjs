@@ -10,6 +10,33 @@ const hit = {
   timestamp: '2026-09-01T00:00:00.000Z',
 };
 
+test('Brave citations recover destinations behind wrapped result links', () => {
+  const engine = new SearchEngine();
+  const results = engine.parseBraveResults(`
+    <div data-type="web">
+      <a href="/go/v1#wrapped">
+        <cite class="snippet-url">https://example.org <span>› docs › getting-started</span></cite>
+        <div class="search-snippet-title">Getting started</div>
+      </a>
+      <a href="https://example.net/related">Related link</a>
+      <p class="snippet-content">Introduction to the documentation.</p>
+    </div>
+    <div data-type="web">
+      <a href="/go/v1#wrapped">
+        <cite class="snippet-url">https://www.example.net <span>› articles › …</span></cite>
+        <div class="search-snippet-title">Public articles</div>
+      </a>
+    </div>
+    <div class="result"><h2><a href="https://example.com/direct">Direct link</a></h2></div>
+  `, 5);
+  assert.deepEqual(results.map(({ title, url }) => [title, url]), [
+    ['Getting started', 'https://example.org/docs/getting-started'],
+    ['Public articles', 'https://www.example.net/'],
+    ['Direct link', 'https://example.com/direct'],
+  ]);
+  assert.equal(results[0].description, 'Introduction to the documentation.');
+});
+
 test('later empty or failed engines cannot erase earlier search results', async () => {
   const previousForce = process.env.FORCE_MULTI_ENGINE_SEARCH;
   const previousQuality = process.env.ENABLE_RELEVANCE_CHECKING;

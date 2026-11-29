@@ -734,14 +734,20 @@ export class SearchEngine {
           '.snippet-title a'       // Snippet title
         ];
         
-        let title = '';
-        let url = '';
+        const $mainTitle = $element.find('.search-snippet-title').first();
+        const $mainLink = $mainTitle.closest('a[href]');
+        let title = $mainTitle.text().trim();
+        let url = this.braveResultUrl(
+          $mainLink.attr('href') ?? '',
+          $mainLink.find('cite.snippet-url').first().text(),
+        );
         
         for (const titleSelector of titleSelectors) {
+          if (title && url) break;
           const $titleElement = $element.find(titleSelector).first();
           if ($titleElement.length) {
             title = $titleElement.text().trim();
-            url = $titleElement.attr('href') || '';
+            url = this.braveResultUrl($titleElement.attr('href') ?? '', '');
             console.log(`[SearchEngine] Brave found title with ${titleSelector}: "${title}"`);
             if (title && url && url.startsWith('http')) {
               break;
@@ -776,11 +782,11 @@ export class SearchEngine {
           }
         }
         
-        if (title && url && this.isValidSearchUrl(url)) {
+        if (title && url && !results.some((result) => result.url === url)) {
           console.log(`[SearchEngine] Brave found: "${title}" -> "${url}"`);
           results.push({
             title,
-            url: this.cleanBraveUrl(url),
+            url,
             description: snippet || 'No description available',
             fullContent: '',
             contentPreview: '',
@@ -984,18 +990,21 @@ export class SearchEngine {
     return url;
   }
 
-  private cleanBraveUrl(url: string): string {
-    // Brave URLs are usually direct, but check for any redirect patterns
-    if (url.startsWith('//')) {
-      return 'https:' + url;
+  private braveResultUrl(href: string, citation: string): string {
+    const wrapped = href.startsWith('/go/v1#');
+    const [destination, ...path] = wrapped ? citation.split('›').map((part) => part.trim()) : [href];
+    const candidate = destination.startsWith('//') ? 'https:' + destination : destination;
+    try {
+      const url = new URL(candidate);
+      if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return '';
+      if (wrapped && path.length && path.every((part) =>
+        /^[\w~.!$&'()+,;=:@%-]+$/.test(part) && !['.', '..'].includes(part) && !part.includes('...'))) {
+        url.pathname = url.pathname.replace(/\/$/, '') + '/' + path.join('/');
+      }
+      return url.href;
+    } catch {
+      return '';
     }
-    
-    // If it's already a full URL, return as-is
-    if (url.startsWith('http://') || url.startsWith('https://')) {
-      return url;
-    }
-    
-    return url;
   }
 
   private cleanBingUrl(url: string): string {

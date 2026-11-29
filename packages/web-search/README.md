@@ -1,5 +1,13 @@
 # Web Search MCP
 
+Brave results use the primary result heading and link. When Brave displays a
+redirect wrapper, the tool uses the public destination shown in the result's
+citation. A truncated path falls back to the destination origin.
+
+Hosts can import `fetchPublicPage` from `openagent-web-search-mcp/dist/url-guard.js`
+to retrieve public HTTP responses. Pass Axios request options for response
+format, size and time limits. The guard controls DNS, redirects and proxy settings.
+
 Independent MCP server. Install the published package, provision Chromium explicitly with `npm run install-browser` when using browser-backed engines, then run `openagent-web-search-mcp`. Package installation does not download browsers or start listeners.
 
 Browser-backed search and page extraction share the same Chromium executable resolver: `OPENAGENT_CHROME_BINARY`, then `CHROME_PATH`, then a supported system Chrome/Chromium installation, then Playwright's managed Chromium. The pool defaults to Chromium. Use `BROWSER_TYPES=chromium` for an explicitly Chromium-only runtime; additional engines run only when configured and separately provisioned. Firefox/WebKit never receive the Chrome executable path. Installations do not download browsers automatically.
