@@ -181,6 +181,15 @@ class ShellServer:
             raise HostError("tool_not_found", f"shell has no tool {tool!r}")
         return await handler(args)
 
+    async def activity(self) -> dict[str, Any]:
+        """Background shells still running: work kept on purpose.
+
+        A host that stops idle machines reads this and keeps the machine
+        running while any of them is alive."""
+        async with self._guard:
+            running = sum(1 for job in self._background.values() if job.shell.is_running)
+        return {"kept": running, "kind": "background_shell"}
+
     async def close(self) -> None:
         async with self._guard:
             jobs = list(self._background.values())

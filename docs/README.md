@@ -60,6 +60,12 @@ composes these packages through its `openagent-host-tools` compatibility facade.
 See [extraction provenance](provenance.json). MCP names and result envelopes,
 shell completion events, sidecar sources and signing identifiers are preserved.
 
+The shell server's optional `activity()` reports its running background shells
+(`{"kept": n, "kind": "background_shell"}`). A capability host that stops idle
+machines reads it through `CapabilityHost.activity()` and keeps a machine
+running while any of them is alive, so work started with
+`run_in_background=True` is not interrupted by an idle release.
+
 See [verification](verification.md) for package installation checks and the
 explicit limits of native/platform qualification. Build wheels with
 `python packaging/build.py --out /absolute/artifact-directory`.
@@ -110,6 +116,11 @@ select the required tool wheels explicitly and obtain `openagent-core`, modules,
 capability-host and standalone composition packages from their own release
 manifests. Do not mix earlier integration wheelhouses that contain packages with
 the same beta version but different builds.
+
+Tools beta 10 publishes shell `1.0.0b6`. The shell server reports its running
+background shells through `activity()`, so a host that releases idle machines
+keeps one running while such a shell is alive. The other wheels are reused byte
+for byte from Tools beta 9.
 
 Tools beta 9 publishes filesystem `1.0.0b4`. Filesystem reads and attachments
 bound the bytes read from one open regular file and report a distinct macOS
