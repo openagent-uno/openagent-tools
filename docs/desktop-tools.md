@@ -38,6 +38,16 @@ command and call `qualify()` before advertising it. `stream_options` and
 only a packaged artifact qualified for the current platform and verifies its
 SHA-256. It returns no command when that platform is absent.
 
+## Host helper startup
+
+`HostProcessBridge` waits up to 60 seconds for the helper's `initialize` reply.
+A frozen, signed helper may need operating-system signature checks and a cold
+interpreter start; every later control request keeps the 10-second bound.
+Hosts may pass `{ initializeTimeoutMs }` as the fourth constructor argument.
+It must be finite, positive and at most 300000 (five minutes); other values
+throw `RangeError` before any process starts. A helper that does not answer in
+time fails with `host_tools_timeout` and is retired, never left serving.
+
 ## Artifacts and qualification
 
 `packages/desktop-tools/native/manifest.json` is the canonical version/hash

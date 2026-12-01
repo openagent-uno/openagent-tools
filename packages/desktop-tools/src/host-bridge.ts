@@ -5,6 +5,10 @@ import { type ClientToolCall, CapabilityProtocolError } from "./protocol";
 
 const CONTROL_PROTOCOL = "openagent-host-tools/1";
 const RESPONSE_TIMEOUT_MS = 10_000;
+// A frozen, signed helper may need operating-system signature checks and a
+// cold interpreter start before it can answer initialize.
+const INITIALIZE_TIMEOUT_MS = 60_000;
+const MAX_INITIALIZE_TIMEOUT_MS = 300_000;
 const MAX_LINE_BYTES = 96 * 1024 * 1024;
 
 export interface HostToolsLaunch {
@@ -14,6 +18,11 @@ export interface HostToolsLaunch {
   env?: NodeJS.ProcessEnv;
   source: "override" | "packaged" | "development" | "path";
   unavailableReason?: string;
+}
+
+export interface HostProcessBridgeOptions {
+  /** Bound for the helper's initialize reply; default 60 s, at most 5 min. */
+  initializeTimeoutMs?: number;
 }
 
 interface Pending {
@@ -37,14 +46,20 @@ export class HostProcessBridge {
     Promise<void>
   >();
   private retiring = new Set<Promise<void>>();
+  private readonly initializeTimeoutMs: number;
 
   constructor(
     private readonly launch: HostToolsLaunch | (() => Promise<HostToolsLaunch>),
     private readonly certifiedAccount: () => Promise<string>,
     private readonly browserScope?: string,
+    options: HostProcessBridgeOptions = {},
   ) {
     if (browserScope !== undefined && !/^[a-f0-9]{64}$/.test(browserScope))
       throw new Error("invalid_browser_scope");
+    const timeout = options.initializeTimeoutMs ?? INITIALIZE_TIMEOUT_MS;
+    if (!Number.isFinite(timeout) || timeout <= 0 || timeout > MAX_INITIALIZE_TIMEOUT_MS)
+      throw new RangeError("initialize timeout must be finite, positive and at most five minutes");
+    this.initializeTimeoutMs = timeout;
   }
 
   async start(
@@ -119,7 +134,7 @@ export class HostProcessBridge {
           protocol: CONTROL_PROTOCOL,
           principal: this.principal,
         },
-        RESPONSE_TIMEOUT_MS,
+        this.initializeTimeoutMs,
         child,
       );
       this.supportsResources =

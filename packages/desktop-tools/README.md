@@ -8,7 +8,9 @@ access. It defines no account, enrollment, UI or sharing policy.
 Native desktop requests use the versioned `openagent-desktop/1` adapter of the
 canonical computer-control sidecar (`--desktop-stdio`). File and shell execution
 and native/browser resource ownership are implemented here, never copied into
-hosts. `stop` retires only owned processes; uncertain mutations are not replayed.
+hosts. `stop` retires only owned processes; uncertain mutations are not replayed. The host
+bridge allows a cold helper 60 s to initialize (`initializeTimeoutMs`, at most
+five minutes); later control requests keep 10 s.
 
 Live screen capture uses an owned H.264 encoder process and a browser-only
 `/video` decoder. Optional `/electron-video`, `/video-preload` and
