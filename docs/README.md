@@ -117,10 +117,11 @@ capability-host and standalone composition packages from their own release
 manifests. Do not mix earlier integration wheelhouses that contain packages with
 the same beta version but different builds.
 
-Tools beta 10 publishes shell `1.0.0b6`. The shell server reports its running
-background shells through `activity()`, so a host that releases idle machines
-keeps one running while such a shell is alive. The other wheels are reused byte
-for byte from Tools beta 9.
+Tools beta 10 publishes shell `1.0.0b6` and execution `1.0.0b6`. The shell
+server reports its running background shells through `activity()`, so a host
+that releases idle machines keeps one running while such a shell is alive.
+Execution changes only its exact shell requirement. The other wheels are reused
+byte for byte from Tools beta 9.
 
 Tools beta 9 publishes filesystem `1.0.0b4`. Filesystem reads and attachments
 bound the bytes read from one open regular file and report a distinct macOS
