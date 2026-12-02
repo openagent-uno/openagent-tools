@@ -30,3 +30,8 @@ browser limits and owned context cleanup remain unchanged.
 one-fetch metadata/body consistency, legacy text/truncation, entities, absent
 titles, rendered metadata and blocked-address refusal. Source tests do not
 qualify a receiving host or an agent's final answer.
+
+## Release 1.0.0-beta.5
+
+The published package uses Zod 4 and updated transitive dependencies. The
+web-search and extraction tool schemas retain the existing input contract.
