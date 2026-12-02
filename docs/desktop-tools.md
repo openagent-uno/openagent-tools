@@ -74,3 +74,12 @@ entries with immutable upstream source revisions. Windows builds statically link
 the CRT; runtime discovery must not depend on a build machine’s installed
 redistributable. Each target must pass an actual native protocol launch. Local qualification, signed release
 artifacts and physical remote-device acceptance remain separate evidence.
+
+
+## Desktop SDK 0.1.1
+
+The desktop SDK allows up to 60 seconds for helper initialization by default.
+The ordinary request timeout stays at 10 seconds. The initialization bound can
+be configured up to five minutes. The native programs, their manifests and
+their signatures are carried forward byte for byte from the qualified 0.1.0
+package. This SDK update changes the TypeScript process bridge.
