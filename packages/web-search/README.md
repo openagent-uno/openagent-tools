@@ -35,3 +35,116 @@ qualify a receiving host or an agent's final answer.
 
 The published package uses Zod 4 and updated transitive dependencies. The
 web-search and extraction tool schemas retain the existing input contract.
+
+## Image responses (1.0.0-beta.6)
+
+`get-single-web-page-content` now decides what a response is from its bytes.
+The HTTP body is read as bytes from the same guarded fetch used for pages —
+public-address pre-check, pinned DNS lookup and per-hop redirect validation —
+and is never fetched a second time.
+
+| Response body | Tool result |
+| --- | --- |
+| JPEG, PNG, GIF or WebP magic, within the image limits | A text block (`Image from`, `MIME Type`, `Size`) followed by an MCP image block: `{type: "image", data: <base64>, mimeType}` |
+| Supported image above `MAX_IMAGE_BYTES` | `UnsupportedContentError`, code `image_too_large` |
+| Supported image with a side above `MAX_IMAGE_SIDE` or an area above `MAX_IMAGE_PIXELS` | `UnsupportedContentError`, code `image_dimensions_exceeded` |
+| Supported magic whose header has no readable, non-zero dimensions | `UnsupportedContentError`, code `image_malformed` |
+| Other binary: a non-textual `Content-Type` (for example `application/pdf`, `image/avif`), or NUL bytes in the first 4,096 bytes | `UnsupportedContentError`, code `unsupported_binary` |
+| Any body above `MAX_RESPONSE_BYTES` | `ResponseTooLargeError`, code `response_too_large` |
+| Textual (`text/*`, HTML, XML, JSON, JavaScript or no `Content-Type`) | Unchanged title and text extraction |
+
+The image `mimeType` comes from the magic bytes, not from the `Content-Type`
+header, and `data` is the exact response bytes; images are not decoded,
+resized or re-encoded. Width and height are read from the image header as
+the file declares them. `maxContentLength` applies to extracted text only.
+SVG is textual and is handled as a document, not as an image.
+
+| Setting | Default | Bounds |
+| --- | --- | --- |
+| `MAX_RESPONSE_BYTES` | 15,728,640 (15 MiB) | Bytes buffered from one HTTP response of any type; raised to `MAX_IMAGE_BYTES` when that is larger |
+| `MAX_IMAGE_BYTES` | 5,242,880 (5 MiB) | Bytes of a returned image |
+| `MAX_IMAGE_SIDE` | 16,384 | Pixels of the longer side |
+| `MAX_IMAGE_PIXELS` | 33,554,432 | Width × height |
+
+`UnsupportedContentError` (`name`, `code`, `url`, `contentType`) and
+`ResponseTooLargeError` (`name`, `code`, `url`, `limit`) are final in the
+same way as `BlockedUrlError` (`code: "blocked_url"`): they are not retried
+in the browser, and binary is never decoded as text. The browser fallback
+for bot-detection and script-rendered HTML is unchanged and returns text only.
+
+`EnhancedContentExtractor.extractPage` returns `{content: "", title: null,
+image: {data, mimeType, bytes, width, height}}` for an image. The string-only
+`extractContent` API, and therefore `full-web-search`, cannot carry an image:
+it throws `UnsupportedContentError` (code `image_without_text`), which
+`full-web-search` reports as that result's `fetchStatus: "error"`.
+
+### Bounded transport
+
+`fetchPublicPage` (`dist/url-guard.js`), the one guarded fetch behind page
+extraction and `readPublicMedia`, caps every response body while it is read,
+before it is buffered: at the caller's `maxContentLength` in bytes, otherwise
+at `DEFAULT_MAX_RESPONSE_BYTES` (15 MiB). The count is taken after content
+decoding, so it holds without a `Content-Length` and for a compressed body
+that expands. The read is aborted at the ceiling and reported as
+`ResponseTooLargeError`; a streaming `responseType` is refused. Fifteen
+mebibytes is far above ordinary HTML and comparable to the point at which
+large crawlers stop reading a document; a page above it is refused, not
+truncated.
+
+### Reusable media reader: `readPublicMedia`
+
+A host that needs the image behind a public URL imports the compiled helper
+instead of writing its own fetch, MIME sniffing and dimension reader:
+
+```js
+import { readPublicMedia } from 'openagent-web-search-mcp/dist/public-media.js';
+
+const media = await readPublicMedia(url, {
+  timeout: 15000,            // ms for the whole read, redirects included
+  maxImageBytes: 5242880,
+  maxImageSide: 16384,
+  maxImagePixels: 33554432,
+  userAgent: 'host-a/1.0',
+});
+```
+
+Every option is optional and defaults to the value shown, except `userAgent`,
+which defaults to the package name. `maxResponseBytes` additionally sets the
+transport ceiling (default: the larger of 15 MiB and `maxImageBytes`). A limit
+that is not a positive integer throws `RangeError` before anything is
+requested.
+
+| Outcome | Result |
+| --- | --- |
+| JPEG, PNG, GIF or WebP within every limit | `{mimeType, data, bytes, width, height}`; `data` is base64 of the exact response bytes |
+| Ordinary page content (a textual body) | `null` |
+| Non-public, non-http(s) or unparseable URL, on any hop | `BlockedUrlError`, `code: "blocked_url"` |
+| Body above the transport ceiling | `ResponseTooLargeError`, `code: "response_too_large"` |
+| Image over a limit, malformed image, other binary | `UnsupportedContentError` with the `code` from the table above |
+| Network failure, timeout, HTTP 4xx/5xx | The HTTP client's error, unchanged |
+
+The helper performs one `fetchPublicPage` call and types the body with
+`classifyResponseBody`, the same function and the same limits check that
+`get-single-web-page-content` uses; there is no second validation path. The
+module imports only the URL guard, so loading it starts neither the MCP
+server nor a browser. It also exports `readImageDimensions(bytes)`,
+`sniffImageMimeType(bytes)`, `classifyResponseBody`, `UnsupportedContentError`
+and the `DEFAULT_MAX_IMAGE_*` constants; the names published from
+`dist/page-content.js` in this version remain available there.
+
+`test/public-media.test.mjs` covers, on a loopback server with synthetic
+bodies: all four formats with measurements, `null` for pages, the default
+guard refusing loopback, link-local, IPv6 loopback, `file:` and invalid URLs
+before any request, a redirect to a non-public address, the byte limit at
+and one byte over, the side and area limits at and one pixel over, malformed
+headers, invalid limits, the transport ceiling at and one byte over with a
+declared length, chunked and gzip bodies, the default ceiling on an endless
+body, and page extraction refusing an oversized page without reaching the
+browser while normal HTML still extracts.
+
+`test/response-mime.test.mjs` serves `test/fixtures/response-bodies.mjs` from
+a loopback server: the JPEG regression, all four formats under correct,
+generic, wrong and absent declared types, redirects, a redirect to a
+non-public address, the byte limit, unsupported and mislabelled binary, the
+legacy API, and unchanged HTML (charset parameter, BOM, undeclared type,
+non-ASCII text) and browser fallback. No external network is used.

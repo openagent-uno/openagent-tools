@@ -25,10 +25,24 @@ export interface SearchOptions {
   timeout?: number;
 }
 
+/** A raster image response, identified by its magic bytes and bounded in bytes and pixels. */
+export interface PageImage {
+  /** Base64 of the exact response bytes. */
+  data: string;
+  mimeType: 'image/jpeg' | 'image/png' | 'image/gif' | 'image/webp';
+  bytes: number;
+  /** Pixel dimensions declared by the image header. */
+  width: number;
+  height: number;
+}
+
 export interface ExtractedPage {
+  /** Extracted text; empty when the response is an image. */
   content: string;
   /** HTML document title, or null when the source has no non-empty title. */
   title: string | null;
+  /** Present only when the guarded HTTP response was a supported raster image. */
+  image?: PageImage;
 }
 
 export interface ContentExtractionOptions {

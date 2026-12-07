@@ -22,6 +22,10 @@
  *
  * Redirects are never followed by the HTTP client: each hop is re-validated by
  * `fetchPublicPage` before it is requested.
+ *
+ * The same transport bounds what it buffers: every response body is capped in
+ * bytes while it is being read, so a caller never has to remember a ceiling
+ * and a large or endless body ends in `ResponseTooLargeError`.
  */
 import { lookup as dnsLookup } from 'node:dns/promises';
 import type { LookupAddress } from 'node:dns';
@@ -29,12 +33,38 @@ import { isIP } from 'node:net';
 import axios, { AxiosRequestConfig, AxiosResponse } from 'axios';
 
 export class BlockedUrlError extends Error {
+  readonly code = 'blocked_url';
   readonly url: string;
 
   constructor(url: string, reason: string) {
     super(`Refusing to fetch ${url}: ${reason}`);
     this.name = 'BlockedUrlError';
     this.url = url;
+  }
+}
+
+/**
+ * Default ceiling, in bytes, for one buffered response body: 15 MiB. Ordinary
+ * HTML documents are far smaller, and large crawlers stop reading a document
+ * at a comparable size.
+ */
+export const DEFAULT_MAX_RESPONSE_BYTES = 15 * 1024 * 1024;
+
+/**
+ * The response body is larger than the transport may buffer. Final in the same
+ * way as a guard refusal: no other client is handed the same body to read.
+ */
+export class ResponseTooLargeError extends Error {
+  readonly code = 'response_too_large';
+  readonly url: string;
+  /** The ceiling, in bytes, that the body exceeded. */
+  readonly limit: number;
+
+  constructor(url: string, limit: number) {
+    super(`Response from ${url} is larger than the ${limit}-byte limit`);
+    this.name = 'ResponseTooLargeError';
+    this.url = url;
+    this.limit = limit;
   }
 }
 
@@ -242,18 +272,33 @@ export function guardedLookup(options: UrlGuardOptions = {}) {
  *
  * `config` must not try to follow redirects or route through a proxy: a proxy
  * resolves the target itself, which would defeat the pinned lookup.
+ *
+ * The body of every hop is bounded while it is read, before it is buffered:
+ * `config.maxContentLength` bytes when the caller sets a non-negative limit,
+ * `DEFAULT_MAX_RESPONSE_BYTES` otherwise. The count is taken after content
+ * decoding, so a small compressed body cannot expand past it. Exceeding it
+ * throws `ResponseTooLargeError`. The response is always buffered: a
+ * streaming `responseType` is refused, as it would hand the body over unread.
  */
 export async function fetchPublicPage(
   rawUrl: string,
   config: AxiosRequestConfig,
   options: UrlGuardOptions = {},
 ): Promise<AxiosResponse> {
+  if (config.responseType === 'stream') {
+    throw new TypeError('fetchPublicPage buffers a bounded response; responseType "stream" is not supported');
+  }
+  const requested = config.maxContentLength;
+  const maxContentLength = typeof requested === 'number' && Number.isFinite(requested) && requested >= 0
+    ? Math.floor(requested)
+    : DEFAULT_MAX_RESPONSE_BYTES;
   let current = await assertPublicHttpUrl(rawUrl, options);
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     let response: AxiosResponse;
     try {
       response = await axios.get(current.href, {
         ...config,
+        maxContentLength,
         maxRedirects: 0,
         proxy: false,
         lookup: guardedLookup(options),
@@ -263,6 +308,15 @@ export async function fetchPublicPage(
       // surface it as the guard decision it is, like the pre-check's.
       if (axios.isAxiosError(error) && error.cause instanceof BlockedUrlError) {
         throw error.cause;
+      }
+      // The client aborts the read at the ceiling and reports a bad response;
+      // name it, so no caller mistakes it for a failure worth retrying.
+      if (
+        axios.isAxiosError(error) &&
+        error.code === 'ERR_BAD_RESPONSE' &&
+        error.message.startsWith('maxContentLength size of')
+      ) {
+        throw new ResponseTooLargeError(current.href, maxContentLength);
       }
       throw error;
     }

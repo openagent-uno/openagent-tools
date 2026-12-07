@@ -5,12 +5,15 @@ import pLimit from 'p-limit';
 import { ContentExtractionOptions, ExtractedPage, SearchResult } from './types.js';
 import { cleanText, getWordCount, getContentPreview, generateTimestamp, isPdfUrl } from './utils.js';
 import { documentTitle } from './page-content.js';
+import { DEFAULT_MAX_IMAGE_BYTES, DEFAULT_MAX_IMAGE_PIXELS, DEFAULT_MAX_IMAGE_SIDE, ImageLimits, UnsupportedContentError, classifyResponseBody } from './public-media.js';
 import { BrowserPool } from './browser-pool.js';
-import { BlockedUrlError, MAX_REDIRECTS, UrlGuardOptions, assertPublicHttpUrl, fetchPublicPage } from './url-guard.js';
+import { BlockedUrlError, DEFAULT_MAX_RESPONSE_BYTES, MAX_REDIRECTS, ResponseTooLargeError, UrlGuardOptions, assertPublicHttpUrl, fetchPublicPage } from './url-guard.js';
 
 export class EnhancedContentExtractor {
   private readonly defaultTimeout: number;
   private readonly maxContentLength: number;
+  private readonly imageLimits: Required<ImageLimits>;
+  private readonly maxResponseBytes: number;
   private browserPool: BrowserPool;
   private fallbackThreshold: number;
   private readonly urlGuard: UrlGuardOptions;
@@ -30,6 +33,19 @@ export class EnhancedContentExtractor {
       this.maxContentLength = 500000;
     }
     
+    const envLimit = (name: string, fallback: number): number => {
+      const value = parseInt(process.env[name] || '', 10);
+      return value > 0 ? value : fallback;
+    };
+    this.imageLimits = {
+      maxImageBytes: envLimit('MAX_IMAGE_BYTES', DEFAULT_MAX_IMAGE_BYTES),
+      maxImageSide: envLimit('MAX_IMAGE_SIDE', DEFAULT_MAX_IMAGE_SIDE),
+      maxImagePixels: envLimit('MAX_IMAGE_PIXELS', DEFAULT_MAX_IMAGE_PIXELS),
+    };
+    // Ceiling on the bytes buffered from one HTTP response, whatever its type.
+    // It never undercuts the image limit, so a permitted image is not cut off.
+    this.maxResponseBytes = Math.max(envLimit('MAX_RESPONSE_BYTES', DEFAULT_MAX_RESPONSE_BYTES), this.imageLimits.maxImageBytes);
+
     this.browserPool = new BrowserPool();
     this.fallbackThreshold = parseInt(process.env.BROWSER_FALLBACK_THRESHOLD || '3', 10);
     
@@ -37,10 +53,15 @@ export class EnhancedContentExtractor {
   }
 
   async extractContent(options: ContentExtractionOptions): Promise<string> {
-    return (await this.extractPage(options)).content;
+    const page = await this.extractPage(options);
+    if (page.image) {
+      // This API can only return text; an image has none to report.
+      throw new UnsupportedContentError(options.url, page.image.mimeType, `${page.image.mimeType} image has no text content`, 'image_without_text');
+    }
+    return page.content;
   }
 
-  /** Extract title and body from the same guarded HTTP response or browser DOM. */
+  /** Extract title and body, or a supported raster image, from the same guarded HTTP response or browser DOM. */
   async extractPage(options: ContentExtractionOptions): Promise<ExtractedPage> {
     const { url } = options;
     
@@ -59,7 +80,10 @@ export class EnhancedContentExtractor {
       return page;
     } catch (error) {
       console.log(`[EnhancedContentExtractor] Axios failed: ${error instanceof Error ? error.message : 'Unknown error'}`);
-      if (error instanceof BlockedUrlError) {
+      // A guard refusal, an unsupported body and a body above the response
+      // ceiling are final: the browser fallback is never a second, unbounded
+      // way to read the same response.
+      if (error instanceof BlockedUrlError || error instanceof UnsupportedContentError || error instanceof ResponseTooLargeError) {
         throw error;
       }
 
@@ -86,12 +110,23 @@ export class EnhancedContentExtractor {
     const response = await fetchPublicPage(url, {
       headers: this.getRandomHeaders(),
       timeout,
-      // Remove maxContentLength from axios config - handle truncation manually
+      responseType: 'arraybuffer',
+      // Bytes buffered from the response. The `maxContentLength` option counts
+      // extracted characters and is applied to the text below.
+      maxContentLength: this.maxResponseBytes,
       validateStatus: (status: number) => status < 400,
     }, this.urlGuard);
 
-    let content = this.parseContent(response.data);
-    
+    // The body arrives as bytes so its type is decided here, from the same
+    // guarded response: an image is returned as an image, never as text.
+    const body = classifyResponseBody(url, response.data, response.headers['content-type'], this.imageLimits);
+    if ('image' in body) {
+      return { content: '', title: null, image: body.image };
+    }
+    const html = body.text;
+
+    let content = this.parseContent(html);
+
     // Truncate content if it exceeds the limit (instead of axios throwing an error)
     if (maxContentLength && content.length > maxContentLength) {
       console.log(`[EnhancedContentExtractor] Content truncated from ${content.length} to ${maxContentLength} characters for ${url}`);
@@ -103,7 +138,7 @@ export class EnhancedContentExtractor {
       throw new Error('Low quality content detected - likely bot detection');
     }
     
-    return { content, title: documentTitle(response.data) };
+    return { content, title: documentTitle(html) };
   }
 
   private async extractWithBrowser(options: ContentExtractionOptions): Promise<string> {
@@ -352,7 +387,7 @@ export class EnhancedContentExtractor {
   private shouldUseBrowser(error: any, url: string): boolean {
     // A guard refusal is a decision about the destination, not a symptom of
     // bot detection: the browser would reach the same address.
-    if (error instanceof BlockedUrlError) {
+    if (error instanceof BlockedUrlError || error instanceof UnsupportedContentError || error instanceof ResponseTooLargeError) {
       return false;
     }
     // Conditions where browser is likely to succeed where axios failed

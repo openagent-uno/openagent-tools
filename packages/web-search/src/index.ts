@@ -12,7 +12,7 @@ import { SearchEngine } from './search-engine.js';
 import { EnhancedContentExtractor } from './enhanced-content-extractor.js';
 import { WebSearchToolInput, WebSearchToolOutput, SearchResult } from './types.js';
 import { isPdfUrl } from './utils.js';
-import { formatPageContent } from './page-content.js';
+import { pageContentBlocks } from './page-content.js';
 
 class WebSearchMCPServer {
   private server: McpServer;
@@ -247,7 +247,7 @@ class WebSearchMCPServer {
     // Register the single page content extraction tool
     this.server.tool(
       'get-single-web-page-content',
-      'Extract and return the full content from a single web page URL. This tool follows a provided URL and extracts the main page content. Useful for getting detailed content from a specific webpage without performing a search.',
+      'Extract and return the full content from a single web page URL. This tool follows a provided URL and extracts the main page content. A URL that serves a JPEG, PNG, GIF or WebP image is returned as an image. Useful for getting detailed content from a specific webpage without performing a search.',
       {
         url: z.string().url().describe('The URL of the web page to extract content from'),
         maxContentLength: z.union([z.number(), z.string()]).transform((val) => {
@@ -290,16 +290,8 @@ class WebSearchMCPServer {
             maxContentLength,
           });
           console.log(`[MCP] Single page content extraction completed, extracted ${page.content.length} characters`);
-          const responseText = formatPageContent(obj.url, page, maxContentLength);
-
-          return {
-            content: [
-              {
-                type: 'text' as const,
-                text: responseText,
-              },
-            ],
-          };
+          // Text summary, plus an MCP image block when the URL is a raster image.
+          return { content: pageContentBlocks(obj.url, page, maxContentLength) };
         } catch (error) {
           console.error(`[MCP] Error in get-single-web-page-content tool handler:`, error);
           throw error;
