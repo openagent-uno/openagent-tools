@@ -84,7 +84,8 @@ for bot-detection and script-rendered HTML is unchanged and returns text only.
 image: {data, mimeType, bytes, width, height}}` for an image. The string-only
 `extractContent` API, and therefore `full-web-search`, cannot carry an image:
 it throws `UnsupportedContentError` (code `image_without_text`), which
-`full-web-search` reports as that result's `fetchStatus: "error"`.
+the extractor records as an error. The MCP tool returns text and renders a
+**Content Extraction Failed** message for an included error result.
 
 ### Bounded transport
 
@@ -108,7 +109,7 @@ instead of writing its own fetch, MIME sniffing and dimension reader:
 import { readPublicMedia } from 'openagent-web-search-mcp/dist/public-media.js';
 
 const media = await readPublicMedia(url, {
-  timeout: 15000,            // ms for the whole read, redirects included
+  timeout: 15000,            // cumulative HTTP deadline in milliseconds
   maxImageBytes: 5242880,
   maxImageSide: 16384,
   maxImagePixels: 33554432,
@@ -117,8 +118,9 @@ const media = await readPublicMedia(url, {
 ```
 
 Every option is optional and defaults to the value shown, except `userAgent`,
-which defaults to the package name. `maxResponseBytes` additionally sets the
-transport ceiling (default: the larger of 15 MiB and `maxImageBytes`). A limit
+which defaults to the package name. The HTTP deadline applies across requests
+and redirects. DNS validation before each request is awaited separately.
+`maxResponseBytes` additionally sets the transport ceiling (default: the larger of 15 MiB and `maxImageBytes`). A limit
 that is not a positive integer throws `RangeError` before anything is
 requested.
 

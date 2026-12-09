@@ -204,7 +204,7 @@ export function classifyResponseBody(
 }
 
 export interface ReadPublicMediaOptions extends ImageLimits {
-  /** Deadline in milliseconds for the whole read, redirects included. Default 15,000. */
+  /** Cumulative HTTP deadline in milliseconds. DNS validation is separate. Default 15,000. */
   timeout?: number;
   /** `User-Agent` request header. Default: the package name. */
   userAgent?: string;
@@ -251,7 +251,7 @@ export async function readPublicMedia(
       'User-Agent': options.userAgent ?? 'openagent-web-search-mcp',
     },
     timeout,
-    // `timeout` alone only bounds inactivity; the signal bounds the whole read.
+    // `timeout` bounds inactivity. The signal applies across the HTTP requests.
     signal: AbortSignal.timeout(timeout),
     responseType: 'arraybuffer',
     maxContentLength: maxResponseBytes,

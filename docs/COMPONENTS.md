@@ -17,7 +17,7 @@ Tools is independent of the reasoning engine and any embedding application.
 | `packages/device-tools/` / `openagent-device-tools` | Sidecar manifests/discovery and registration adapters |
 | `sidecars/computer-control/` | Rust/native computer-control process, platform accessibility/input/capture |
 | `sidecars/agent-in-chrome/host/` | Node browser MCP, dedicated browser/CDP lifecycle and approval protocol |
-| `packages/web-search/` | Independent web-search MCP; explicitly provisioned browser when required |
+| [`packages/web-search/`](../packages/web-search/README.md) | Independent web-search MCP; explicitly provisioned browser when required |
 | `packages/connectors/` | Shared Go catalog, adapters, authorized runtime, connector runner and auth broker |
 | `packages/connectors-python/` / `openagent-connectors` | Python adapter and runner IPC for the same shared connector contract |
 | `packages/meta-ads-mcp-server/` | Independent provider MCP implementation |
