@@ -9,7 +9,7 @@ enrollment and qualification contracts](central/README.md).
 The source catalog contains 123 official entries plus Custom MCP. Host adoption,
 live provider tests and public activation each require their own verification.
 
-The current source also supports opt-in Airtable MCP table and field metadata
+SDK 0.1.22 adds opt-in Airtable MCP table and field metadata
 for one selected base with the existing signed resource-input protocol.
 See the [Airtable MCP enrollment contract](central/README.md#airtable-mcp-enrollment).
 
