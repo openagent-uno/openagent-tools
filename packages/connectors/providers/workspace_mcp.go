@@ -203,31 +203,43 @@ func validWorkspaceMCPPageToken(token string) bool {
 		!strings.ContainsFunc(token, func(r rune) bool { return r < 0x21 || r > 0x7e })
 }
 
-func workspaceMCPStructuredResult(result map[string]any) (map[string]any, error) {
-	invalid := errors.New("unexpected MCP tool output")
+var errWorkspaceMCPData = errors.New("unexpected MCP tool output")
+
+// Workspace MCP tool data arrives as structured content or one JSON text block.
+// A structured response can also contain text for legacy clients. Never expose
+// that text or accept another content type, including provider interactions.
+func workspaceMCPData(result map[string]any) (any, error) {
 	for key, value := range result {
 		if key != "content" && key != "structuredContent" && !(key == "isError" && value == false) {
-			return nil, invalid
+			return nil, errWorkspaceMCPData
 		}
 	}
-	if value, present := result["structuredContent"]; present {
-		if object, ok := value.(map[string]any); ok {
-			return object, nil
+	value, structured := result["structuredContent"]
+	raw, present := result["content"]
+	if !present && structured {
+		return value, nil
+	}
+	blocks, ok := raw.([]any)
+	if !ok || !structured && len(blocks) != 1 {
+		return nil, errWorkspaceMCPData
+	}
+	for _, rawBlock := range blocks {
+		block, ok := rawBlock.(map[string]any)
+		body, text := block["text"].(string)
+		if !ok || block["type"] != "text" || !text {
+			return nil, errWorkspaceMCPData
 		}
-		return nil, invalid
+		if !structured {
+			return decodeUniqueMCPJSON([]byte(body), workspaceMCPMaxResponse)
+		}
 	}
-	content, ok := result["content"].([]any)
-	if !ok || len(content) != 1 {
-		return nil, invalid
-	}
-	block, ok := content[0].(map[string]any)
-	text, textOK := block["text"].(string)
-	if !ok || block["type"] != "text" || !textOK {
-		return nil, invalid
-	}
-	value, err := decodeUniqueMCPJSON([]byte(text), workspaceMCPMaxResponse)
+	return value, nil
+}
+
+func workspaceMCPStructuredResult(result map[string]any) (map[string]any, error) {
+	value, err := workspaceMCPData(result)
 	if object, ok := value.(map[string]any); err == nil && ok {
 		return object, nil
 	}
-	return nil, invalid
+	return nil, errWorkspaceMCPData
 }
