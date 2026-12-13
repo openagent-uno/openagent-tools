@@ -147,7 +147,12 @@ accepts one-time approval and denial, decline, or cancel. The fallback
 adapters use `/mcp/v1self`.
 
 The wire client validates one form round and claims the retry before sending
-it. Connection and recipient authorization, durable replay handling, safe
+it. A pending form expires after ten minutes. A missing choice, a persistent
+approval choice or a second form round fails closed. Fixtures exercise the
+transport with the typed Sheets values, Tasks lists and tasks, and Calendar
+calendars and events reads, including scoped compilation and result projection.
+
+Connection and recipient authorization, durable replay handling, safe
 rendering of provider-supplied form text, and user decision collection belong
 to an execution host integration. Registry, Central and agent tool routing
 use the existing adapters. [Google Workspace form elicitation](https://developers.google.com/workspace/guides/mcp-elicitation)

@@ -60,8 +60,13 @@ func formFixtureSSE(message string) string {
 
 func googleWorkspaceFormFixture(t *testing.T, handle func(workspaceFormFixtureRequest) (int, string, string, error)) *workspaceMCPFormClient {
 	t.Helper()
+	return googleWorkspaceFormFixtureFor(t, oauth.GoogleDriveMCPProvider, "https://drivemcp.googleapis.com/mcp/v1", handle)
+}
+
+func googleWorkspaceFormFixtureFor(t *testing.T, provider, endpoint string, handle func(workspaceFormFixtureRequest) (int, string, string, error)) *workspaceMCPFormClient {
+	t.Helper()
 	doer := &http.Client{Transport: driveMCPTestTransport(func(request *http.Request) (*http.Response, error) {
-		if request.URL.String() != "https://drivemcp.googleapis.com/mcp/v1" ||
+		if request.URL.String() != endpoint ||
 			request.Method != http.MethodPost ||
 			request.Header.Get("Authorization") != "Bearer fixture-bearer" ||
 			request.Header.Get("Accept") != "application/json, text/event-stream" ||
@@ -106,7 +111,7 @@ func googleWorkspaceFormFixture(t *testing.T, handle func(workspaceFormFixtureRe
 	if err != nil {
 		t.Fatal(err)
 	}
-	client, err := newWorkspaceMCPFormClient(oauth.GoogleDriveMCPProvider, doer, credential)
+	client, err := newWorkspaceMCPFormClient(provider, doer, credential)
 	if err != nil {
 		t.Fatal(err)
 	}
