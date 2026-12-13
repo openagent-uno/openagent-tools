@@ -23,6 +23,7 @@ type resourceClientProfile struct {
 	resource         string
 	scope            string
 	authMethod       string
+	revocationAuth   string
 	refresh          bool
 	requireScope     bool
 }
@@ -85,11 +86,21 @@ func resourceOAuthClient(id string) (resourceClientProfile, bool) {
 			resource:         "https://mcp.atlassian.com/v2/mcp",
 			scope:            "read:jira:agent-interface",
 			authMethod:       PublicClientAuth,
+			revocationAuth:   PublicClientAuth,
 			requireScope:     true,
 		}, true
 	default:
 		return resourceClientProfile{}, false
 	}
+}
+
+// SupportsGrantRevocation requires explicit evidence at the revocation
+// endpoint. The exchange authentication method alone is insufficient.
+func SupportsGrantRevocation(p Provider) bool {
+	profile, reviewed := resourceOAuthClient(p.ID)
+	return reviewed && profile.revocationURL != "" && profile.revocationAuth == PublicClientAuth &&
+		p.RevocationEndpointAuthMethod == profile.revocationAuth && p.RevocationURL == profile.revocationURL &&
+		p.AppID != "" && validAPIOnlyToken(p.ClientID) && validOAuthClient(p, p.Scopes)
 }
 
 func validOAuthClient(p Provider, scopes []string) bool {

@@ -104,6 +104,11 @@ class CentralInvocation(TypedDict):
     result: NotRequired[dict[str, Any]]
 
 
+class CentralDisconnectResult(TypedDict):
+    connection: CentralConnection
+    provider_revocation: Literal["confirmed", "failed", "unsupported", "unavailable"]
+
+
 def reconcile_connection(previous: CentralConnection, current: CentralConnection) -> CentralConnection:
     """Reject a status update that changes a host's stored authorization binding."""
     binding = ("protocol", "id", "catalog_id", "contract_sha256", "recipient", "qualification_id")
@@ -212,6 +217,11 @@ class CentralConnectorClient:
 
     async def disconnect(self, recipient: CentralRecipient, connection_id: str) -> CentralConnection:
         return await self._connection_action("disconnect", recipient, connection_id)
+
+    async def disconnect_provider(self, recipient: CentralRecipient, connection_id: str) -> CentralDisconnectResult:
+        """Explicitly request provider revocation while disconnecting the owned handle."""
+        payload = {"recipient": recipient.to_wire(), "connection_id": connection_id}
+        return cast(CentralDisconnectResult, await self._runner.call("central.disconnect_provider", payload))
 
     async def invoke(self, recipient: CentralRecipient, connection: CentralConnection, *, invocation_id: str,
                      operation: str, arguments: Mapping[str, Any], approval_id: str | None = None) -> CentralInvocation:

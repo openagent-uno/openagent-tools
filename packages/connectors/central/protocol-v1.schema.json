@@ -490,6 +490,22 @@
         "status"
       ]
     },
+    "DisconnectResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "connection": {
+          "allOf": [
+            {"$ref": "#/$defs/Connection"},
+            {"properties": {"status": {"const": "disconnected"}}}
+          ]
+        },
+        "provider_revocation": {
+          "enum": ["confirmed", "failed", "unsupported", "unavailable"]
+        }
+      },
+      "required": ["connection", "provider_revocation"]
+    },
     "InvokeRequest": {
       "type": "object",
       "additionalProperties": false,

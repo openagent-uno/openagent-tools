@@ -18,6 +18,61 @@ import (
 const centralRecipient = `{"workspace_id":"workspace-fixture","subject_id":"subject-fixture"}`
 const centralScope = "https://www.googleapis.com/auth/gmail.modify"
 
+type revokeFixtureTransport func(*http.Request) (*http.Response, error)
+
+func (f revokeFixtureTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestCentralProviderRevocationFencesOnlyTheBoundGrant(t *testing.T) {
+	f, _, i := newCentralFixture(t)
+	p := oauth.Provider{
+		ID: oauth.AtlassianMCPProvider, AppID: "fixture-rovo", ClientID: "fixture-client", TokenEndpointAuthMethod: oauth.PublicClientAuth,
+		AuthorizationURL: "https://auth.atlassian.com/authorize", TokenURL: "https://auth.atlassian.com/oauth/token",
+		RevocationURL: "https://auth.atlassian.com/oauth/revoke", Resource: "https://mcp.atlassian.com/v2/mcp",
+		RedirectURI: f.http.URL + "/v1/oauth/atlassian_mcp/callback", Scopes: []string{"read:jira:agent-interface"}, PKCE: true,
+	}
+	f.server.Providers[p.ID] = p
+	grant := oauth.Token{AppID: p.AppID, Scopes: p.Scopes, AccessToken: "fixture-access", RefreshToken: "fixture-refresh"}
+	other := oauth.Token{AppID: p.AppID, Scopes: p.Scopes, AccessToken: "other-access", RefreshToken: "other-refresh"}
+	for _, token := range []oauth.Token{grant, other} {
+		if err := f.server.bindToken(i.ID, p.ID, token); err != nil {
+			t.Fatal(err)
+		}
+	}
+	calls := 0
+	f.server.Engine.Client = &http.Client{Transport: revokeFixtureTransport(func(r *http.Request) (*http.Response, error) {
+		calls++
+		snapshot := f.server.Store.snapshot()
+		for _, raw := range []string{grant.AccessToken, grant.RefreshToken} {
+			if !snapshot.TokenBindings[f.server.tokenHash(p.AppID, p.ID, raw)].Revoked {
+				t.Fatal("revocation sent provider IO before the local grant fence")
+			}
+		}
+		if snapshot.TokenBindings[f.server.tokenHash(p.AppID, p.ID, other.AccessToken)].Revoked {
+			t.Fatal("revocation modified an unrelated grant")
+		}
+		return fixtureResponse(http.StatusServiceUnavailable, "private upstream error"), nil
+	})}
+	if supported, err := f.server.RevokeCentralGrant(t.Context(), i, p.ID, grant); supported || err != nil || calls != 0 {
+		t.Fatal("an announced endpoint without admitted authentication triggered provider IO")
+	}
+	p.RevocationEndpointAuthMethod = oauth.PublicClientAuth
+	f.server.Providers[p.ID] = p
+	mixed := grant
+	mixed.RefreshToken = other.RefreshToken
+	if supported, err := f.server.RevokeCentralGrant(t.Context(), i, p.ID, mixed); !supported || !errors.Is(err, ErrDenied) || calls != 0 {
+		t.Fatal("a different grant's refresh token was admitted")
+	}
+	if supported, err := f.server.RevokeCentralGrant(t.Context(), i, p.ID, grant); !supported || !errors.Is(err, oauth.ErrAuthentication) || calls != 2 {
+		t.Fatal("provider failure was not preserved after both bound token attempts")
+	}
+	if err := f.server.WithCentralToken(i, p.ID, grant, func() error { return nil }); !errors.Is(err, ErrDenied) {
+		t.Fatal("provider failure restored local access")
+	}
+	if err := f.server.WithCentralToken(i, p.ID, other, func() error { return nil }); err != nil {
+		t.Fatal("another grant stopped working")
+	}
+}
+
 func newCentralFixture(t *testing.T) (*fixture, *Client, Installation) {
 	t.Helper()
 	f := newFixture(t)

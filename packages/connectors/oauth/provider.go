@@ -116,18 +116,19 @@ func (e Engine) workspaceOAuthTargets(p Provider) bool {
 }
 
 type Provider struct {
-	ID                      string   `json:"id"`
-	AppID                   string   `json:"app_id"`
-	ClientID                string   `json:"client_id"`
-	SecretFile              string   `json:"secret_file"`
-	AuthorizationURL        string   `json:"authorization_url"`
-	TokenURL                string   `json:"token_url"`
-	RevocationURL           string   `json:"revocation_url,omitempty"`
-	RedirectURI             string   `json:"redirect_uri"`
-	Scopes                  []string `json:"scopes"`
-	PKCE                    bool     `json:"pkce"`
-	TokenEndpointAuthMethod string   `json:"token_endpoint_auth_method,omitempty"`
-	Resource                string   `json:"resource,omitempty"`
+	ID                           string   `json:"id"`
+	AppID                        string   `json:"app_id"`
+	ClientID                     string   `json:"client_id"`
+	SecretFile                   string   `json:"secret_file"`
+	AuthorizationURL             string   `json:"authorization_url"`
+	TokenURL                     string   `json:"token_url"`
+	RevocationURL                string   `json:"revocation_url,omitempty"`
+	RevocationEndpointAuthMethod string   `json:"revocation_endpoint_auth_method,omitempty"`
+	RedirectURI                  string   `json:"redirect_uri"`
+	Scopes                       []string `json:"scopes"`
+	PKCE                         bool     `json:"pkce"`
+	TokenEndpointAuthMethod      string   `json:"token_endpoint_auth_method,omitempty"`
+	Resource                     string   `json:"resource,omitempty"`
 }
 
 // Token is only a transient wire value. Persist it exclusively in the consuming host.
@@ -199,6 +200,9 @@ func (e Engine) ValidateConfiguration(p Provider) error {
 		if _, err := e.target(p, p.RevocationURL, "validation.myshopify.com"); err != nil {
 			return err
 		}
+	}
+	if p.RevocationEndpointAuthMethod != "" && !SupportsGrantRevocation(p) {
+		return ErrAuthentication
 	}
 	return nil
 }
@@ -817,6 +821,38 @@ func (e Engine) request(ctx context.Context, p Provider, shop string, fields url
 	return token, nil
 }
 func (e Engine) Revoke(ctx context.Context, p Provider, token, shop string) error {
+	// Preserve the published Linear wire. Other resource-bound MCP profiles
+	// require their own revocation authentication admission in every path.
+	if _, reviewed := resourceOAuthClient(p.ID); reviewed && p.ID != LinearMCPProvider && !SupportsGrantRevocation(p) {
+		return ErrAuthentication
+	}
+	return e.revoke(ctx, p, token, shop, "")
+}
+
+// RevokeGrant requests revocation of the current refresh and access tokens.
+// Both tokens must be bound to the configured application by the caller.
+func (e Engine) RevokeGrant(ctx context.Context, p Provider, token Token) error {
+	if !SupportsGrantRevocation(p) || token.AppID != p.AppID || !validAPIOnlyToken(token.AccessToken) ||
+		(token.RefreshToken != "" && !validAPIOnlyToken(token.RefreshToken)) {
+		return ErrAuthentication
+	}
+	if e.Client != nil {
+		if _, ok := e.Client.(*http.Client); !ok {
+			return ErrAuthentication
+		}
+	}
+	var refreshErr error
+	if token.RefreshToken != "" {
+		refreshErr = e.revoke(ctx, p, token.RefreshToken, "", "refresh_token")
+	}
+	accessErr := e.revoke(ctx, p, token.AccessToken, "", "access_token")
+	if refreshErr != nil || accessErr != nil {
+		return ErrAuthentication
+	}
+	return nil
+}
+
+func (e Engine) revoke(ctx context.Context, p Provider, token, shop, hint string) error {
 	if !validOAuthClient(p, p.Scopes) || p.RevocationURL == "" || token == "" || len(token) > 65536 || strings.ContainsAny(token, "\r\n\x00") {
 		return ErrAuthentication
 	}
@@ -825,6 +861,9 @@ func (e Engine) Revoke(ctx context.Context, p Provider, token, shop string) erro
 		return err
 	}
 	fields := url.Values{"token": {token}}
+	if hint != "" {
+		fields.Set("token_type_hint", hint)
+	}
 	if p.TokenEndpointAuthMethod == PublicClientAuth {
 		if shop != "" || !validAPIOnlyToken(token) {
 			return ErrAuthentication
@@ -879,10 +918,13 @@ func (e Engine) Revoke(ctx context.Context, p Provider, token, shop string) erro
 		client = noRedirectOAuthClient(client)
 	}
 	res, err := client.Do(req)
-	if err != nil {
+	if err != nil || res == nil || res.Body == nil {
 		return ErrAuthentication
 	}
 	defer res.Body.Close()
+	if hint != "" && res.Request != nil && (res.Request.URL == nil || res.Request.URL.String() != u.String()) {
+		return ErrAuthentication
+	}
 	data, readErr := io.ReadAll(io.LimitReader(res.Body, (1<<20)+1))
 	expectedStatus := http.StatusOK
 	if p.ID == "github" {
