@@ -41,7 +41,6 @@ func Brandmark(id string) string {
 var brandmarkPaths = map[string]string{
 	"airtable":      "brandmarks/airtable.svg",
 	"asana":         "brandmarks/asana.svg",
-	"asana_api":     "brandmarks/asana.svg",
 	"better_stack":  "brandmarks/better_stack.svg",
 	"box":           "brandmarks/box.svg",
 	"brevo":         "brandmarks/brevo.svg",
