@@ -116,16 +116,18 @@ func (e Engine) workspaceOAuthTargets(p Provider) bool {
 }
 
 type Provider struct {
-	ID               string   `json:"id"`
-	AppID            string   `json:"app_id"`
-	ClientID         string   `json:"client_id"`
-	SecretFile       string   `json:"secret_file"`
-	AuthorizationURL string   `json:"authorization_url"`
-	TokenURL         string   `json:"token_url"`
-	RevocationURL    string   `json:"revocation_url,omitempty"`
-	RedirectURI      string   `json:"redirect_uri"`
-	Scopes           []string `json:"scopes"`
-	PKCE             bool     `json:"pkce"`
+	ID                      string   `json:"id"`
+	AppID                   string   `json:"app_id"`
+	ClientID                string   `json:"client_id"`
+	SecretFile              string   `json:"secret_file"`
+	AuthorizationURL        string   `json:"authorization_url"`
+	TokenURL                string   `json:"token_url"`
+	RevocationURL           string   `json:"revocation_url,omitempty"`
+	RedirectURI             string   `json:"redirect_uri"`
+	Scopes                  []string `json:"scopes"`
+	PKCE                    bool     `json:"pkce"`
+	TokenEndpointAuthMethod string   `json:"token_endpoint_auth_method,omitempty"`
+	Resource                string   `json:"resource,omitempty"`
 }
 
 // Token is only a transient wire value. Persist it exclusively in the consuming host.
@@ -174,7 +176,7 @@ func (e Engine) ValidateConfiguration(p Provider) error {
 	}
 	// Notion capabilities are configured on the registered connection and the
 	// user selects pages during consent; they are not OAuth scope strings.
-	if !validWorkspaceProtocol(p, p.Scopes) || !e.workspaceOAuthTargets(p) {
+	if !validOAuthClient(p, p.Scopes) || !validWorkspaceProtocol(p, p.Scopes) || !e.workspaceOAuthTargets(p) {
 		return ErrAuthentication
 	}
 	if microsoftProvider(p.ID) {
@@ -183,8 +185,10 @@ func (e Engine) ValidateConfiguration(p Provider) error {
 			return ErrAuthentication
 		}
 	}
-	if _, err := secret(p); err != nil {
-		return err
+	if p.TokenEndpointAuthMethod != PublicClientAuth {
+		if _, err := secret(p); err != nil {
+			return err
+		}
 	}
 	for _, target := range []string{p.AuthorizationURL, p.TokenURL} {
 		if _, err := e.target(p, target, "validation.myshopify.com"); err != nil {
@@ -239,13 +243,13 @@ func approvedScopes(p Provider, scopes []string) bool {
 	return true
 }
 func (e Engine) Authorize(p Provider, state, challenge, shop string, scopes []string) (string, error) {
-	if apiOnlyWorkspaceProvider(p.ID) && shop != "" {
+	if strictOAuthProvider(p.ID) && shop != "" {
 		return "", ErrAuthentication
 	}
 	if state == "" || p.AppID == "" || p.ClientID == "" || !approvedScopes(p, scopes) {
 		return "", ErrAuthentication
 	}
-	if !validWorkspaceProtocol(p, scopes) || !e.workspaceOAuthTargets(p) {
+	if !validOAuthClient(p, scopes) || !validWorkspaceProtocol(p, scopes) || !e.workspaceOAuthTargets(p) {
 		return "", ErrAuthentication
 	}
 	u, err := e.target(p, p.AuthorizationURL, shop)
@@ -261,6 +265,9 @@ func (e Engine) Authorize(p Provider, state, challenge, shop string, scopes []st
 	}
 	q.Set("client_id", p.ClientID)
 	q.Set("state", state)
+	if p.Resource != "" {
+		q.Set("resource", p.Resource)
+	}
 	// Postiz uses the callback stored in the registered app, without a request override.
 	if p.ID != "postiz" {
 		q.Set("redirect_uri", p.RedirectURI)
@@ -298,7 +305,7 @@ func (e Engine) Authorize(p Provider, state, challenge, shop string, scopes []st
 		if challenge == "" {
 			return "", ErrAuthentication
 		}
-		if apiOnlyWorkspaceProvider(p.ID) {
+		if strictOAuthProvider(p.ID) {
 			raw, err := base64.RawURLEncoding.DecodeString(challenge)
 			if err != nil || len(raw) != 32 || len(challenge) != 43 {
 				return "", ErrAuthentication
@@ -344,7 +351,7 @@ func (e Engine) Exchange(ctx context.Context, p Provider, code, verifier, shop s
 		return Token{}, failure("code_or_scopes")
 	}
 	fields := url.Values{"code": {code}, "redirect_uri": {p.RedirectURI}, "grant_type": {"authorization_code"}}
-	if apiOnlyWorkspaceProvider(p.ID) && (shop != "" || !validPKCEVerifier(verifier)) {
+	if strictOAuthProvider(p.ID) && (shop != "" || !validPKCEVerifier(verifier)) {
 		return Token{}, failure("request_context")
 	}
 	if microsoftProvider(p.ID) {
@@ -439,7 +446,7 @@ func (e Engine) shopIdentity(ctx context.Context, p Provider, shop, access strin
 	return id, nil
 }
 func (e Engine) Refresh(ctx context.Context, p Provider, refresh, shop string, scopes []string) (Token, error) {
-	if apiOnlyWorkspaceProvider(p.ID) && !validAPIOnlyToken(refresh) {
+	if strictOAuthProvider(p.ID) && !validAPIOnlyToken(refresh) {
 		return Token{}, ErrAuthentication
 	}
 	if refresh == "" || len(refresh) > 65536 {
@@ -486,10 +493,17 @@ func (e Engine) request(ctx context.Context, p Provider, shop string, fields url
 		}
 		return ErrAuthentication
 	}
-	if !validWorkspaceProtocol(p, scopes) || !e.workspaceOAuthTargets(p) {
+	if !validOAuthClient(p, scopes) || !validWorkspaceProtocol(p, scopes) || !e.workspaceOAuthTargets(p) ||
+		(p.Resource != "" && shop != "") {
 		return Token{}, failure("preflight", "protocol")
 	}
-	if apiOnlyWorkspaceProvider(p.ID) {
+	if p.Resource != "" {
+		fields.Set("resource", p.Resource)
+		if previous != "" {
+			fields.Set("scope", strings.Join(scopes, " "))
+		}
+	}
+	if strictOAuthProvider(p.ID) {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
@@ -508,15 +522,18 @@ func (e Engine) request(ctx context.Context, p Provider, shop string, fields url
 		}
 		return Token{}, err
 	}
-	s, err := secret(p)
-	if err != nil {
-		if (p.ID == "slack_import" && previous != "") || (microsoftProvider(p.ID) && previous == "") || (p.ID == "postiz" && fields.Get("grant_type") == "authorization_code") {
-			return Token{}, failure("request", "secret")
+	s := ""
+	if p.TokenEndpointAuthMethod != PublicClientAuth {
+		s, err = secret(p)
+		if err != nil {
+			if (p.ID == "slack_import" && previous != "") || (microsoftProvider(p.ID) && previous == "") || (p.ID == "postiz" && fields.Get("grant_type") == "authorization_code") {
+				return Token{}, failure("request", "secret")
+			}
+			return Token{}, err
 		}
-		return Token{}, err
+		fields.Set("client_secret", s)
 	}
 	fields.Set("client_id", p.ClientID)
-	fields.Set("client_secret", s)
 	if p.ID == "notion" {
 		fields.Del("client_id")
 		fields.Del("client_secret")
@@ -549,7 +566,7 @@ func (e Engine) request(ctx context.Context, p Provider, shop string, fields url
 	if client == nil {
 		client = &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	}
-	if apiOnlyWorkspaceProvider(p.ID) {
+	if strictOAuthProvider(p.ID) {
 		client = noRedirectOAuthClient(client)
 	}
 	res, err := client.Do(req)
@@ -577,7 +594,7 @@ func (e Engine) request(ctx context.Context, p Provider, shop string, fields url
 	if len(b) > 1<<20 {
 		return Token{}, failure("response", "response_size")
 	}
-	if apiOnlyWorkspaceProvider(p.ID) && !validAPIOnlyOAuthJSON(b) {
+	if strictOAuthProvider(p.ID) && !validAPIOnlyOAuthJSON(b) {
 		return Token{}, failure("response", "json")
 	}
 	type tokenFields struct {
@@ -601,7 +618,7 @@ func (e Engine) request(ctx context.Context, p Provider, shop string, fields url
 	if json.Unmarshal(b, &response) != nil {
 		return Token{}, failure("response", "json")
 	}
-	if apiOnlyWorkspaceProvider(p.ID) && len(response.Error) != 0 {
+	if strictOAuthProvider(p.ID) && len(response.Error) != 0 {
 		if microsoftProvider(p.ID) && fields.Get("grant_type") == "authorization_code" {
 			return Token{}, microsoftExchangeFailure("response", "provider_error", microsoftExchangeProviderCode(b))
 		}
@@ -668,7 +685,7 @@ func (e Engine) request(ctx context.Context, p Provider, shop string, fields url
 	if wire.AccessToken == "" || len(wire.AccessToken) > 65536 || strings.ContainsAny(wire.AccessToken, "\r\n\x00") || len(wire.RefreshToken) > 65536 || strings.ContainsAny(wire.RefreshToken, "\r\n\x00") || wire.ExpiresIn < 0 || wire.ExpiresIn > 315360000 || wire.RefreshExpiresIn < 0 || wire.RefreshExpiresIn > 315360000 {
 		return Token{}, failure("token", "token_bounds")
 	}
-	if apiOnlyWorkspaceProvider(p.ID) && (!validAPIOnlyToken(wire.AccessToken) || (wire.RefreshToken != "" && !validAPIOnlyToken(wire.RefreshToken))) {
+	if strictOAuthProvider(p.ID) && (!validAPIOnlyToken(wire.AccessToken) || (wire.RefreshToken != "" && !validAPIOnlyToken(wire.RefreshToken))) {
 		return Token{}, failure("token", "token_bounds")
 	}
 	if p.ID != "slack_import" && wire.TokenType != "" && !strings.EqualFold(wire.TokenType, "bearer") {
@@ -691,6 +708,10 @@ func (e Engine) request(ctx context.Context, p Provider, shop string, fields url
 	if googleWorkspaceMCPProvider(p.ID) && (!strings.EqualFold(wire.TokenType, "bearer") || wire.ExpiresIn <= 0 ||
 		(previous == "" && (wire.Scope == "" || wire.RefreshToken == ""))) {
 		return Token{}, failure("token", "workspace_mcp_grant")
+	}
+	if p.TokenEndpointAuthMethod == PublicClientAuth && (!strings.EqualFold(wire.TokenType, "bearer") || wire.ExpiresIn <= 0 ||
+		(previous == "" && wire.RefreshToken == "") || (wire.Scope != "" && wire.Scope != scopes[0])) {
+		return Token{}, failure("token", "public_client_grant")
 	}
 	granted := append([]string{}, scopes...)
 	if wire.Scope != "" {
@@ -785,15 +806,22 @@ func (e Engine) request(ctx context.Context, p Provider, shop string, fields url
 	return token, nil
 }
 func (e Engine) Revoke(ctx context.Context, p Provider, token, shop string) error {
-	if p.RevocationURL == "" || token == "" || len(token) > 65536 || strings.ContainsAny(token, "\r\n\x00") {
+	if !validOAuthClient(p, p.Scopes) || p.RevocationURL == "" || token == "" || len(token) > 65536 || strings.ContainsAny(token, "\r\n\x00") {
 		return ErrAuthentication
 	}
 	u, err := e.target(p, p.RevocationURL, shop)
 	if err != nil {
 		return err
 	}
+	fields := url.Values{"token": {token}}
+	if p.TokenEndpointAuthMethod == PublicClientAuth {
+		if shop != "" || !validAPIOnlyToken(token) {
+			return ErrAuthentication
+		}
+		fields.Set("client_id", p.ClientID)
+	}
 	method, contentType := http.MethodPost, "application/x-www-form-urlencoded"
-	var body io.Reader = strings.NewReader(url.Values{"token": {token}}.Encode())
+	var body io.Reader = strings.NewReader(fields.Encode())
 	clientSecret := ""
 	if p.ID == "notion" || p.ID == "github" {
 		// Provider-specific endpoints, not an arbitrary authenticated REST call.
@@ -835,6 +863,9 @@ func (e Engine) Revoke(ctx context.Context, p Provider, token, shop string) erro
 	client := e.Client
 	if client == nil {
 		client = &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	}
+	if p.TokenEndpointAuthMethod == PublicClientAuth {
+		client = noRedirectOAuthClient(client)
 	}
 	res, err := client.Do(req)
 	if err != nil {

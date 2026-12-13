@@ -132,7 +132,8 @@ func (s *Server) CentralTransaction(installation Installation, id, recipient str
 func sameCentralProvider(a, b oauth.Provider) bool {
 	return a.ID == b.ID && a.AppID == b.AppID && a.ClientID == b.ClientID && a.SecretFile == b.SecretFile &&
 		a.AuthorizationURL == b.AuthorizationURL && a.TokenURL == b.TokenURL && a.RevocationURL == b.RevocationURL &&
-		a.RedirectURI == b.RedirectURI && a.PKCE == b.PKCE && sameScopes(a.Scopes, b.Scopes)
+		a.RedirectURI == b.RedirectURI && a.PKCE == b.PKCE && a.TokenEndpointAuthMethod == b.TokenEndpointAuthMethod &&
+		a.Resource == b.Resource && sameScopes(a.Scopes, b.Scopes)
 }
 
 func (s *Server) centralProvider(installation Installation, provider string) (oauth.Provider, error) {

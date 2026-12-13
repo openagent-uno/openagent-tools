@@ -80,7 +80,7 @@ func NewServer(store *Store, engine oauth.Engine, providers []oauth.Provider, or
 	}
 	s := &Server{Store: store, Engine: engine, Providers: map[string]oauth.Provider{}, Origin: origin, EventKey: append([]byte{}, eventKey...), transactions: map[string]*Transaction{}, nonces: map[string]time.Time{}, rates: map[string][]time.Time{}, mail: map[string][]Envelope{}, recoveries: map[string][]Recovery{}, now: func() time.Time { return time.Now().UTC() }}
 	for _, p := range providers {
-		if p.ID == "" || p.AppID == "" || p.ClientID == "" || p.SecretFile == "" || p.RedirectURI != origin+"/v1/oauth/"+p.ID+"/callback" || s.Providers[p.ID].ID != "" {
+		if p.ID == "" || p.AppID == "" || p.ClientID == "" || p.RedirectURI != origin+"/v1/oauth/"+p.ID+"/callback" || s.Providers[p.ID].ID != "" {
 			return nil, errors.New("invalid provider configuration")
 		}
 		if err = s.Engine.ValidateConfiguration(p); err != nil {
@@ -360,6 +360,9 @@ func (s *Server) beginTransactionWithAdmission(installation Installation, start 
 	p, ok := s.Providers[start.Provider]
 	if !ok {
 		return Transaction{}, &transactionStartError{503, "provider_not_configured"}
+	}
+	if p.TokenEndpointAuthMethod == oauth.PublicClientAuth && (mode != CentralMode || admit == nil) {
+		return Transaction{}, ErrDenied
 	}
 	if p.ID == "shopify" && s.shopifyNewConsentsDisabled {
 		return Transaction{}, &transactionStartError{503, "authorization_not_ready"}
