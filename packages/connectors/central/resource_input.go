@@ -18,6 +18,7 @@ const (
 	ResourceInputProtocol = "openagent-connectors-resource-input/v1"
 	resourceInputPath     = "/v1/execution/connections/resource-input"
 	resourceInputLifetime = 5 * time.Minute
+	linearMCPResourceKey  = "issue_id"
 )
 
 // ResourceInput describes one host-approved resource identifier at enrollment.
@@ -64,6 +65,11 @@ func (input ResourceInput) accepts(config json.RawMessage) bool {
 }
 
 func prepareResourceInputs(config Config) (map[string]ResourceInput, error) {
+	linear, _ := config.Registry.Lookup(linearMCPQualificationCatalogID)
+	if linear.Item.Available && (config.ResourceInputs[linear.Item.ID].Key != linearMCPResourceKey ||
+		!qualificationDescriptor(linear) || !qualificationProviderAllowed(linear.Item.ID, config.Auth.Providers)) {
+		return nil, errors.New("public Linear MCP requires its exact read-only profile and issue resource input")
+	}
 	if len(config.ResourceInputs) == 0 {
 		return nil, nil
 	}

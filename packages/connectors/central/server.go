@@ -103,7 +103,9 @@ func BuildDescriptors(runtime *connectors.Runtime, qualified map[string]bool, pr
 				item.AgentTools = append(item.AgentTools, op.Name)
 			}
 		}
-		item.Available = item.Available && entry.NativeKind == "" && len(operations) > 0 && qualified[item.ID]
+		publicLinear := item.ID == linearMCPQualificationCatalogID && item.Provider == oauth.LinearMCPProvider &&
+			qualificationProviderAllowed(item.ID, providers)
+		item.Available = (item.Available || publicLinear) && entry.NativeKind == "" && len(operations) > 0 && qualified[item.ID]
 		if !item.Available {
 			item.UnavailableReason = "Central execution has not been qualified for this connector."
 		}
@@ -116,7 +118,7 @@ func BuildDescriptors(runtime *connectors.Runtime, qualified map[string]bool, pr
 			item.Available = false
 			item.UnavailableReason = "Official OAuth is not configured on this service."
 		}
-		if connectors.PrivateQualificationConfigValidator(item.Provider) != nil {
+		if connectors.PrivateQualificationConfigValidator(item.Provider) != nil && (!publicLinear || !item.Available) {
 			item.Available = false
 			item.UnavailableReason = entry.UnavailableReason
 		}
@@ -490,12 +492,16 @@ func (s *Server) create(i auth.Installation, input CreateRequest) (Connection, e
 	if !ok || !d.Item.Available || d.Item.Provider == "shopify" || input.ContractSHA256 != d.ContractSHA256 || !recipientValid(input.Recipient) || len(input.Operations) == 0 || len(input.Operations) > 256 || !safeConfig(input.Config) {
 		return Connection{}, auth.ErrDenied
 	}
+	publicLinear := input.QualificationID == "" && d.Item.ID == linearMCPQualificationCatalogID
 	if validate := connectors.PrivateQualificationConfigValidator(d.Item.Provider); validate != nil &&
-		(input.QualificationID == "" || !validate(input.Config)) {
+		((input.QualificationID == "" && !publicLinear) || !validate(input.Config)) {
 		return Connection{}, auth.ErrDenied
 	}
-	if resource, required := s.resourceInputs[input.CatalogID]; required && !resource.accepts(input.Config) {
-		return Connection{}, auth.ErrDenied
+	if input.QualificationID == "" {
+		resource, configured := s.resourceInputs[input.CatalogID]
+		if (publicLinear && !configured) || (configured && !resource.accepts(input.Config)) {
+			return Connection{}, auth.ErrDenied
+		}
 	}
 	names := map[string]domain.Operation{}
 	for _, op := range d.Operations {
@@ -535,7 +541,9 @@ func (s *Server) create(i auth.Installation, input CreateRequest) (Connection, e
 		start := auth.Start{Provider: d.Item.Provider, Scopes: scopeList}
 		var tx auth.Transaction
 		var err error
-		if record.Public.QualificationID != "" {
+		if record.Public.QualificationID != "" || publicLinear {
+			// A resource-bound provider always needs a server-owned admission,
+			// including the explicitly enabled public Linear profile.
 			admissionRecord := record
 			tx, err = s.config.Auth.BeginCentralWithAdmission(i, start, recipientKey(input.Recipient), func() bool { _, err := s.current(admissionRecord); return err == nil })
 		} else {
@@ -587,6 +595,12 @@ func (s *Server) current(record CredentialRecord) (Descriptor, error) {
 	}
 	if !ok || !d.Item.Available || d.ContractSHA256 != record.Public.ContractSHA256 || d.Item.Provider != record.Binding.Provider {
 		return Descriptor{}, auth.ErrDenied
+	}
+	if d.Item.ID == linearMCPQualificationCatalogID && record.Public.QualificationID == "" {
+		resource, configured := s.resourceInputs[d.Item.ID]
+		if !configured || !resource.accepts(record.Binding.Config) {
+			return Descriptor{}, auth.ErrDenied
+		}
 	}
 	return d, nil
 }

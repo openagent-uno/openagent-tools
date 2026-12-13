@@ -525,22 +525,48 @@ provider-side cleanup in the controlled workspace before claiming live
 qualification.
 [Notion fetch tools](https://developers.notion.com/guides/mcp/tools-search-reference#fetch-notion-content).
 
-### Private Linear MCP qualification
+### Linear MCP enrollment
 
-Use a `qualifications` entry for `linear-mcp` with one registered
-installation, one exact recipient and an expiry within 24 hours. The public
-descriptor stays unavailable, including when explicitly selected for public
-execution in configuration. The provider `linear_mcp` uses a dedicated
-public OAuth client, PKCE S256, the resource
-`https://mcp.linear.app/mcp/readonly`, and just the `read` scope. Register
+`linear-mcp` is disabled by default. The provider `linear_mcp` uses a
+dedicated public OAuth client, PKCE S256, the resource
+`https://mcp.linear.app/mcp/readonly`, and only the `read` scope. Register
 the exact `/v1/oauth/linear_mcp/callback` on the broker's HTTPS origin.
 The callback validates a single `iss=https://mcp.linear.app` and a single
 transaction state. [Linear MCP](https://linear.app/docs/mcp) ·
 [Issuer metadata](https://mcp.linear.app/.well-known/oauth-authorization-server).
 
-Use `QualificationCatalogFor` to get the signed trial descriptor. The
-trusted host supplies `{"issue_id":"<issue identifier or UUID>"}` in
-`CreateRequest.Config`. Invoke `files.linear_mcp.issues.get` with `{}`.
+After qualifying the exact app and read projection, add `linear-mcp` to
+`qualified_catalog_ids` and configure the signed issue selector. For an
+embedding service use the equivalent `Config.ResourceInputs` entry.
+
+```json
+{
+  "resource_inputs": {
+    "linear-mcp": {"key": "issue_id", "label": "Linear issue identifier", "max_length": 36}
+  }
+}
+```
+
+The service rejects public activation with missing or invalid selector
+configuration. The host reads the signed selector for its authenticated
+installation and recipient and submits the issue in the authenticated create
+request, following [resource selection](#optional-resource-selection-for-oauth-enrollment).
+The broker rejects configs that include any other field or an invalid issue
+identifier. Disabling public qualification closes public grants at the broker.
+The existing token-authenticated `linear` connector has its own catalog ID
+and credentials.
+
+#### Private Linear MCP qualification
+
+For private enrollment, use a `qualifications` entry for `linear-mcp` with
+one registered installation, one exact recipient and an expiry within 24
+hours. The descriptor is available to this recipient through
+`QualificationCatalogFor`. The trial reference and its expiry continue to
+govern its connections if public enrollment is later enabled.
+
+Both enrollment paths require the trusted host to send
+`{"issue_id":"<issue identifier or UUID>"}` in `CreateRequest.Config`.
+Invoke `files.linear_mcp.issues.get` with `{}`.
 The adapter calls `get_issue` with that fixed `id` and `fields: ["title"]`.
 The authenticated tool declaration says the ID is always included. Optional
 relations, customer needs, and releases are left off.

@@ -36,6 +36,7 @@ const driveMCPQualificationCatalogID = "google-drive-mcp"
 const airtableMCPQualificationCatalogID = "airtable-mcp"
 const atlassianMCPQualificationCatalogID = "atlassian-mcp"
 const notionMCPQualificationCatalogID = "notion-mcp"
+const linearMCPQualificationCatalogID = "linear-mcp"
 const mondayMCPQualificationCatalogID = "monday-mcp"
 const mondayMCPQualificationOperation = "files.monday_mcp.boards.get"
 
@@ -89,7 +90,7 @@ var qualificationProfiles = map[string]qualificationProfile{
 	"google-tasks-mcp": readQualification(oauth.GoogleTasksMCPProvider, "", domain.Files,
 		[]string{oauth.GoogleTasksMCPReadOnlyScope},
 		"files.google_tasks_mcp.task_lists.list", "files.google_tasks_mcp.tasks.list"),
-	"linear-mcp": readQualification(oauth.LinearMCPProvider, "", domain.Files,
+	linearMCPQualificationCatalogID: readQualification(oauth.LinearMCPProvider, "", domain.Files,
 		[]string{oauth.LinearMCPReadScope}, "files.linear_mcp.issues.get"),
 	mondayMCPQualificationCatalogID: readQualification(oauth.MondayMCPProvider, "monday", domain.Files,
 		[]string{oauth.MondayMCPReadScope}, mondayMCPQualificationOperation),
@@ -228,7 +229,7 @@ func prepareQualifications(gmail *QualificationAdmission, configured []Qualifica
 		if !ok || !qualificationDescriptor(d) || !qualificationProviderAllowed(rule.CatalogID, providers) {
 			return nil, auth.ErrDenied
 		}
-		if qualificationProfiles[rule.CatalogID].readOnlyCapability != "" && d.Item.Available {
+		if qualificationProfiles[rule.CatalogID].readOnlyCapability != "" && d.Item.Available && rule.CatalogID != linearMCPQualificationCatalogID {
 			return nil, auth.ErrDenied
 		}
 		d.Item.Available, d.Item.UnavailableReason = true, ""

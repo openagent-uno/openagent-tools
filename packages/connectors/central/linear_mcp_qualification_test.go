@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
+	"reflect"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -18,8 +20,14 @@ import (
 )
 
 func TestLinearMCPQualificationReadsOnlyTheConfiguredIssue(t *testing.T) {
+	t.Run("private", func(t *testing.T) { testLinearMCPRead(t, false) })
+	t.Run("public", func(t *testing.T) { testLinearMCPRead(t, true) })
+}
+
+func testLinearMCPRead(t *testing.T, enablePublic bool) {
+	t.Helper()
 	const (
-		catalogID    = "linear-mcp"
+		catalogID    = linearMCPQualificationCatalogID
 		targetIssue  = "FIX-7"
 		foreignIssue = "FIX-8"
 		operation    = "files.linear_mcp.issues.get"
@@ -100,8 +108,8 @@ func TestLinearMCPQualificationReadsOnlyTheConfiguredIssue(t *testing.T) {
 		t.Fatal(err)
 	}
 	fixture.config.Executor = runtime
-	registry := fixtureRegistry(t, fixture.key, 9, BuildDescriptors(runtime,
-		map[string]bool{catalogID: true}, fixture.config.Auth.Providers)...)
+	defaultDescriptors := BuildDescriptors(runtime, nil, fixture.config.Auth.Providers)
+	registry := fixtureRegistry(t, fixture.key, 9, defaultDescriptors...)
 	public, _ := registry.Lookup(catalogID)
 	if public.Item.Available || len(public.Operations) != 1 || public.Operations[0].Name != operation {
 		t.Fatal("Linear MCP must have one unavailable public descriptor")
@@ -126,8 +134,53 @@ func TestLinearMCPQualificationReadsOnlyTheConfiguredIssue(t *testing.T) {
 	}
 	descriptor := catalog.Connectors[0]
 	request := CreateRequest{CatalogID: rule.CatalogID, ContractSHA256: descriptor.ContractSHA256, Recipient: rule.Recipient, Operations: []string{operation}, QualificationID: rule.ID}
+	resourceRequest := ResourceInputRequest{CatalogID: request.CatalogID, ContractSHA256: request.ContractSHA256, Recipient: request.Recipient}
+	if _, err := fixture.client.ResourceInput(ctx, resourceRequest); err == nil {
+		t.Fatal("default public catalog exposed the Linear issue selector")
+	}
+	request.Config = json.RawMessage(`{"issue_id":"` + targetIssue + `"}`)
+	direct := request
+	direct.QualificationID = ""
+	if _, err := fixture.client.Create(ctx, direct); err == nil {
+		t.Fatal("default public catalog permitted direct Linear enrollment")
+	}
+	var earlierPrivate Connection
+	if enablePublic {
+		earlierPrivate, err = fixture.client.Create(ctx, request)
+		if err != nil || earlierPrivate.Status != "pending" {
+			t.Fatalf("private connection did not start before public activation: %v", err)
+		}
+		selector := ResourceInput{Key: "issue_id", Label: "Issue identifier", MaxLength: 36}
+		testLinearMCPPublicStartup(t, fixture, runtime, defaultDescriptors, selector)
+		registry := fixtureRegistry(t, fixture.key, 10, BuildDescriptors(runtime,
+			map[string]bool{catalogID: true}, fixture.config.Auth.Providers)...)
+		fixture.config.ResourceInputs = map[string]ResourceInput{catalogID: selector}
+		fixture.replace(t, &fixture.rule, registry)
+		publicCatalog, err := fixture.client.Catalog(ctx)
+		if err != nil || publicCatalog.Revision != 10 {
+			t.Fatalf("public activation did not serve a verified newer catalog: %v", err)
+		}
+		var listed bool
+		for _, d := range publicCatalog.Connectors {
+			if d.Item.ID == catalogID {
+				listed = d.Item.Available && d.ContractSHA256 == descriptor.ContractSHA256
+			}
+		}
+		if !listed {
+			t.Fatal("public activation changed the reviewed descriptor identity")
+		}
+		if signed, err := fixture.client.ResourceInput(ctx, resourceRequest); err != nil || signed != selector {
+			t.Fatalf("verified issue selector unavailable: %v", err)
+		}
+		request.QualificationID = ""
+		write := request
+		write.Operations = []string{"files.linear_mcp.issues.update"}
+		if _, err := fixture.client.Create(ctx, write); err == nil {
+			t.Fatal("public enrollment granted a write operation")
+		}
+	}
 	for _, config := range []string{
-		`{}`, `{"issue_id":"https://example.invalid"}`, `{"issue_id":"P-FIX-7"}`,
+		"", `{}`, `{"issue_id":"https://example.invalid"}`, `{"issue_id":"P-FIX-7"}`,
 		`{"issue_id":"` + targetIssue + `","fields":["description"]}`,
 		`{"issue_id":"` + targetIssue + `","issue_id":"` + foreignIssue + `"}`,
 	} {
@@ -138,8 +191,8 @@ func TestLinearMCPQualificationReadsOnlyTheConfiguredIssue(t *testing.T) {
 	}
 	request.Config = json.RawMessage(`{"issue_id":"` + targetIssue + `"}`)
 	pending, err := fixture.client.Create(ctx, request)
-	if err != nil || pending.Status != "pending" {
-		t.Fatalf("private setup unavailable: %v", err)
+	if err != nil || pending.Status != "pending" || pending.QualificationID != request.QualificationID {
+		t.Fatalf("Linear setup unavailable: %v", err)
 	}
 	fixture.approveProviderWithCallback(t, pending, provider, oauth.LinearMCPReadScope, func(query url.Values) {
 		for _, invalid := range [][]string{nil, {"https://issuer.example"}, {oauth.LinearMCPIssuer, oauth.LinearMCPIssuer}} {
@@ -179,7 +232,7 @@ func TestLinearMCPQualificationReadsOnlyTheConfiguredIssue(t *testing.T) {
 	requestRead.InvocationID, requestRead.Arguments = "fixture-first-read", json.RawMessage(`{}`)
 	result, err := fixture.client.Invoke(ctx, connection.ID, requestRead)
 	if err != nil || result.Status != "succeeded" || !result.ResultAvailable || result.Result == nil || issueReads.Load() != 1 {
-		t.Fatalf("private issue read did not complete: %v", err)
+		t.Fatalf("Linear issue read did not complete: %v", err)
 	}
 	data, _ := json.Marshal(result.Result.Data)
 	if string(data) != `{"id":"`+targetIssue+`","title":"Controlled title"}` {
@@ -193,13 +246,75 @@ func TestLinearMCPQualificationReadsOnlyTheConfiguredIssue(t *testing.T) {
 			t.Fatal("mismatched, wrapped or overbroad response was exposed")
 		}
 	}
+	closed := connection
+	if enablePublic {
+		fixture.approveProviderWithCallback(t, earlierPrivate, provider, oauth.LinearMCPReadScope, func(query url.Values) {
+			query.Set("iss", oauth.LinearMCPIssuer)
+		})
+		closed, err = fixture.client.Connection(ctx, earlierPrivate.ID, rule.Recipient)
+		if err != nil || closed.Status != "connected" || closed.QualificationID != rule.ID {
+			t.Fatalf("previous private connection did not retain its admission: %v", err)
+		}
+	}
 	fixture.clock.Store(rule.ExpiresAt.Add(time.Second).UnixNano())
-	requestRead.InvocationID = "fixture-expired"
-	if _, err := fixture.client.Invoke(ctx, connection.ID, requestRead); err == nil || issueReads.Load() != 4 {
+	requestRead.GrantRevision, requestRead.InvocationID = closed.GrantRevision, "fixture-expired"
+	if _, err := fixture.client.Invoke(ctx, closed.ID, requestRead); err == nil || issueReads.Load() != 4 {
 		t.Fatal("expired qualification reached provider")
 	}
-	disconnected, err := fixture.client.Disconnect(ctx, connection.ID, rule.Recipient)
+	disconnected, err := fixture.client.Disconnect(ctx, closed.ID, rule.Recipient)
 	if err != nil || disconnected.Status != "disconnected" {
 		t.Fatalf("closed private handle could not be cleaned up: %v", err)
+	}
+	if enablePublic {
+		fixture.config.ResourceInputs = nil
+		fixture.replace(t, &fixture.rule, fixtureRegistry(t, fixture.key, 11, defaultDescriptors...))
+		if _, err := fixture.client.Connection(ctx, connection.ID, rule.Recipient); err == nil {
+			t.Fatal("public grant remained available after disabling public enrollment")
+		}
+	}
+}
+
+func testLinearMCPPublicStartup(t *testing.T, fixture *qualificationFixture, runtime *connectors.Runtime, defaults []Descriptor, selector ResourceInput) {
+	t.Helper()
+	const catalogID = linearMCPQualificationCatalogID
+	qualified := map[string]bool{catalogID: true}
+	active := BuildDescriptors(runtime, qualified, fixture.config.Auth.Providers)
+	providers := maps.Clone(fixture.config.Auth.Providers)
+	linear := providers[oauth.LinearMCPProvider]
+	delete(providers, oauth.LinearMCPProvider)
+	unconfigured := BuildDescriptors(runtime, qualified, providers)
+	linear.Scopes = []string{oauth.LinearMCPReadScope, "write"}
+	providers[oauth.LinearMCPProvider] = linear
+	overbroad := BuildDescriptors(runtime, qualified, providers)
+	if len(defaults) != len(active) || len(active) != len(unconfigured) || len(active) != len(overbroad) {
+		t.Fatal("public activation changed the compiled catalog membership")
+	}
+	foundLegacy := false
+	for i, d := range defaults {
+		if d.Item.ID == catalogID {
+			if d.Item.Available || !active[i].Item.Available || unconfigured[i].Item.Available || overbroad[i].Item.Available {
+				t.Fatal("Linear exposure failed the opt-in, app or exact-scope gate")
+			}
+			continue
+		}
+		if !reflect.DeepEqual(d, active[i]) {
+			t.Fatalf("activation changed existing descriptor %q", d.Item.ID)
+		}
+		foundLegacy = foundLegacy || (d.Item.ID == "linear" && d.Item.Auth == "token")
+	}
+	if !foundLegacy {
+		t.Fatal("existing token-authenticated Linear entry missing")
+	}
+	config := fixture.config
+	config.Registry = fixtureRegistry(t, fixture.key, 10, active...)
+	for _, inputs := range []map[string]ResourceInput{
+		nil,
+		{catalogID: {Key: "project_id", Label: selector.Label, MaxLength: selector.MaxLength}},
+		{catalogID: {Key: selector.Key, Label: selector.Label, MaxLength: 0}},
+	} {
+		config.ResourceInputs = inputs
+		if _, err := NewServer(config); err == nil {
+			t.Fatal("public connector started with absent or invalid issue input metadata")
+		}
 	}
 }
