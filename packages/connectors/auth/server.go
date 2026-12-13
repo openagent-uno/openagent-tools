@@ -361,7 +361,7 @@ func (s *Server) beginTransactionWithAdmission(installation Installation, start 
 	if !ok {
 		return Transaction{}, &transactionStartError{503, "provider_not_configured"}
 	}
-	if p.TokenEndpointAuthMethod == oauth.PublicClientAuth && (mode != CentralMode || admit == nil) {
+	if p.Resource != "" && (mode != CentralMode || admit == nil) {
 		return Transaction{}, ErrDenied
 	}
 	if p.ID == "shopify" && s.shopifyNewConsentsDisabled {

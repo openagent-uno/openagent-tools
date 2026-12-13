@@ -273,6 +273,21 @@
       "available": true
     },
     {
+      "id": "monday-mcp",
+      "name": "monday.com MCP",
+      "description": "Read metadata for a specific board through the official monday.com MCP server with separate read-only consent.",
+      "category": "Productivity",
+      "auth": "oauth",
+      "icon": "layout",
+      "capability": "files",
+      "provider": "monday_mcp",
+      "readTools": [
+        "files.monday_mcp.boards.get"
+      ],
+      "agentTools": [],
+      "available": true
+    },
+    {
       "id": "github",
       "name": "GitHub",
       "description": "Browse repositories, issues and pull requests.",

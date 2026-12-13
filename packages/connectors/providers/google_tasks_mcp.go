@@ -8,7 +8,7 @@ import (
 	"github.com/openagent-uno/openagent-tools/packages/connectors/domain"
 )
 
-func (a *googleWorkspaceMCPReadAdapter) tasksTools() []workspaceMCPReadTool {
+func (a *oauthMCPReadAdapter) tasksTools() []workspaceMCPReadTool {
 	pageSize := map[string]any{"type": "integer", "minimum": 1, "maximum": 100}
 	return []workspaceMCPReadTool{
 		a.tool(googleTasksMCPLists, "list_task_lists", "Read the connected account's task lists.", nil,

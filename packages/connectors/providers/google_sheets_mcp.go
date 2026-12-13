@@ -8,7 +8,7 @@ import (
 	"github.com/openagent-uno/openagent-tools/packages/connectors/domain"
 )
 
-func (a *googleWorkspaceMCPReadAdapter) sheetsTools() []workspaceMCPReadTool {
+func (a *oauthMCPReadAdapter) sheetsTools() []workspaceMCPReadTool {
 	return []workspaceMCPReadTool{a.tool(googleSheetsMCPValues, "get_values",
 		"Read cell values from a spreadsheet ID and an A1 or R1C1 range.",
 		[]string{"spreadsheet_id", "range"}, map[string]any{

@@ -1,0 +1,98 @@
+package oauth
+
+const (
+	LinearMCPProvider   = "linear_mcp"
+	ClickUpMCPProvider  = "clickup_mcp"
+	MondayMCPProvider   = "monday_mcp"
+	AirtableMCPProvider = "airtable_mcp"
+	MiroMCPProvider     = "miro_mcp"
+	MondayMCPReadScope  = "boards:read"
+	MondayMCPResource   = "https://mcp.monday.com/mcp"
+	PublicClientAuth    = "none"
+	clientSecretPost    = "client_secret_post"
+	clientSecretBasic   = "client_secret_basic"
+)
+
+// Resource-bound clients are reviewed by provider. Configuration cannot
+// select a different authentication method or supply a new audience.
+type resourceClientProfile struct {
+	authorizationURL string
+	tokenURL         string
+	revocationURL    string
+	resource         string
+	scope            string
+	authMethod       string
+	refresh          bool
+	requireScope     bool
+}
+
+func resourceOAuthClient(id string) (resourceClientProfile, bool) {
+	switch id {
+	case LinearMCPProvider:
+		return resourceClientProfile{
+			authorizationURL: "https://mcp.linear.app/authorize",
+			tokenURL:         "https://mcp.linear.app/token",
+			revocationURL:    "https://mcp.linear.app/token",
+			resource:         "https://mcp.linear.app/mcp/readonly",
+			scope:            "read",
+			authMethod:       PublicClientAuth,
+			refresh:          true,
+		}, true
+	case ClickUpMCPProvider:
+		return resourceClientProfile{
+			authorizationURL: "https://mcp.clickup.com/oauth/authorize",
+			tokenURL:         "https://mcp.clickup.com/oauth/token",
+			resource:         "https://mcp.clickup.com/mcp",
+			scope:            "read",
+			authMethod:       PublicClientAuth,
+		}, true
+	case MondayMCPProvider:
+		return resourceClientProfile{
+			authorizationURL: "https://auth.monday.com/oauth2/authorize",
+			tokenURL:         "https://auth.monday.com/oauth_ms/oauth/token",
+			resource:         MondayMCPResource,
+			scope:            MondayMCPReadScope,
+			authMethod:       clientSecretPost,
+			refresh:          true,
+			requireScope:     true,
+		}, true
+	case AirtableMCPProvider:
+		return resourceClientProfile{
+			authorizationURL: "https://airtable.com/oauth2/v1/authorize",
+			tokenURL:         "https://airtable.com/oauth2/v1/token",
+			resource:         "https://mcp.airtable.com/mcp",
+			scope:            "schema.bases:read",
+			authMethod:       PublicClientAuth,
+			refresh:          true,
+			requireScope:     true,
+		}, true
+	case MiroMCPProvider:
+		return resourceClientProfile{
+			authorizationURL: "https://mcp.miro.com/authorize",
+			tokenURL:         "https://mcp.miro.com/token",
+			resource:         "https://mcp.miro.com/",
+			scope:            "boards:read",
+			authMethod:       clientSecretBasic,
+			refresh:          true,
+			requireScope:     true,
+		}, true
+	default:
+		return resourceClientProfile{}, false
+	}
+}
+
+func validOAuthClient(p Provider, scopes []string) bool {
+	profile, reviewed := resourceOAuthClient(p.ID)
+	if !reviewed {
+		return p.TokenEndpointAuthMethod == "" && p.Resource == ""
+	}
+	return p.TokenEndpointAuthMethod == profile.authMethod && (p.SecretFile == "") == (profile.authMethod == PublicClientAuth) && p.PKCE &&
+		p.AuthorizationURL == profile.authorizationURL && p.TokenURL == profile.tokenURL &&
+		(p.RevocationURL == "" || p.RevocationURL == profile.revocationURL) && p.Resource == profile.resource &&
+		len(p.Scopes) == 1 && p.Scopes[0] == profile.scope && len(scopes) == 1 && scopes[0] == profile.scope
+}
+
+func strictOAuthProvider(id string) bool {
+	_, reviewed := resourceOAuthClient(id)
+	return reviewed || apiOnlyWorkspaceProvider(id)
+}
