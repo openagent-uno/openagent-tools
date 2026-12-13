@@ -611,7 +611,15 @@
       ]
     },
     "QualificationCatalogID": {
-      "enum": ["gmail", "google-drive-mcp"]
+      "enum": [
+        "gmail",
+        "gmail-mcp",
+        "google-analytics",
+        "google-calendar-mcp",
+        "google-drive-mcp",
+        "google-sheets-mcp",
+        "google-tasks-mcp"
+      ]
     },
     "QualificationRequest": {
       "type": "object",
