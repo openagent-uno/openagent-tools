@@ -85,3 +85,32 @@ func TestNewServerValidatesProviderSpecificStartupContext(t *testing.T) {
 		t.Fatal("startup or validation contacted a provider")
 	}
 }
+
+func TestPublicMCPProviderUsesOnlyAdmittedCentralConsent(t *testing.T) {
+	const origin = "https://broker.example"
+	p := oauth.Provider{
+		ID: oauth.LinearMCPProvider, AppID: "fixture-app", ClientID: "fixture-client",
+		TokenEndpointAuthMethod: oauth.PublicClientAuth, Resource: "https://mcp.linear.app/mcp/readonly",
+		AuthorizationURL: "https://mcp.linear.app/authorize", TokenURL: "https://mcp.linear.app/token",
+		RedirectURI: origin + "/v1/oauth/linear_mcp/callback", Scopes: []string{"read"}, PKCE: true,
+	}
+	store, err := NewStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	noNetwork := &startupNoNetwork{}
+	server, err := NewServer(store, oauth.Engine{Client: noNetwork}, []oauth.Provider{p}, origin, make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := Start{Provider: p.ID}
+	if _, err := server.beginTransaction(Installation{}, start, "", ""); !errors.Is(err, ErrDenied) {
+		t.Fatal("legacy token delivery accepted a public MCP provider")
+	}
+	if _, err := server.beginTransaction(Installation{}, start, CentralMode, "fixture-recipient"); !errors.Is(err, ErrDenied) {
+		t.Fatal("public MCP consent accepted without catalog admission")
+	}
+	if noNetwork.calls != 0 {
+		t.Fatal("startup or denied consent called an upstream provider")
+	}
+}
