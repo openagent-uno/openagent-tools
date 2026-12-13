@@ -70,6 +70,9 @@ func (c *Client) call(ctx context.Context, method, path string, input, output an
 		return auth.ErrDenied
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if method == http.MethodGet && path == "/v1/registry/catalog" {
+		req.Header.Set(SetupProfileHeader, HostedAPITokenProfile)
+	}
 	if signed {
 		c.Identity.Sign(req, body)
 	}
@@ -211,7 +214,7 @@ func validRecipient(r Recipient) bool {
 		strings.TrimSpace(r.SubjectID) == r.SubjectID && validText(r.WorkspaceID, 128) && validText(r.SubjectID, 256)
 }
 
-func validateConnection(value Connection, recipient Recipient, id string, loopback ...bool) error {
+func validateConnection(value Connection, recipient Recipient, id, origin string, loopback bool) error {
 	if value.Protocol != Protocol || !domain.ValidResourceID(value.ID) || id != "" && value.ID != id ||
 		(value.QualificationID != "" && (!domain.ValidResourceID(value.QualificationID) || value.CatalogID != "gmail")) ||
 		value.Recipient != recipient || !domain.ValidResourceID(value.CatalogID) || !validHash(value.ContractSHA256) ||
@@ -226,8 +229,13 @@ func validateConnection(value Connection, recipient Recipient, id string, loopba
 	}
 	if value.AuthorizationURL != "" {
 		u, err := url.Parse(value.AuthorizationURL)
-		fixture := err == nil && len(loopback) == 1 && loopback[0] && u.Scheme == "http" && (u.Hostname() == "127.0.0.1" || u.Hostname() == "localhost")
-		if err != nil || u.Scheme != "https" && !fixture || u.Host == "" || u.User != nil || u.Fragment != "" {
+		fixture := err == nil && loopback && u.Scheme == "http" && (u.Hostname() == "127.0.0.1" || u.Hostname() == "localhost")
+		if err != nil || u.Scheme != "https" && !fixture || u.Host == "" || u.User != nil {
+			return ErrInvalidResponse
+		}
+		if u.Fragment != "" && (value.Status != "pending" || u.Scheme+"://"+u.Host != origin ||
+			u.Path != manualTokenPath+value.ID || u.RawPath != "" || u.RawQuery != "" ||
+			u.RawFragment != "" || !validManualTicketShape(u.Fragment)) {
 			return ErrInvalidResponse
 		}
 	}
@@ -268,7 +276,7 @@ func (c *Client) Create(ctx context.Context, request CreateRequest) (Connection,
 	if err := c.call(ctx, http.MethodPost, "/v1/execution/connections", request, &connection, true); err != nil {
 		return Connection{}, err
 	}
-	if validateConnection(connection, request.Recipient, "", c.AllowLoopback) != nil || connection.CatalogID != request.CatalogID || connection.ContractSHA256 != request.ContractSHA256 || connection.QualificationID != request.QualificationID {
+	if validateConnection(connection, request.Recipient, "", c.Origin, c.AllowLoopback) != nil || connection.CatalogID != request.CatalogID || connection.ContractSHA256 != request.ContractSHA256 || connection.QualificationID != request.QualificationID {
 		return Connection{}, ErrInvalidResponse
 	}
 	// The service may narrow the request, never silently expand the local grant.
@@ -296,7 +304,7 @@ func (c *Client) connectionAction(ctx context.Context, id string, recipient Reci
 	if err != nil {
 		return Connection{}, err
 	}
-	if err := validateConnection(connection, recipient, id, c.AllowLoopback); err != nil {
+	if err := validateConnection(connection, recipient, id, c.Origin, c.AllowLoopback); err != nil {
 		return Connection{}, err
 	}
 	return connection, nil

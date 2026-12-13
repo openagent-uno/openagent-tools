@@ -25,11 +25,16 @@ var ErrCatalogRollback = errors.New("central catalog revision rollback or drift"
 
 // Registry is immutable. Replace the whole registry when publishing a revision.
 type Registry struct {
-	revision    uint64
-	keyID       string
-	key         ed25519.PrivateKey
-	descriptors []Descriptor
+	revision      uint64
+	setupRevision uint64
+	keyID         string
+	key           ed25519.PrivateKey
+	descriptors   []Descriptor
+	legacy        []Descriptor
 }
+
+const SetupProfileHeader = "OpenAgent-Connector-Setup"
+const HostedAPITokenProfile = "api-token-v1"
 
 // ComputeContract excludes presentation and operational availability. Changes to
 // provider identity, exposed tools, schemas, scope policy or custody change it.
@@ -85,13 +90,37 @@ func NewRegistry(revision uint64, keyID string, key ed25519.PrivateKey, descript
 	if validateDescriptors(owned) != nil {
 		return nil, ErrInvalidCatalog
 	}
-	return &Registry{revision: revision, keyID: keyID, key: append(ed25519.PrivateKey(nil), key...), descriptors: owned}, nil
+	legacy := append([]Descriptor{}, owned...)
+	setupRevision := revision
+	for i := range legacy {
+		if legacy[i].Item.Auth == "token" && legacy[i].Item.Available {
+			if revision == ^uint64(0) {
+				return nil, ErrInvalidCatalog
+			}
+			setupRevision = revision + 1
+			legacy[i].Item.Available = false
+			legacy[i].Item.UnavailableReason = "This connector requires a client that supports hosted API token setup."
+		}
+	}
+	return &Registry{revision: revision, setupRevision: setupRevision, keyID: keyID, key: append(ed25519.PrivateKey(nil), key...), descriptors: owned, legacy: legacy}, nil
 }
 
 func (r *Registry) Snapshot(now time.Time) SignedCatalog {
+	return r.SnapshotForSetup(now, "")
+}
+
+// SnapshotForSetup preserves the default catalog for clients that do not
+// recognize available API token descriptors.
+func (r *Registry) SnapshotForSetup(now time.Time, profile string) SignedCatalog {
+	descriptors := r.legacy
+	revision := r.revision
+	if profile == HostedAPITokenProfile {
+		descriptors = r.descriptors
+		revision = r.setupRevision
+	}
 	now = now.UTC()
-	payload, _ := json.Marshal(Catalog{Protocol: Protocol, Revision: r.revision,
-		IssuedAt: now, ExpiresAt: now.Add(catalogLifetime), Connectors: r.descriptors})
+	payload, _ := json.Marshal(Catalog{Protocol: Protocol, Revision: revision,
+		IssuedAt: now, ExpiresAt: now.Add(catalogLifetime), Connectors: descriptors})
 	return SignedCatalog{KeyID: r.keyID, Payload: payload,
 		Signature: base64.RawURLEncoding.EncodeToString(ed25519.Sign(r.key, payload))}
 }
@@ -152,7 +181,8 @@ func validateDescriptors(descriptors []Descriptor) error {
 		if i.Auth != "oauth" && i.Auth != "none" && i.Auth != "token" && i.Auth != "credentials" && i.Auth != "custom_mcp" {
 			return ErrInvalidCatalog
 		}
-		if i.Auth != "oauth" && i.Auth != "none" && i.Available {
+		if i.Available && (i.Auth == "credentials" || i.Auth == "custom_mcp" ||
+			i.Auth == "token" && (d.Setup.Interaction != "hosted" || len(i.AgentTools) != 0)) {
 			return ErrInvalidCatalog
 		}
 		if d.Setup.Mode != i.Auth || d.Setup.CredentialCustody != "service" || d.Setup.Execution != "service" {

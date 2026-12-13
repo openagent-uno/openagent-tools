@@ -47,8 +47,17 @@ func NewServer(config Config) (*Server, error) {
 	if config.Auth == nil || config.Vault == nil || config.Registry == nil || config.Executor == nil {
 		return nil, errors.New("central service configuration is incomplete")
 	}
-	if _, err := config.Vault.View(); err != nil {
+	state, err := config.Vault.View()
+	if err != nil {
 		return nil, err
+	}
+	if pruneManualTokens(&state, time.Now()) {
+		if err := config.Vault.Update(func(state *VaultState) error {
+			pruneManualTokens(state, time.Now())
+			return nil
+		}); err != nil {
+			return nil, err
+		}
 	}
 	qualification, private, err := prepareQualification(config.GmailQualification, config.Registry, config.Auth.Providers, time.Now())
 	if err != nil {
@@ -90,7 +99,8 @@ func BuildDescriptors(runtime *connectors.Runtime, qualified map[string]bool, pr
 		if !item.Available {
 			item.UnavailableReason = "Central execution has not been qualified for this connector."
 		}
-		if item.Auth != "none" && item.Auth != "oauth" {
+		if item.Auth != "none" && item.Auth != "oauth" &&
+			(item.Auth != "token" || len(item.AgentTools) != 0) {
 			item.Available = false
 			item.UnavailableReason = "Central credential setup is not supported for this connector."
 		}
@@ -174,7 +184,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodGet && r.URL.Path == "/v1/registry/catalog" {
-		centralJSON(w, 200, s.config.Registry.Snapshot(time.Now().UTC()))
+		w.Header().Add("Vary", SetupProfileHeader)
+		centralJSON(w, 200, s.config.Registry.SnapshotForSetup(time.Now().UTC(), r.Header.Get(SetupProfileHeader)))
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, manualTokenPath) {
+		s.manualToken(w, r)
 		return
 	}
 	// All state and execution routes have installation signatures. Registration
@@ -302,8 +317,18 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			centralFail(w, 404, "connection_not_found")
 			return
 		}
-		if _, err := s.current(record); err != nil {
+		descriptor, err := s.current(record)
+		if err != nil {
 			centralFail(w, 409, "connection_not_ready")
+			return
+		}
+		if descriptor.Item.Auth == "token" && record.Public.Status == "pending" {
+			record, err = s.manualSetupStatus(installation, record)
+			if err != nil {
+				centralFail(w, 409, "connection_not_ready")
+				return
+			}
+			centralJSON(w, 200, record.Public)
 			return
 		}
 		if record.Public.Status == "pending" && record.TransactionID != "" {
@@ -361,6 +386,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				current.Binding.Enabled = false
 				current.Token = oauth.Token{}
 				current.TransactionID = ""
+				delete(state.Extensions, manualTokenKey(id))
 				state.Connections[id] = current
 				record = current
 				return nil
@@ -476,6 +502,7 @@ func (s *Server) create(i auth.Installation, input CreateRequest) (Connection, e
 	}
 	sort.Strings(scopeList)
 	record := CredentialRecord{Installation: i.ID, Public: Connection{Protocol: Protocol, ID: id, CatalogID: d.Item.ID, ContractSHA256: d.ContractSHA256, Recipient: input.Recipient, Operations: allowed, GrantRevision: 1, Status: "connected"}, Binding: domain.Connection{ID: id, WorkspaceID: input.Recipient.WorkspaceID, Capability: domain.Capability(d.Item.Capability), Provider: d.Item.Provider, DisplayName: d.Item.Name, Scopes: scopeList, Config: input.Config, Enabled: true}}
+	var manual *manualTokenEntry
 	if input.QualificationID != "" {
 		record.Public.QualificationID = input.QualificationID
 		record.QualificationSHA256 = qualificationHash(*s.qualification)
@@ -501,6 +528,8 @@ func (s *Server) create(i auth.Installation, input CreateRequest) (Connection, e
 		record.TransactionID = tx.ID
 		record.Public.Status = "pending"
 		record.Public.AuthorizationURL = tx.AuthorizationURL
+	} else if d.Item.Auth == "token" {
+		manual = s.beginManualToken(i, &record)
 	} else if d.Item.Auth != "none" {
 		return Connection{}, auth.ErrDenied
 	}
@@ -512,10 +541,16 @@ func (s *Server) create(i auth.Installation, input CreateRequest) (Connection, e
 			if _, err := s.current(record); err != nil {
 				return err
 			}
+			if manual != nil {
+				pruneManualTokens(state, s.now())
+			}
 			if len(state.Connections) >= 10000 {
 				return errors.New("connection limit")
 			}
 			state.Connections[id] = record
+			if manual != nil {
+				return putManualToken(state, id, *manual)
+			}
 			return nil
 		})
 	})
@@ -601,6 +636,9 @@ func (s *Server) refresh(ctx context.Context, i auth.Installation, record Creden
 	}
 	if d.Item.Auth == "none" {
 		return record, nil
+	}
+	if d.Item.Auth == "token" {
+		return record, auth.ErrDenied
 	}
 	token, err := s.config.Auth.RefreshCentral(ctx, i, d.Item.Provider, record.Token)
 	if err != nil {
@@ -699,6 +737,12 @@ func (s *Server) invoke(ctx context.Context, i auth.Installation, id string, inp
 	credential, err := domain.NewCredential(domain.CredentialNone, "", "", "", "", nil)
 	if d.Item.Auth == "oauth" {
 		credential, err = domain.NewCredential(domain.CredentialOAuth2Bearer, record.Token.AccessToken, "Authorization", "Bearer", "central", record.Token.ExpiresAt)
+	} else if d.Item.Auth == "token" {
+		entry, readErr := readManualToken(state, id)
+		if readErr != nil || entry.Setup != nil {
+			return InvocationResult{}, auth.ErrDenied
+		}
+		credential, err = domain.NewCredential(domain.CredentialAPIToken, entry.Token, "", "", "central", nil)
 	}
 	if err != nil {
 		return InvocationResult{}, auth.ErrDenied

@@ -112,6 +112,7 @@ func main() {
 		defer closeVault()
 		mux.Handle("/v1/registry/", service)
 		mux.Handle("/v1/execution/", service)
+		mux.Handle("/v1/credential-setup/", service)
 	}
 	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
