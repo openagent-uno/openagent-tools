@@ -612,6 +612,7 @@
     },
     "QualificationCatalogID": {
       "enum": [
+        "atlassian-mcp",
         "gmail",
         "gmail-mcp",
         "google-analytics",

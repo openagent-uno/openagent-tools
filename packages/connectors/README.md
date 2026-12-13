@@ -195,12 +195,18 @@ before activating each connector. Anonymous discovery returns 401. Check the
 confirmed grant scope, the selected resource, the reported read-only tool
 annotation and central disconnection during qualification. Notion's hosted
 server publishes the broad `default` scope and offers write tools. Qualify a
-narrow OAuth grant before adding that profile. The Atlassian Rovo profile
-requests only the Jira read scope, leaving `offline_access` unrequested.
-The qualification run needs to confirm this grant and capture the
-`cloudId`-bound primary `getJiraIssue` tool before adding its catalog entry.
+narrow OAuth grant before adding that profile.
+
+The `atlassian-mcp` adapter uses the primary `getJiraIssue` tool on the v2
+endpoint. A trusted host binds one Jira cloud ID and one issue key when
+creating the connection. The operation requests only the summary and returns
+the matched issue key and summary. The [private Central trial](central/README.md#private-atlassian-rovo-mcp-qualification)
+requires a public OAuth client with PKCE and the exact Jira read scope.
+The registration and live grant are separate from the legacy Jira REST
+connector. Confirm the selected site, token scope and actual v2 tool result
+against a controlled issue before claiming provider qualification.
 [Notion hosted tools](https://developers.notion.com/guides/mcp/mcp-supported-tools)
-[Atlassian tool scopes](https://developer.atlassian.com/cloud/rovo-mcp/guides/supported-tools/).
+[Atlassian tool scopes](https://support.atlassian.com/atlassian-ai-gateway/docs/supported-tools/).
 
 ## Connectors supplied by a host
 
