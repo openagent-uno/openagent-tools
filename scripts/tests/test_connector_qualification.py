@@ -74,6 +74,16 @@ class ProtocolQualificationTests(unittest.TestCase):
                 REMOTE.sdk_protocol_wheel(self.source, self.legacy, self.current)
         self.assertFalse(self.current.exists())
 
+    def test_workflow_toolchain_uses_one_reviewed_exact_pin(self):
+        module = self.source / "packages/connectors/go.mod"
+        module.parent.mkdir(parents=True)
+        module.write_text("go 1.26.0\n\ntoolchain go1.26.12\n")
+        self.assertEqual(REMOTE.source_go_toolchain(self.source), "go1.26.12")
+        for bad in ("toolchain go1.26\n", "toolchain go1.26.9\ntoolchain go1.26.12\n"):
+            module.write_text(bad)
+            with self.assertRaisesRegex(ValueError, "exact Go toolchain"):
+                REMOTE.source_go_toolchain(self.source)
+
 
 class SchemaAssetTests(unittest.TestCase):
     def test_central_schema_asset_must_match_the_committed_bytes(self):

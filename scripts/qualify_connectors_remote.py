@@ -424,6 +424,14 @@ def source_sdk_version(source, expected=None):
     return go[1]
 
 
+def source_go_toolchain(source):
+    module = (source / "packages/connectors/go.mod").read_text()
+    pins = re.findall(r"^toolchain (go\d+\.\d+\.\d+)$", module, re.MULTILINE)
+    if len(pins) != 1:
+        raise ValueError("Connector source requires one exact Go toolchain")
+    return pins[0]
+
+
 def verify_source_python_catalog(source, version, catalog):
     """SDK16's offline source fallback must not be repaired only in the build snapshot."""
     if version not in {"0.1.6", "0.1.7", "0.1.8", "0.1.9", "0.1.10", "0.1.11", "0.1.12"}:
@@ -597,7 +605,9 @@ def auth_assets(source, bundles, output, evidence, commit, version, native_targe
     """Extract the freshly built Linux binary; do not compile a second image."""
     destination = output / "auth"
     destination.mkdir()
-    sdk_version = json.loads((bundles / "manifest.json").read_bytes())["version"]
+    sdk_manifest = json.loads((bundles / "manifest.json").read_bytes())
+    sdk_version = sdk_manifest["version"]
+    toolchain = sdk_manifest["go_toolchain"]
     with tarfile.open(bundles / f"openagent-connectors-{sdk_version}-linux-x64.tar.gz") as archive:
         binary = archive.extractfile("bin/openagent-connector-auth").read()
     binary_name = "openagent-connector-auth-linux-amd64"
@@ -610,7 +620,7 @@ def auth_assets(source, bundles, output, evidence, commit, version, native_targe
     scope_hash = sha(json.dumps(sources, sort_keys=True, separators=(",", ":")).encode())
     files = {binary_name: {"sha256": sha(binary), "bytes": len(binary)}}
     qualification = {"format": 1, "version": version, "component": "connector-auth",
-        "source_commit": commit, "source_sha256": scope_hash, "go_toolchain": "go1.26.9",
+        "source_commit": commit, "source_sha256": scope_hash, "go_toolchain": toolchain,
         "status": "contract-qualified-prerelease", "binary": files[binary_name],
         "sdk_qualification_sha256": sha((bundles / "qualification.json").read_bytes()),
         "evidence": {path.name: {"sha256": sha(path.read_bytes()), "bytes": path.stat().st_size}
@@ -625,7 +635,7 @@ def auth_assets(source, bundles, output, evidence, commit, version, native_targe
         "contract": "openagent-connectors/v1", "connector_module_version": sdk_version,
         "source_repository": "openagent-uno/openagent-tools", "source_ref": "connector-auth-v" + version,
         "source_commit": commit, "source_scope": "packages/connectors", "source_sha256": scope_hash,
-        "sources": sources, "dirty_snapshot": False, "go_toolchain": "go1.26.9",
+        "sources": sources, "dirty_snapshot": False, "go_toolchain": toolchain,
         "platform": "linux-amd64", "build": {"CGO_ENABLED": "0", "GOWORK": "off", "GOOS": "linux",
         "GOARCH": "amd64", "trimpath": True, "ldflags": "-s -w"}, "files": files,
         "qualification": {"file": "qualification.json", "sha256": sha((destination / "qualification.json").read_bytes())}}
@@ -649,6 +659,7 @@ def main():
     assert args.auth_version is None or re.fullmatch(r"\d+\.\d+\.\d+", args.auth_version)
     assert args.expected_sdk_version is None or re.fullmatch(r"\d+\.\d+\.\d+", args.expected_sdk_version)
     sdk_version = source_sdk_version(source, args.expected_sdk_version)
+    toolchain = source_go_toolchain(source)
     output.mkdir(exist_ok=False)
     evidence = output / "evidence"
     evidence.mkdir()
@@ -656,7 +667,7 @@ def main():
     temporary.mkdir(mode=0o700, exist_ok=False)
     env = dict(os.environ, GOMAXPROCS="1", GOMEMLIMIT="1GiB", GOFLAGS="-p=1", GOTOOLCHAIN="local", GOWORK="off",
                UV_CONCURRENT_BUILDS="1", UV_CONCURRENT_DOWNLOADS="1", UV_CONCURRENT_INSTALLS="1")
-    assert subprocess.check_output(["go", "env", "GOVERSION"], cwd=source / "packages/connectors", env=env, text=True).strip() == "go1.26.9"
+    assert subprocess.check_output(["go", "env", "GOVERSION"], cwd=source / "packages/connectors", env=env, text=True).strip() == toolchain
 
     def run(command, name, cwd=source):
         with (evidence / (name + ".log")).open("w") as log:
@@ -671,7 +682,7 @@ def main():
           "runner": native_target,
           "run_url": (os.environ["GITHUB_SERVER_URL"] + "/" + os.environ["GITHUB_REPOSITORY"] +
                      "/actions/runs/" + os.environ["GITHUB_RUN_ID"]) if os.environ.get("GITHUB_RUN_ID") else None,
-          "go_toolchain": "go1.26.9", "sdk_version": sdk_version, "parallel_jobs": 1, "gomaxprocs": 1,
+          "go_toolchain": toolchain, "sdk_version": sdk_version, "parallel_jobs": 1, "gomaxprocs": 1,
           "publication": False, "real_provider_grants": 0})
     try:
         module = source / "packages/connectors"
@@ -684,8 +695,8 @@ def main():
         qualifier = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(qualifier)
         manifest = json.loads((bundles / "manifest.json").read_text())
-        if manifest["version"] != sdk_version:
-            raise ValueError("Built SDK version differs from the reviewed source")
+        if manifest["version"] != sdk_version or manifest["go_toolchain"] != toolchain:
+            raise ValueError("Built SDK version or toolchain differs from the reviewed source")
         qualifier.verify_source(manifest)
         qualifier.verify_payloads(bundles, manifest)
         catalog_bytes = (bundles / "catalog.json").read_bytes()
@@ -710,7 +721,7 @@ def main():
                 lock["platforms"][item["platform"]] = {"manifest_sha256": sha(body)}
         write(evidence / "acquisition-lock.json", lock)
         write(evidence / "artifacts.json", {"source_commit": commit,
-              "source_sha256": manifest["source_sha256"], "go_toolchain": "go1.26.9",
+              "source_sha256": manifest["source_sha256"], "go_toolchain": toolchain,
               "dirty_snapshot": False, "archives": sorted(lock["platforms"]), "verified_binaries": 12,
               "catalog_cohort": cohort})
         wheelhouse = temporary / "public-wheelhouse"

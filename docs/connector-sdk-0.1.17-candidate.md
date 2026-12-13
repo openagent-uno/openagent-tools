@@ -35,3 +35,6 @@ host closure in the separate host environment. The staging receipt records the
 selected SDK wheel and digest. The workflow stages artifacts for review.
 Since SDK 0.1.13 the payload includes `central-v1.schema.json`. Qualification
 verifies its digest against the protocol schema at the immutable source commit.
+The workflow reads the exact Go version from the reviewed connector module.
+This candidate uses Go 1.26.12, which includes the HTTP, MIME, and X.509 fixes
+needed by the SDK and broker. [Go release history](https://go.dev/doc/devel/release#go1.26.0)
