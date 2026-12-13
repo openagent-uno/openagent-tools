@@ -229,7 +229,7 @@ func prepareQualifications(gmail *QualificationAdmission, configured []Qualifica
 		if !ok || !qualificationDescriptor(d) || !qualificationProviderAllowed(rule.CatalogID, providers) {
 			return nil, auth.ErrDenied
 		}
-		if qualificationProfiles[rule.CatalogID].readOnlyCapability != "" && d.Item.Available && rule.CatalogID != linearMCPQualificationCatalogID {
+		if qualificationProfiles[rule.CatalogID].readOnlyCapability != "" && d.Item.Available && publicResourceKeys[rule.CatalogID] == "" {
 			return nil, auth.ErrDenied
 		}
 		d.Item.Available, d.Item.UnavailableReason = true, ""

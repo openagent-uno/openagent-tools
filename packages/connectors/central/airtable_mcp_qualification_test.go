@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
+	"reflect"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,6 +19,12 @@ import (
 )
 
 func TestAirtableMCPQualificationReadsOnlyTheConfiguredBase(t *testing.T) {
+	t.Run("private", func(t *testing.T) { testAirtableMCPRead(t, false) })
+	t.Run("public", func(t *testing.T) { testAirtableMCPRead(t, true) })
+}
+
+func testAirtableMCPRead(t *testing.T, enablePublic bool) {
+	t.Helper()
 	const (
 		base      = "app123456789ABCDE"
 		operation = "files.airtable_mcp.tables.list"
@@ -93,8 +101,8 @@ func TestAirtableMCPQualificationReadsOnlyTheConfiguredBase(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.config.Executor = runtime
-	registry := fixtureRegistry(t, f.key, 9, BuildDescriptors(runtime,
-		map[string]bool{airtableMCPQualificationCatalogID: true}, f.config.Auth.Providers)...)
+	defaults := BuildDescriptors(runtime, nil, f.config.Auth.Providers)
+	registry := fixtureRegistry(t, f.key, 9, defaults...)
 	public, _ := registry.Lookup(airtableMCPQualificationCatalogID)
 	if public.Item.Available || len(public.Operations) != 1 || public.Operations[0].Name != operation {
 		t.Fatal("Airtable MCP must have one unavailable public descriptor")
@@ -120,11 +128,44 @@ func TestAirtableMCPQualificationReadsOnlyTheConfiguredBase(t *testing.T) {
 	descriptor := catalog.Connectors[0]
 	request := CreateRequest{CatalogID: rule.CatalogID, ContractSHA256: descriptor.ContractSHA256, Recipient: rule.Recipient,
 		Operations: []string{operation}, Config: json.RawMessage(`{"base_id":"` + base + `"}`)}
+	resource := ResourceInputRequest{CatalogID: request.CatalogID, ContractSHA256: request.ContractSHA256, Recipient: request.Recipient}
+	if _, err := f.client.ResourceInput(ctx, resource); err == nil {
+		t.Fatal("default catalog exposed the Airtable base selector")
+	}
 	if _, err := f.client.Create(ctx, request); err == nil {
 		t.Fatal("public Create started Airtable OAuth")
 	}
 	request.QualificationID = rule.ID
-	for _, badConfig := range []string{`{}`, `{"base_id":"https://fixture.invalid"}`, `{"baseId":"` + base + `"}`,
+	var earlierPrivate Connection
+	if enablePublic {
+		earlierPrivate, err = f.client.Create(ctx, request)
+		if err != nil || earlierPrivate.Status != "pending" {
+			t.Fatalf("private trial could not start before public activation: %v", err)
+		}
+		selector := ResourceInput{Key: "base_id", Label: "Airtable base identifier", MaxLength: 17}
+		active := testAirtableMCPPublicStartup(t, f, runtime, defaults, selector)
+		f.config.ResourceInputs = map[string]ResourceInput{rule.CatalogID: selector}
+		f.replace(t, &f.rule, active)
+		signed, err := f.client.Catalog(ctx)
+		if err != nil || signed.Revision != 10 {
+			t.Fatalf("public Airtable catalog was not signed at the new revision: %v", err)
+		}
+		candidate, _ := active.Lookup(rule.CatalogID)
+		if !candidate.Item.Available || candidate.ContractSHA256 != descriptor.ContractSHA256 {
+			t.Fatal("public catalog changed the typed Airtable contract")
+		}
+		if input, err := f.client.ResourceInput(ctx, resource); err != nil || input != selector {
+			t.Fatalf("signed Airtable selector unavailable: %v", err)
+		}
+		request.QualificationID = ""
+		writable := request
+		writable.Operations = []string{"files.airtable.records.create"}
+		if _, err := f.client.Create(ctx, writable); err == nil {
+			t.Fatal("Airtable schema consent allowed a write")
+		}
+	}
+	for _, badConfig := range []string{"", `{}`, `{"base_id":"https://fixture.invalid"}`, `{"baseId":"` + base + `"}`,
+		`{"base_id":"` + base + `","other":"extra"}`,
 		`{"base_id":"` + base + `","base_id":"` + base + `"}`} {
 		invalid := request
 		invalid.Config = json.RawMessage(badConfig)
@@ -133,8 +174,8 @@ func TestAirtableMCPQualificationReadsOnlyTheConfiguredBase(t *testing.T) {
 		}
 	}
 	pending, err := f.client.Create(ctx, request)
-	if err != nil || pending.Status != "pending" {
-		t.Fatalf("private setup unavailable: %v", err)
+	if err != nil || pending.Status != "pending" || pending.QualificationID != request.QualificationID {
+		t.Fatalf("Airtable setup unavailable: %v", err)
 	}
 	f.approveProviderWithCallback(t, pending, provider, oauth.AirtableMCPReadScope, func(query url.Values) {
 		for _, invalid := range [][]string{{"https://issuer.example"}, {oauth.AirtableMCPIssuer, oauth.AirtableMCPIssuer}} {
@@ -160,22 +201,112 @@ func TestAirtableMCPQualificationReadsOnlyTheConfiguredBase(t *testing.T) {
 	if result, err := f.client.Invoke(ctx, connection.ID, read); (err == nil && result.Status == "succeeded") || wireCalls.Load() != 0 {
 		t.Fatal("caller-selected base reached Airtable")
 	}
+	read.Recipient, read.InvocationID, read.Arguments = foreign, "fixture-other-subject", json.RawMessage(`{}`)
+	if _, err := f.client.Invoke(ctx, connection.ID, read); err == nil || wireCalls.Load() != 0 {
+		t.Fatal("foreign recipient reached Airtable")
+	}
+	read.Recipient = rule.Recipient
 	read.InvocationID, read.Arguments = "fixture-read", json.RawMessage(`{}`)
 	result, err := f.client.Invoke(ctx, connection.ID, read)
 	if err != nil || result.Status != "succeeded" || !result.ResultAvailable || result.Result == nil || reads.Load() != 1 || wireCalls.Load() != 3 {
-		t.Fatalf("private schema read did not complete exactly once: %v", err)
+		t.Fatalf("schema read did not complete exactly once: %v", err)
 	}
 	data, _ := json.Marshal(result.Result.Data)
 	if string(data) != `{"tables":[{"fields":[{"id":"fld123456789ABCDE","name":"Title","type":"singleLineText"}],"id":"tbl123456789ABCDE","name":"Tasks","primaryFieldId":"fld123456789ABCDE"}]}` {
 		t.Fatal("result failed the bounded Airtable schema projection")
 	}
+	trial, exchangeCount := connection, int32(1)
+	if enablePublic {
+		f.approveProviderWithCallback(t, earlierPrivate, provider, oauth.AirtableMCPReadScope, func(query url.Values) {
+			query.Del("iss")
+		})
+		trial, err = f.client.Connection(ctx, earlierPrivate.ID, rule.Recipient)
+		exchangeCount++
+		if err != nil || trial.Status != "connected" || trial.QualificationID != rule.ID || exchanges.Load() != exchangeCount {
+			t.Fatalf("the prior private trial lost its admission: %v", err)
+		}
+	}
 	f.clock.Store(rule.ExpiresAt.Add(time.Second).UnixNano())
+	read.GrantRevision = trial.GrantRevision
 	read.InvocationID = "fixture-expired"
-	if _, err := f.client.Invoke(ctx, connection.ID, read); err == nil || reads.Load() != 1 {
+	if _, err := f.client.Invoke(ctx, trial.ID, read); err == nil || reads.Load() != 1 {
 		t.Fatal("expired qualification reached Airtable")
 	}
-	disconnected, err := f.client.DisconnectProvider(ctx, connection.ID, rule.Recipient)
-	if err != nil || disconnected.Connection.Status != "disconnected" || disconnected.ProviderRevocation != RevocationUnsupported || exchanges.Load() != 1 {
+	disconnected, err := f.client.DisconnectProvider(ctx, trial.ID, rule.Recipient)
+	if err != nil || disconnected.Connection.Status != "disconnected" || disconnected.ProviderRevocation != RevocationUnsupported || exchanges.Load() != exchangeCount {
 		t.Fatalf("closed private handle failed local cleanup: %v", err)
 	}
+	if !enablePublic {
+		return
+	}
+	read.GrantRevision, read.InvocationID = connection.GrantRevision, "fixture-public-after-trial"
+	if result, err := f.client.Invoke(ctx, connection.ID, read); err != nil || result.Status != "succeeded" || reads.Load() != 2 {
+		t.Fatalf("private expiry unexpectedly closed the public grant: %v", err)
+	}
+	f.config.ResourceInputs = nil
+	f.replace(t, &f.rule, fixtureRegistry(t, f.key, 11, defaults...))
+	read.InvocationID = "fixture-public-disabled"
+	if _, err := f.client.Invoke(ctx, connection.ID, read); err == nil || reads.Load() != 2 {
+		t.Fatal("unqualified public binding reached Airtable")
+	}
+	disconnected, err = f.client.DisconnectProvider(ctx, connection.ID, rule.Recipient)
+	if err != nil || disconnected.Connection.Status != "disconnected" || disconnected.ProviderRevocation != RevocationUnsupported {
+		t.Fatalf("disabled public handle failed local cleanup: %v", err)
+	}
+}
+
+func testAirtableMCPPublicStartup(t *testing.T, f *qualificationFixture, runtime *connectors.Runtime, defaults []Descriptor, selector ResourceInput) *Registry {
+	t.Helper()
+	const catalog = airtableMCPQualificationCatalogID
+	qualified := map[string]bool{catalog: true}
+	active := BuildDescriptors(runtime, qualified, f.config.Auth.Providers)
+	if len(defaults) != len(active) {
+		t.Fatal("availability changed catalog membership")
+	}
+	legacy := false
+	for i, d := range defaults {
+		if d.Item.ID == catalog {
+			if d.Item.Available || !active[i].Item.Available || !qualificationDescriptor(active[i]) {
+				t.Fatal("Airtable did not preserve its exact enrollment profile")
+			}
+			continue
+		}
+		if !reflect.DeepEqual(d, active[i]) {
+			t.Fatalf("Airtable activation changed unrelated descriptor %q", d.Item.ID)
+		}
+		legacy = legacy || d.Item.ID == "airtable"
+	}
+	if !legacy {
+		t.Fatal("legacy Airtable descriptor missing")
+	}
+	providers := maps.Clone(f.config.Auth.Providers)
+	provider := providers[oauth.AirtableMCPProvider]
+	for _, change := range []func(*oauth.Provider){
+		func(p *oauth.Provider) { p.ID = "" },
+		func(p *oauth.Provider) { p.Scopes = []string{oauth.AirtableMCPReadScope, "schema.bases:write"} },
+		func(p *oauth.Provider) { p.Resource = "https://api.airtable.com" },
+		func(p *oauth.Provider) { p.TokenEndpointAuthMethod = "client_secret_post" },
+	} {
+		invalid := provider
+		change(&invalid)
+		providers[oauth.AirtableMCPProvider] = invalid
+		blocked := fixtureRegistry(t, f.key, 10, BuildDescriptors(runtime, qualified, providers)...)
+		if descriptor, _ := blocked.Lookup(catalog); descriptor.Item.Available {
+			t.Fatal("unreviewed Airtable OAuth profile was publicly exposed")
+		}
+	}
+	registry := fixtureRegistry(t, f.key, 10, active...)
+	config := f.config
+	config.Registry = registry
+	for _, inputs := range []map[string]ResourceInput{
+		nil,
+		{catalog: {Key: "table_id", Label: selector.Label, MaxLength: selector.MaxLength}},
+		{catalog: {Key: selector.Key, Label: selector.Label}},
+	} {
+		config.ResourceInputs = inputs
+		if _, err := NewServer(config); err == nil {
+			t.Fatal("public Airtable started without its exact base selector")
+		}
+	}
+	return registry
 }

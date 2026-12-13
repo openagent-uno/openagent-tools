@@ -431,34 +431,60 @@ using the [private trial rules above](#private-google-read-only-qualifications).
 Use a test account and a controlled file for the metadata read. Google
 authorizes access according to the account's own permissions.
 
-### Private Airtable MCP qualification
+### Airtable MCP enrollment
 
-Configure `airtable-mcp` for one registered installation, one exact recipient
-and a rule expiring within 24 hours. The `airtable_mcp` profile uses a public
-OAuth client with PKCE S256 and the exact `schema.bases:read` scope. The OAuth
-resource is `https://mcp.airtable.com`. The MCP transport uses
+`airtable-mcp` is disabled by default. The `airtable_mcp` profile uses a
+dedicated public OAuth client with PKCE S256 and the exact
+`schema.bases:read` scope. The OAuth resource is
+`https://mcp.airtable.com`. The MCP transport uses
 `https://mcp.airtable.com/mcp`. Register `/v1/oauth/airtable_mcp/callback` on the
 broker's HTTPS origin. The callback requires a single transaction state and
 checks any supplied issuer against `https://airtable.com/oauth2/v1`.
 [Protected resource metadata](https://mcp.airtable.com/.well-known/oauth-protected-resource/mcp)
-· [Airtable OAuth reference](https://airtable.com/developers/web/api/oauth-reference).
+· [Airtable MCP client setup](https://airtable.com/developers/agents/mcp/other).
+
+After qualifying the exact app and metadata projection, add `airtable-mcp`
+to `qualified_catalog_ids` and configure the signed base selector. An embedding
+service passes the equivalent entry in `Config.ResourceInputs`.
+
+```json
+{
+  "resource_inputs": {
+    "airtable-mcp": {"key": "base_id", "label": "Airtable base identifier", "max_length": 17}
+  }
+}
+```
+
+The broker refuses public enrollment without the exact metadata-only profile
+and a valid selector. The authenticated host reads the signed selector through
+[resource selection](#optional-resource-selection-for-oauth-enrollment).
+Disabling public qualification blocks the use of public MCP bindings. The
+legacy `airtable` connector keeps its separate catalog ID and credentials.
+
+#### Private Airtable MCP qualification
+
+Private enrollment uses a `qualifications` rule for `airtable-mcp` with one
+registered installation, one exact recipient and an expiry within 24 hours.
+Use `QualificationCatalogFor` and the signed descriptor to connect the
+admitted recipient. A binding created through the trial keeps its signed rule
+and expiry if public enrollment is enabled later.
 
 Select the intended base in the OAuth grant. The host supplies its exact
 `base_id` in the signed `CreateRequest.Config`, using an Airtable `app` ID.
-Use `QualificationCatalogFor` and the signed descriptor to connect the admitted
-recipient. Invoke `files.airtable_mcp.tables.list` with `{}`. The adapter sends
-one `list_tables_for_base` call with the trusted base ID as `baseId`. Its
+In either enrollment path, invoke `files.airtable_mcp.tables.list` with `{}`.
+The adapter sends one `list_tables_for_base` call with the trusted base ID as
+`baseId`. Its
 projection contains table IDs, table names, primary field IDs and field IDs,
 names and types. The response schema contains no base ID. The broker enforces
 the target through the bound outgoing call, while consent determines the
 provider grant's overall base access. [Airtable MCP tools](https://airtable.com/developers/agents/mcp/tools)
 · [Airtable resource consent](https://support.airtable.com/articles/6811769763-Third-party-integrations-via-OAuth-overview).
 
-Public discovery lists the private connector as unavailable. Qualification
-currently covers the captured tool declaration and synthetic calls. Verify an
-actual bounded read and provider cleanup in the controlled base before wider
-enrollment. `DisconnectProvider` returns `unsupported` for the remote step
-and disconnects the Central handle.
+Verify a bounded read and provider cleanup on a controlled base before wider
+enrollment. `DisconnectProvider` disconnects the Central handle and reports
+`unsupported` for remote revocation. Users remove the provider grant through
+Airtable's third-party integrations settings.
+[Airtable MCP setup and revocation](https://support.airtable.com/articles/9897799762-using-the-airtable-mcp-server).
 
 ### Private Atlassian Rovo MCP qualification
 

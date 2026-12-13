@@ -9,6 +9,10 @@ enrollment and qualification contracts](central/README.md).
 The source catalog contains 123 official entries plus Custom MCP. Host adoption,
 live provider tests and public activation each require their own verification.
 
+The current source also supports opt-in Airtable MCP table and field metadata
+for one selected base with the existing signed resource-input protocol.
+See the [Airtable MCP enrollment contract](central/README.md#airtable-mcp-enrollment).
+
 Shared Go module `github.com/openagent-uno/openagent-tools/packages/connectors`.
 The [published SDK/runner **0.1.12**](https://github.com/openagent-uno/openagent-tools/releases/tag/connectors-v0.1.12)
 is a contract-qualified prerelease with **114 official entries plus Custom MCP**,

@@ -6,20 +6,33 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/openagent-uno/openagent-tools/packages/connectors/auth"
 	"github.com/openagent-uno/openagent-tools/packages/connectors/domain"
+	"github.com/openagent-uno/openagent-tools/packages/connectors/oauth"
 )
 
 const (
 	ResourceInputProtocol = "openagent-connectors-resource-input/v1"
 	resourceInputPath     = "/v1/execution/connections/resource-input"
 	resourceInputLifetime = 5 * time.Minute
-	linearMCPResourceKey  = "issue_id"
 )
+
+// Only reviewed read profiles can use a public resource binding in place of
+// an installation- and recipient-specific private trial.
+var publicResourceKeys = map[string]string{
+	airtableMCPQualificationCatalogID: "base_id",
+	linearMCPQualificationCatalogID:   "issue_id",
+}
+
+func publicResourceProviderAllowed(catalogID string, providers map[string]oauth.Provider) bool {
+	return publicResourceKeys[catalogID] != "" && qualificationProviderAllowed(catalogID, providers) &&
+		(oauth.Engine{}).ValidateConfiguration(providers[qualificationProfiles[catalogID].provider]) == nil
+}
 
 // ResourceInput describes one host-approved resource identifier at enrollment.
 // It is separate from tool arguments and the legacy signed descriptor.
@@ -65,10 +78,12 @@ func (input ResourceInput) accepts(config json.RawMessage) bool {
 }
 
 func prepareResourceInputs(config Config) (map[string]ResourceInput, error) {
-	linear, _ := config.Registry.Lookup(linearMCPQualificationCatalogID)
-	if linear.Item.Available && (config.ResourceInputs[linear.Item.ID].Key != linearMCPResourceKey ||
-		!qualificationDescriptor(linear) || !qualificationProviderAllowed(linear.Item.ID, config.Auth.Providers)) {
-		return nil, errors.New("public Linear MCP requires its exact read-only profile and issue resource input")
+	for id, key := range publicResourceKeys {
+		d, _ := config.Registry.Lookup(id)
+		if d.Item.Available && (config.ResourceInputs[id].Key != key ||
+			!qualificationDescriptor(d) || !publicResourceProviderAllowed(id, config.Auth.Providers)) {
+			return nil, fmt.Errorf("public enrollment for %s requires its exact read-only profile and resource input", id)
+		}
 	}
 	if len(config.ResourceInputs) == 0 {
 		return nil, nil
