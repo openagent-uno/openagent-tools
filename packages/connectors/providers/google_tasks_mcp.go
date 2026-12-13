@@ -59,7 +59,7 @@ func compileTasksMCPTasks(args map[string]any) (workspaceMCPReadCall, error) {
 		case "task_list_id":
 		case "page_token":
 			token, _ := value.(string)
-			if !validDriveMCPPageToken(token) {
+			if !validWorkspaceMCPPageToken(token) {
 				return workspaceMCPReadCall{}, domain.ErrInvalidArguments
 			}
 			wire["pageToken"] = token
@@ -97,7 +97,7 @@ func projectTasksMCPPage(value any, size int, list string, listCatalog bool) (an
 		}
 	} else if raw, present := fields["nextPageToken"]; present {
 		token, ok := raw.(string)
-		if !ok || (token != "" && !validDriveMCPPageToken(token)) {
+		if !ok || (token != "" && !validWorkspaceMCPPageToken(token)) {
 			return nil, errWorkspaceMCPReadResult
 		}
 		if token != "" {

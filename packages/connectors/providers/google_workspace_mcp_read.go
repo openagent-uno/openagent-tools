@@ -129,15 +129,6 @@ func (a *googleWorkspaceMCPReadAdapter) Invoke(ctx context.Context, inv domain.I
 	if !domain.ValidResourceID(inv.ID) {
 		return domain.Result{}, domain.ErrInvalidArguments
 	}
-	err = inv.Credential.WithSecret(time.Now(), func(kind domain.CredentialKind, _ []byte) error {
-		if kind != domain.CredentialOAuth2Bearer {
-			return domain.ErrDenied
-		}
-		return nil
-	})
-	if err != nil {
-		return domain.Result{}, &domain.ProviderError{Kind: "credential_error", Attempts: 1}
-	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	client := newWorkspaceMCPClient(a.endpoint, a.doer, inv.Credential)
