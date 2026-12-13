@@ -17,10 +17,12 @@ import (
 func TestReadOnlyProductivityMCPClientProfiles(t *testing.T) {
 	for _, fixture := range []struct {
 		id, method, authorize, token, resource, scope string
+		refresh                                       bool
 	}{
-		{AirtableMCPProvider, "none", "https://airtable.com/oauth2/v1/authorize", "https://airtable.com/oauth2/v1/token", "https://mcp.airtable.com/mcp", "schema.bases:read"},
-		{MondayMCPProvider, "client_secret_post", "https://auth.monday.com/oauth2/authorize", "https://auth.monday.com/oauth_ms/oauth/token", "https://mcp.monday.com/mcp", "boards:read"},
-		{MiroMCPProvider, "client_secret_basic", "https://mcp.miro.com/authorize", "https://mcp.miro.com/token", "https://mcp.miro.com/", "boards:read"},
+		{AirtableMCPProvider, "none", "https://airtable.com/oauth2/v1/authorize", "https://airtable.com/oauth2/v1/token", "https://mcp.airtable.com/mcp", "schema.bases:read", true},
+		{MondayMCPProvider, "client_secret_post", "https://auth.monday.com/oauth2/authorize", "https://auth.monday.com/oauth_ms/oauth/token", "https://mcp.monday.com/mcp", "boards:read", true},
+		{MiroMCPProvider, "client_secret_basic", "https://mcp.miro.com/authorize", "https://mcp.miro.com/token", "https://mcp.miro.com/", "boards:read", true},
+		{AtlassianMCPProvider, "none", "https://auth.atlassian.com/authorize", "https://auth.atlassian.com/oauth/token", "https://mcp.atlassian.com/v2/mcp", "read:jira:agent-interface", false},
 	} {
 		t.Run(fixture.id, func(t *testing.T) {
 			p := Provider{
@@ -66,8 +68,11 @@ func TestReadOnlyProductivityMCPClientProfiles(t *testing.T) {
 				case "fixture-unconfirmed":
 					scope = ""
 				}
-				body, _ := json.Marshal(map[string]any{"access_token": "fixture-access", "refresh_token": "fixture-refresh",
-					"expires_in": 3600, "scope": scope, "token_type": "Bearer"})
+				grant := map[string]any{"access_token": "fixture-access", "expires_in": 3600, "scope": scope, "token_type": "Bearer"}
+				if fixture.refresh {
+					grant["refresh_token"] = "fixture-refresh"
+				}
+				body, _ := json.Marshal(grant)
 				return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(string(body)))}, nil
 			})}}
 			if err := engine.ValidateConfiguration(p); err != nil {
@@ -98,8 +103,13 @@ func TestReadOnlyProductivityMCPClientProfiles(t *testing.T) {
 			if err != nil || token.AppID != p.AppID || len(token.Scopes) != 1 || token.Scopes[0] != fixture.scope {
 				t.Fatalf("unexpected read-only grant: %v", err)
 			}
-			if _, err := engine.Refresh(ctx, p, token.RefreshToken, "", token.Scopes); err != nil || calls != 4 {
-				t.Fatalf("bound refresh failed: %v", err)
+			_, err = engine.Refresh(ctx, p, "fixture-refresh", "", token.Scopes)
+			if fixture.refresh {
+				if err != nil || calls != 4 {
+					t.Fatalf("bound refresh failed: %v", err)
+				}
+			} else if token.RefreshToken != "" || !errors.Is(err, ErrAuthentication) || calls != 3 {
+				t.Fatal("issued or attempted to renew an unapproved offline grant")
 			}
 		})
 	}

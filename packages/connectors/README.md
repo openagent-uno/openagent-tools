@@ -165,11 +165,12 @@ The current source tests use synthetic OAuth exchanges only.
 | `monday_mcp` | `client_secret_post` | `https://mcp.monday.com/mcp` | `boards:read` |
 | `miro_mcp` | `client_secret_basic` | `https://mcp.miro.com/` | `boards:read` |
 | `airtable_mcp` | `none` | `https://mcp.airtable.com/mcp` | `schema.bases:read` |
+| `atlassian_mcp` | `none` | `https://mcp.atlassian.com/v2/mcp` | `read:jira:agent-interface` |
 
 Use the reviewed issuer endpoints and register the callback
 `/v1/oauth/<provider>/callback` on the broker's HTTPS origin. These profiles
 use PKCE and send the exact resource on authorization, code exchange and
-refresh. The first token response must confirm the one requested scope.
+any permitted refresh. The first token response must confirm the one requested scope.
 A confidential registration's wider list of allowed scopes does not expand
 the grant. Keep technical credentials in the broker's configured secret
 store. Consent requires explicit central catalog admission.
@@ -191,9 +192,10 @@ before activating each connector. Anonymous discovery returns 401. Check the
 confirmed grant scope, the selected resource, the reported read-only tool
 annotation and central disconnection during qualification. Notion's hosted
 server publishes the broad `default` scope and offers write tools. Qualify a
-narrow OAuth grant before adding that profile. Atlassian Rovo's primary
-`getJiraIssue` documents `read:jira:agent-interface`; qualify that exact grant
-and capture the `cloudId`-bound tool contract before adding the profile.
+narrow OAuth grant before adding that profile. The Atlassian Rovo profile
+requests only the Jira read scope, leaving `offline_access` unrequested.
+The qualification run needs to confirm this grant and capture the
+`cloudId`-bound primary `getJiraIssue` tool before adding its catalog entry.
 [Notion hosted tools](https://developers.notion.com/guides/mcp/mcp-supported-tools)
 [Atlassian tool scopes](https://developer.atlassian.com/cloud/rovo-mcp/guides/supported-tools/).
 

@@ -1,16 +1,17 @@
 package oauth
 
 const (
-	LinearMCPProvider   = "linear_mcp"
-	ClickUpMCPProvider  = "clickup_mcp"
-	MondayMCPProvider   = "monday_mcp"
-	AirtableMCPProvider = "airtable_mcp"
-	MiroMCPProvider     = "miro_mcp"
-	MondayMCPReadScope  = "boards:read"
-	MondayMCPResource   = "https://mcp.monday.com/mcp"
-	PublicClientAuth    = "none"
-	clientSecretPost    = "client_secret_post"
-	clientSecretBasic   = "client_secret_basic"
+	LinearMCPProvider    = "linear_mcp"
+	ClickUpMCPProvider   = "clickup_mcp"
+	MondayMCPProvider    = "monday_mcp"
+	AirtableMCPProvider  = "airtable_mcp"
+	MiroMCPProvider      = "miro_mcp"
+	AtlassianMCPProvider = "atlassian_mcp"
+	MondayMCPReadScope   = "boards:read"
+	MondayMCPResource    = "https://mcp.monday.com/mcp"
+	PublicClientAuth     = "none"
+	clientSecretPost     = "client_secret_post"
+	clientSecretBasic    = "client_secret_basic"
 )
 
 // Resource-bound clients are reviewed by provider. Configuration cannot
@@ -74,6 +75,16 @@ func resourceOAuthClient(id string) (resourceClientProfile, bool) {
 			scope:            "boards:read",
 			authMethod:       clientSecretBasic,
 			refresh:          true,
+			requireScope:     true,
+		}, true
+	case AtlassianMCPProvider:
+		return resourceClientProfile{
+			authorizationURL: "https://auth.atlassian.com/authorize",
+			tokenURL:         "https://auth.atlassian.com/oauth/token",
+			revocationURL:    "https://auth.atlassian.com/oauth/revoke",
+			resource:         "https://mcp.atlassian.com/v2/mcp",
+			scope:            "read:jira:agent-interface",
+			authMethod:       PublicClientAuth,
 			requireScope:     true,
 		}, true
 	default:
