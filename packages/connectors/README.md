@@ -6,12 +6,15 @@ private profiles for Airtable, Atlassian Rovo and Notion, and refresh-token
 revocation for static monday.com clients. Linear MCP stays unavailable by
 default and keeps the existing Linear token connector intact. See the [Central
 enrollment and qualification contracts](central/README.md).
-The source catalog contains 126 official entries plus Custom MCP. Host adoption,
+The source catalog contains 127 official entries plus Custom MCP. Host adoption,
 live provider tests and public activation each require their own verification.
 
 SDK 0.1.22 adds opt-in Airtable MCP table and field metadata
 for one selected base with the existing signed resource-input protocol.
 See the [Airtable MCP enrollment contract](central/README.md#airtable-mcp-enrollment).
+
+The Miro REST candidate uses a dedicated `boards:read` app with a private
+board admission. See the [Miro REST qualification](central/README.md#private-miro-rest-qualification).
 
 The read-only Notion REST candidate uses a distinct OAuth client and one
 private page admission. See the [Notion REST qualification

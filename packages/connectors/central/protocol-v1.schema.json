@@ -638,6 +638,7 @@
         "google-sheets-mcp",
         "google-tasks-mcp",
         "linear-mcp",
+        "miro-api",
         "monday-api",
         "monday-mcp",
         "notion-api",
@@ -720,6 +721,19 @@
         {
           "properties": {
             "catalog_id": {
+              "const": "miro-api"
+            },
+            "resource_id": {
+              "pattern": "^[A-Za-z0-9_-]{1,128}={0,2}$"
+            }
+          },
+          "required": [
+            "resource_id"
+          ]
+        },
+        {
+          "properties": {
+            "catalog_id": {
               "const": "notion-api"
             },
             "resource_id": {
@@ -748,6 +762,7 @@
             "catalog_id": {
               "not": {
                 "enum": [
+                  "miro-api",
                   "monday-api",
                   "monday-mcp",
                   "notion-api",

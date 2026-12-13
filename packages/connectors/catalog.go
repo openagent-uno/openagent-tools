@@ -147,6 +147,11 @@ var catalogEntries = []CatalogEntry{
 		AgentTools: []string{"files.github.issues.create", "files.github.issues.update", "files.github.issue_comments.create"},
 	}},
 	{Item: Item{
+		ID: "miro-api", Name: "Miro Board", Description: "Read the identifier and name of one selected Miro board.",
+		Category: "Productivity", Auth: "oauth", Icon: "layout", Capability: "files", Provider: oauth.MiroAPIProvider,
+		ReadTools: []string{"files.miro_api.boards.get"}, AgentTools: []string{},
+	}},
+	{Item: Item{
 		ID: "notion-api", Name: "Notion Page", Description: "Read the identifier and title of one selected Notion page.",
 		Category: "Productivity", Auth: "oauth", Icon: "notion", Capability: "files", Provider: oauth.NotionAPIProvider,
 		ReadTools: []string{"files.notion_api.pages.get"}, AgentTools: []string{},
@@ -292,6 +297,8 @@ func PrivateQualificationConfigValidator(provider string) func(json.RawMessage) 
 		return providers.ValidNotionMCPConfig
 	case oauth.NotionAPIProvider:
 		return providers.ValidNotionAPIConfig
+	case oauth.MiroAPIProvider:
+		return providers.ValidMiroAPIConfig
 	case oauth.MondayAPIProvider:
 		return providers.ValidMondayAPIConfig
 	default:

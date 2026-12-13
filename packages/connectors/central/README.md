@@ -546,6 +546,36 @@ returns `unsupported`. Provider acceptance requires a controlled account.
 · [Atlassian MCP domain policy](https://support.atlassian.com/security-and-access-policies/docs/available-atlassian-mcp-server-domains/)
 · [v2 getJiraIssue result evidence](https://github.com/atlassian/atlassian-mcp-server/issues/275).
 
+### Private Miro REST qualification
+
+Create a distinct Developer app, configure the sole `boards:read` permission,
+enable expiring access tokens, and register `/v1/oauth/miro_api/callback` on the
+broker's HTTPS origin. Install it in the test team. Register the profile as
+`miro_api` with the new app and client IDs, a server-held secret and both
+endpoint authentication methods set to `client_secret_post`. The confidential
+REST flow uses transaction state. Leave `resource` and `pkce` unset.
+
+Use `https://miro.com/oauth/authorize` for hosted consent and
+`https://api.miro.com/v1/oauth/token` for exchange and refresh. The latter
+sends credentials in the POST form body and requires the initial response to
+report exactly `boards:read`. A refreshed grant must rotate the refresh token.
+The broker uses `https://api.miro.com/v2/oauth/revoke`. Miro documents that
+this endpoint invalidates the access and refresh tokens. Server-side egress
+needs only `api.miro.com`.
+
+Create a private qualification for `miro-api` with the exact opaque board ID
+in `resource_id`. Pass the same board in `config: {"board_id": "<id>"}` and
+invoke `files.miro_api.boards.get` with `{}`. The typed GET checks the
+provider's board ID and returns its ID and name. At consent, check the app's
+read-only permissions and use a test team with only controlled data. Verify
+a read, explicit provider disconnect, and a failed fresh read with the revoked
+access token before considering ordinary enrollment.
+
+[Miro REST OAuth](https://developers.miro.com/docs/getting-started-with-oauth)
+· [Permission scopes](https://developers.miro.com/reference/scopes)
+· [Get specific board](https://developers.miro.com/reference/get-specific-board-1)
+· [Revoke token](https://developers.miro.com/reference/revoke-token-v2).
+
 ### Private Notion REST qualification
 
 Register a distinct OAuth integration in the Notion Developer portal. The

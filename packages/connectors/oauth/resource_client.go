@@ -23,6 +23,11 @@ const (
 	AirtableMCPResource       = "https://mcp.airtable.com"
 	AirtableMCPReadScope      = "schema.bases:read"
 	MiroMCPProvider           = "miro_mcp"
+	MiroAPIProvider           = "miro_api"
+	MiroAPIBoardsScope        = "boards:read"
+	MiroAPIAuthorize          = "https://miro.com/oauth/authorize"
+	MiroAPIToken              = "https://api.miro.com/v1/oauth/token"
+	MiroAPIRevoke             = "https://api.miro.com/v2/oauth/revoke"
 	AtlassianMCPProvider      = "atlassian_mcp"
 	MondayBoardsReadScope     = "boards:read"
 	MondayMCPReadScope        = MondayBoardsReadScope
@@ -172,12 +177,15 @@ func (p Provider) IsMondayOAuth21App() bool {
 // RequiresPrivateQualification covers resource-bound clients and the
 // reviewed Monday apps that do not send an OAuth resource indicator.
 func (p Provider) RequiresPrivateQualification() bool {
-	return p.Resource != "" || p.IsMondayOAuth21App() || p.ID == NotionAPIProvider
+	return p.Resource != "" || p.IsMondayOAuth21App() || p.ID == NotionAPIProvider || p.ID == MiroAPIProvider
 }
 
 // SupportsGrantRevocation requires explicit evidence at the revocation
 // endpoint. The exchange authentication method alone is insufficient.
 func SupportsGrantRevocation(p Provider) bool {
+	if p.ID == MiroAPIProvider {
+		return validOAuthClient(p, p.Scopes) && p.AppID != "" && len(p.ClientID) <= 1024 && validAPIOnlyToken(p.ClientID)
+	}
 	if p.ID == NotionAPIProvider {
 		return p.RevocationEndpointAuthMethod == clientSecretBasic && validOAuthClient(p, p.Scopes) &&
 			p.AppID != "" && len(p.ClientID) <= 1024 && validAPIOnlyToken(p.ClientID)
@@ -192,6 +200,12 @@ func SupportsGrantRevocation(p Provider) bool {
 }
 
 func validOAuthClient(p Provider, scopes []string) bool {
+	if p.ID == MiroAPIProvider {
+		return p.TokenEndpointAuthMethod == clientSecretPost && p.SecretFile != "" && !p.PKCE &&
+			p.MCPAppMode == "" && p.Resource == "" && len(p.Scopes) == 1 && p.Scopes[0] == MiroAPIBoardsScope &&
+			len(scopes) == 1 && scopes[0] == MiroAPIBoardsScope && p.AuthorizationURL == MiroAPIAuthorize &&
+			p.TokenURL == MiroAPIToken && p.RevocationURL == MiroAPIRevoke && p.RevocationEndpointAuthMethod == clientSecretPost
+	}
 	if p.ID == NotionAPIProvider {
 		// Notion REST documents a confidential exchange with state and HTTP Basic.
 		return p.TokenEndpointAuthMethod == clientSecretBasic && p.SecretFile != "" && !p.PKCE &&
@@ -238,5 +252,5 @@ func cleanMetadataURL(raw string) (*url.URL, bool) {
 
 func strictOAuthProvider(id string) bool {
 	_, reviewed := resourceOAuthClient(id)
-	return reviewed || apiOnlyWorkspaceProvider(id) || id == NotionAPIProvider
+	return reviewed || apiOnlyWorkspaceProvider(id) || id == NotionAPIProvider || id == MiroAPIProvider
 }

@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -295,7 +296,7 @@ func (e Engine) Authorize(p Provider, state, challenge, shop string, scopes []st
 		q.Del("code_challenge_method")
 		q.Set("user_scope", strings.Join(scopes, ","))
 	}
-	if len(scopes) > 0 && p.ID != "shopify" && p.ID != "slack_import" {
+	if len(scopes) > 0 && p.ID != "shopify" && p.ID != "slack_import" && p.ID != MiroAPIProvider {
 		q.Set("scope", strings.Join(scopes, " "))
 	}
 	if microsoftProvider(p.ID) {
@@ -735,6 +736,13 @@ func (e Engine) request(ctx context.Context, p Provider, shop string, fields url
 			return Token{}, failure("token", "resource_client_refresh")
 		}
 	}
+	if p.ID == MiroAPIProvider {
+		if !strings.EqualFold(wire.TokenType, "bearer") || wire.ExpiresIn <= 0 ||
+			(wire.Scope != MiroAPIBoardsScope && (previous == "" || wire.Scope != "")) ||
+			wire.RefreshToken == "" || wire.RefreshToken == previous || wire.RefreshToken == wire.AccessToken {
+			return Token{}, failure("token", "miro_api_grant")
+		}
+	}
 	if p.ID == NotionAPIProvider {
 		if wire.Scope != "" {
 			return Token{}, failure("scopes", "notion_api_grant")
@@ -847,6 +855,15 @@ func (e Engine) Revoke(ctx context.Context, p Provider, token, shop string) erro
 // RevokeGrant uses the provider's reviewed grant revocation contract.
 // Tokens must be bound to the configured application by the caller.
 func (e Engine) RevokeGrant(ctx context.Context, p Provider, token Token) error {
+	if p.ID == MiroAPIProvider {
+		if !SupportsGrantRevocation(p) || token.AppID != p.AppID ||
+			!slices.Equal(token.Scopes, []string{MiroAPIBoardsScope}) ||
+			!validAPIOnlyToken(token.AccessToken) || !validAPIOnlyToken(token.RefreshToken) || token.RefreshToken == token.AccessToken {
+			return ErrAuthentication
+		}
+		// Miro v2 revokes the access token and its associated refresh token.
+		return e.revoke(ctx, p, token.AccessToken, "", "")
+	}
 	if p.ID == NotionAPIProvider {
 		if !SupportsGrantRevocation(p) || token.AppID != p.AppID || token.RefreshToken != "" ||
 			len(token.Scopes) != 0 || !validAPIOnlyToken(token.AccessToken) {
@@ -901,7 +918,14 @@ func (e Engine) revoke(ctx context.Context, p Provider, token, shop, hint string
 	method, contentType := http.MethodPost, "application/x-www-form-urlencoded"
 	var body io.Reader = strings.NewReader(fields.Encode())
 	clientSecret := ""
-	if p.ID == "notion" || p.ID == NotionAPIProvider || p.ID == "github" {
+	if p.ID == MiroAPIProvider {
+		clientSecret, err := secret(p)
+		if err != nil {
+			return err
+		}
+		encoded, _ := json.Marshal(map[string]string{"accessToken": token, "clientId": p.ClientID, "clientSecret": clientSecret})
+		body, contentType = bytes.NewReader(encoded), "application/json"
+	} else if p.ID == "notion" || p.ID == NotionAPIProvider || p.ID == "github" {
 		// Provider-specific endpoints, not an arbitrary authenticated REST call.
 		expectedHost, expectedPath := "api.notion.com", "/v1/oauth/revoke"
 		field := "token"
@@ -942,7 +966,7 @@ func (e Engine) revoke(ctx context.Context, p Provider, token, shop, hint string
 	if client == nil {
 		client = &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	}
-	if p.TokenEndpointAuthMethod == PublicClientAuth || p.ID == NotionAPIProvider {
+	if p.TokenEndpointAuthMethod == PublicClientAuth || p.ID == NotionAPIProvider || p.ID == MiroAPIProvider {
 		client = noRedirectOAuthClient(client)
 	}
 	res, err := client.Do(req)
@@ -955,7 +979,7 @@ func (e Engine) revoke(ctx context.Context, p Provider, token, shop, hint string
 	}
 	data, readErr := io.ReadAll(io.LimitReader(res.Body, (1<<20)+1))
 	expectedStatus := http.StatusOK
-	if p.ID == "github" {
+	if p.ID == "github" || p.ID == MiroAPIProvider {
 		expectedStatus = http.StatusNoContent
 	}
 	if readErr != nil || len(data) > 1<<20 || res.StatusCode != expectedStatus {

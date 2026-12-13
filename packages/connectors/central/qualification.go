@@ -38,6 +38,7 @@ const vercelMCPQualificationCatalogID = "vercel-mcp"
 const atlassianMCPQualificationCatalogID = "atlassian-mcp"
 const notionMCPQualificationCatalogID = "notion-mcp"
 const notionAPIQualificationCatalogID = "notion-api"
+const miroAPIQualificationCatalogID = "miro-api"
 const linearMCPQualificationCatalogID = "linear-mcp"
 const mondayMCPQualificationCatalogID = "monday-mcp"
 const mondayAPIQualificationCatalogID = "monday-api"
@@ -79,6 +80,8 @@ var qualificationProfiles = map[string]qualificationProfile{
 		[]string{oauth.AirtableMCPReadScope}, "files.airtable_mcp.tables.list"),
 	atlassianMCPQualificationCatalogID: readQualification(oauth.AtlassianMCPProvider, "atlassian", domain.Files,
 		[]string{oauth.AtlassianMCPReadScope}, "files.atlassian_mcp.issues.get"),
+	miroAPIQualificationCatalogID: readQualification(oauth.MiroAPIProvider, oauth.MiroMCPProvider, domain.Files,
+		[]string{oauth.MiroAPIBoardsScope}, "files.miro_api.boards.get"),
 	notionAPIQualificationCatalogID: readQualification(oauth.NotionAPIProvider, "notion", domain.Files,
 		nil, "files.notion_api.pages.get"),
 	notionMCPQualificationCatalogID: readQualification(oauth.NotionMCPProvider, "notion", domain.Files,
@@ -122,6 +125,9 @@ func validQualification(q QualificationAdmission) bool {
 }
 
 func (q QualificationAdmission) validResource() bool {
+	if q.CatalogID == miroAPIQualificationCatalogID {
+		return providers.ValidMiroAPIBoardID(q.ResourceID)
+	}
 	if q.CatalogID == notionAPIQualificationCatalogID {
 		return providers.ValidNotionAPIPageID(q.ResourceID)
 	}
@@ -139,7 +145,7 @@ func (q QualificationAdmission) validResource() bool {
 func (q QualificationAdmission) permitsConfig(config json.RawMessage) bool {
 	var key string
 	switch q.CatalogID {
-	case mondayAPIQualificationCatalogID:
+	case mondayAPIQualificationCatalogID, miroAPIQualificationCatalogID:
 		key = "board_id"
 	case notionAPIQualificationCatalogID:
 		key = "page_id"
@@ -155,7 +161,7 @@ func (q QualificationAdmission) permitsConfig(config json.RawMessage) bool {
 func (q QualificationAdmission) permitsArguments(raw json.RawMessage) bool {
 	var args map[string]json.RawMessage
 	switch q.CatalogID {
-	case mondayAPIQualificationCatalogID, notionAPIQualificationCatalogID, vercelMCPQualificationCatalogID:
+	case mondayAPIQualificationCatalogID, miroAPIQualificationCatalogID, notionAPIQualificationCatalogID, vercelMCPQualificationCatalogID:
 		return strict(raw, &args) && args != nil && len(args) == 0
 	case mondayMCPQualificationCatalogID:
 		// Match exact decimal JSON against the signed resource. This also rejects
@@ -205,7 +211,7 @@ type qualificationTrial struct {
 func qualificationProviderAllowed(catalogID string, providers map[string]oauth.Provider) bool {
 	profile := qualificationProfiles[catalogID]
 	p := providers[profile.provider]
-	if p.ID != profile.provider || (catalogID != notionAPIQualificationCatalogID && !p.PKCE) || !exactQualificationScopes(profile.scopes, p.Scopes) {
+	if p.ID != profile.provider || (catalogID != notionAPIQualificationCatalogID && catalogID != miroAPIQualificationCatalogID && !p.PKCE) || !exactQualificationScopes(profile.scopes, p.Scopes) {
 		return false
 	}
 	if profile.readOnlyCapability == "" {
@@ -220,7 +226,7 @@ func qualificationProviderAllowed(catalogID string, providers map[string]oauth.P
 		return (mcp.ID == "" || mcp.AppID != p.AppID && mcp.ClientID != p.ClientID) &&
 			oauth.SupportsGrantRevocation(p) && (oauth.Engine{}).ValidateConfiguration(p) == nil
 	}
-	if catalogID == mondayAPIQualificationCatalogID {
+	if catalogID == mondayAPIQualificationCatalogID || catalogID == miroAPIQualificationCatalogID {
 		return oauth.SupportsGrantRevocation(p) && (oauth.Engine{}).ValidateConfiguration(p) == nil
 	}
 	// Workspace MCP already checks Google OAuth targets in the engine. Apply the

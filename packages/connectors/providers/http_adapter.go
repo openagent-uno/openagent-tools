@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -82,10 +83,10 @@ func NewHTTPAdapterWithOptions(manifest Manifest, doer HTTPDoer, options Adapter
 	if err := manifest.validate(); err != nil {
 		return nil, err
 	}
-	if manifest.Provider == oauth.NotionAPIProvider {
+	if manifest.Provider == oauth.NotionAPIProvider || manifest.Provider == oauth.MiroAPIProvider {
 		if client, ok := doer.(*http.Client); ok {
 			if client == nil {
-				return nil, errors.New("Notion API transport is required")
+				return nil, errors.New("provider HTTP transport is required")
 			}
 			copy := *client
 			copy.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
@@ -257,15 +258,20 @@ func (a *HTTPAdapter) Invoke(ctx context.Context, invocation domain.Invocation) 
 			}
 		}
 		var decoded any
-		if a.manifest.Provider == oauth.NotionAPIProvider {
-			page := projectNotionAPIPage(data, notionAPIPageID(invocation.Connection.Config))
-			if page == nil {
+		if a.manifest.Provider == oauth.NotionAPIProvider || a.manifest.Provider == oauth.MiroAPIProvider {
+			var selected map[string]string
+			if a.manifest.Provider == oauth.NotionAPIProvider {
+				selected = projectNotionAPIPage(data, notionAPIPageID(invocation.Connection.Config))
+			} else {
+				selected = projectMiroAPIBoard(data, miroAPIBoardID(invocation.Connection.Config))
+			}
+			if selected == nil {
 				return domain.Result{}, &domain.ProviderError{
 					Kind: "provider_operation_error", StatusCode: response.StatusCode,
 					Attempts: attempt, RequestBytes: requestBytes, ResponseBytes: responseBytes,
 				}
 			}
-			decoded = page
+			decoded = selected
 		} else {
 			decoded = decodeProviderBody(data, response.Header.Get("Content-Type"))
 		}
@@ -303,12 +309,18 @@ func (a *HTTPAdapter) buildPlan(invocation domain.Invocation) (requestPlan, erro
 	if err != nil {
 		return requestPlan{}, err
 	}
-	if a.manifest.Provider == oauth.NotionAPIProvider {
-		id := notionAPIPageID(invocation.Connection.Config)
-		if id == "" || len(arguments) != 0 || len(invocation.Connection.Scopes) != 0 {
+	var boundKey, boundID string
+	switch a.manifest.Provider {
+	case oauth.NotionAPIProvider:
+		boundKey, boundID = "page_id", notionAPIPageID(invocation.Connection.Config)
+	case oauth.MiroAPIProvider:
+		boundKey, boundID = "board_id", miroAPIBoardID(invocation.Connection.Config)
+	}
+	if boundKey != "" {
+		if boundID == "" || len(arguments) != 0 || !slices.Equal(invocation.Connection.Scopes, operation.RequiredScopes) {
 			return requestPlan{}, domain.ErrInvalidArguments
 		}
-		arguments["page_id"], _ = json.Marshal(id)
+		arguments[boundKey], _ = json.Marshal(boundID)
 	}
 	for _, required := range operation.Required {
 		value, exists := arguments[required]
@@ -386,6 +398,8 @@ func (a *HTTPAdapter) buildPlan(invocation domain.Invocation) (requestPlan, erro
 		consumed := map[string]bool{"connection_id": true, "provider": true, "expected_external_id": true}
 		if a.manifest.Provider == "gmail" && operation.Name == "outreach.gmail.attachments.get" {
 			path, err = expandPathWithValidators(path, arguments, consumed, map[string]func(string) bool{"attachment_id": validGmailAttachmentID})
+		} else if a.manifest.Provider == oauth.MiroAPIProvider {
+			path, err = expandPathWithValidators(path, arguments, consumed, map[string]func(string) bool{"board_id": ValidMiroAPIBoardID})
 		} else {
 			path, err = expandPath(path, arguments, consumed)
 		}
