@@ -104,6 +104,22 @@ contracts read [connectors](../packages/connectors/README.md) and
 [auth operations](../deploy/connector-auth/README.md). A catalog entry, optional
 OAuth registration and actual provider acceptance are separate facts.
 
+The optional `aiohttp` extra provides `openagent_connectors.aiohttp_tools`
+for hosts that need a private HTTP transport. Build a `CentralReadToolSource`
+with `read_tool_definition` and mount it with `mount_read_tool_routes`.
+The host supplies an authorization callback that resolves its current
+principal, authority and exact tool scope. The source rechecks the binding
+before invoking the operation and again before releasing provider data.
+
+`GET <prefix>` returns `protocol` and `items`, where each item contains its
+opaque `name`, `description` and `inputSchema`. `POST <prefix>/<name>` accepts
+an `application/json` object with the sole `arguments` field and returns
+`protocol` and `result`. Both responses identify the protocol as
+`openagent-connectors-read-tools/v1`. Invocation bodies are limited to 32 KiB.
+The authorization callback can read the exact bounded request bytes to verify
+a transport mandate. Keep the facade behind the host's authenticated service
+boundary and use the host policy to recheck authority and result audience.
+
 ## Start an independent MCP server
 
 Use [examples/mcp-server](../examples/mcp-server/README.md) as the maintained
