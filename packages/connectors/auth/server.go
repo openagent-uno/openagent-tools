@@ -552,6 +552,15 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 	provider := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v1/oauth/"), "/callback")
 	q := r.URL.Query()
 	switch provider {
+	case oauth.NotionAPIProvider:
+		var err error
+		q, err = url.ParseQuery(r.URL.RawQuery)
+		if err != nil || len(q["state"]) != 1 ||
+			(q.Has("error") && (!slices.Equal(q["error"], []string{"access_denied"}) || q.Has("code"))) ||
+			(!q.Has("error") && (len(q["code"]) != 1 || q.Get("code") == "")) {
+			fail(w, 400, "invalid_oauth_state")
+			return
+		}
 	case oauth.VercelMCPProvider:
 		var err error
 		q, err = url.ParseQuery(r.URL.RawQuery)

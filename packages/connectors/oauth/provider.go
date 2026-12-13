@@ -280,7 +280,7 @@ func (e Engine) Authorize(p Provider, state, challenge, shop string, scopes []st
 	if p.ID != "clickup" && p.ID != "slack_import" {
 		q.Set("response_type", "code")
 	}
-	if p.ID == "notion" {
+	if p.ID == "notion" || p.ID == NotionAPIProvider {
 		q.Set("owner", "user")
 	}
 	if p.ID == "atlassian" {
@@ -356,7 +356,7 @@ func (e Engine) Exchange(ctx context.Context, p Provider, code, verifier, shop s
 		return Token{}, failure("code_or_scopes")
 	}
 	fields := url.Values{"code": {code}, "redirect_uri": {p.RedirectURI}, "grant_type": {"authorization_code"}}
-	if strictOAuthProvider(p.ID) && (shop != "" || !validPKCEVerifier(verifier)) {
+	if strictOAuthProvider(p.ID) && (shop != "" || p.PKCE && !validPKCEVerifier(verifier)) {
 		return Token{}, failure("request_context")
 	}
 	if microsoftProvider(p.ID) {
@@ -451,6 +451,9 @@ func (e Engine) shopIdentity(ctx context.Context, p Provider, shop, access strin
 	return id, nil
 }
 func (e Engine) Refresh(ctx context.Context, p Provider, refresh, shop string, scopes []string) (Token, error) {
+	if p.ID == NotionAPIProvider {
+		return Token{}, ErrAuthentication
+	}
 	if profile, reviewed := resourceOAuthClient(p.ID); reviewed && !profile.refresh {
 		return Token{}, ErrAuthentication
 	}
@@ -548,7 +551,7 @@ func (e Engine) request(ctx context.Context, p Provider, shop string, fields url
 	}
 	var body io.Reader
 	contentType := "application/x-www-form-urlencoded"
-	if p.ID == "clickup" || p.ID == "postiz" || p.ID == "notion" || p.ID == "atlassian" {
+	if p.ID == "clickup" || p.ID == "postiz" || p.ID == "notion" || p.ID == NotionAPIProvider || p.ID == "atlassian" {
 		m := map[string]string{}
 		for k, v := range fields {
 			m[k] = v[0]
@@ -566,7 +569,7 @@ func (e Engine) request(ctx context.Context, p Provider, shop string, fields url
 	req.Header.Set("Content-Type", contentType)
 	// GitHub defaults to a form-encoded response unless JSON is requested.
 	req.Header.Set("Accept", "application/json")
-	if p.ID == "notion" {
+	if p.ID == "notion" || p.ID == NotionAPIProvider {
 		req.SetBasicAuth(p.ClientID, s)
 		req.Header.Set("Notion-Version", "2026-03-11")
 	} else if p.TokenEndpointAuthMethod == clientSecretBasic {
@@ -732,6 +735,14 @@ func (e Engine) request(ctx context.Context, p Provider, shop string, fields url
 			return Token{}, failure("token", "resource_client_refresh")
 		}
 	}
+	if p.ID == NotionAPIProvider {
+		if wire.Scope != "" {
+			return Token{}, failure("scopes", "notion_api_grant")
+		}
+		// The bounded trial uses only an access token. Notion's REST endpoint
+		// documents access-token revocation, so retain no refresh credential.
+		wire.RefreshToken, wire.RefreshExpiresIn = "", 0
+	}
 	granted := append([]string{}, scopes...)
 	if wire.Scope != "" {
 		granted = strings.Fields(strings.ReplaceAll(wire.Scope, ",", " "))
@@ -836,6 +847,13 @@ func (e Engine) Revoke(ctx context.Context, p Provider, token, shop string) erro
 // RevokeGrant uses the provider's reviewed grant revocation contract.
 // Tokens must be bound to the configured application by the caller.
 func (e Engine) RevokeGrant(ctx context.Context, p Provider, token Token) error {
+	if p.ID == NotionAPIProvider {
+		if !SupportsGrantRevocation(p) || token.AppID != p.AppID || token.RefreshToken != "" ||
+			len(token.Scopes) != 0 || !validAPIOnlyToken(token.AccessToken) {
+			return ErrAuthentication
+		}
+		return e.revoke(ctx, p, token.AccessToken, "", "")
+	}
 	if p.IsMondayOAuth21App() {
 		if !SupportsGrantRevocation(p) {
 			return ErrAuthentication
@@ -883,7 +901,7 @@ func (e Engine) revoke(ctx context.Context, p Provider, token, shop, hint string
 	method, contentType := http.MethodPost, "application/x-www-form-urlencoded"
 	var body io.Reader = strings.NewReader(fields.Encode())
 	clientSecret := ""
-	if p.ID == "notion" || p.ID == "github" {
+	if p.ID == "notion" || p.ID == NotionAPIProvider || p.ID == "github" {
 		// Provider-specific endpoints, not an arbitrary authenticated REST call.
 		expectedHost, expectedPath := "api.notion.com", "/v1/oauth/revoke"
 		field := "token"
@@ -913,7 +931,7 @@ func (e Engine) revoke(ctx context.Context, p Provider, token, shop, hint string
 	if clientSecret != "" {
 		req.SetBasicAuth(p.ClientID, clientSecret)
 		req.Header.Set("Accept", "application/json")
-		if p.ID == "notion" {
+		if p.ID == "notion" || p.ID == NotionAPIProvider {
 			req.Header.Set("Notion-Version", "2026-03-11")
 		} else {
 			req.Header.Set("Accept", "application/vnd.github+json")
@@ -924,7 +942,7 @@ func (e Engine) revoke(ctx context.Context, p Provider, token, shop, hint string
 	if client == nil {
 		client = &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	}
-	if p.TokenEndpointAuthMethod == PublicClientAuth {
+	if p.TokenEndpointAuthMethod == PublicClientAuth || p.ID == NotionAPIProvider {
 		client = noRedirectOAuthClient(client)
 	}
 	res, err := client.Do(req)

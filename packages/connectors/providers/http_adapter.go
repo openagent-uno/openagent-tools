@@ -82,6 +82,17 @@ func NewHTTPAdapterWithOptions(manifest Manifest, doer HTTPDoer, options Adapter
 	if err := manifest.validate(); err != nil {
 		return nil, err
 	}
+	if manifest.Provider == oauth.NotionAPIProvider {
+		if client, ok := doer.(*http.Client); ok {
+			if client == nil {
+				return nil, errors.New("Notion API transport is required")
+			}
+			copy := *client
+			copy.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+			copy.Jar = nil
+			doer = &copy
+		}
+	}
 	operations := make(map[string]OperationManifest, len(manifest.Operations))
 	for _, operation := range manifest.Operations {
 		operations[operation.Name] = operation
@@ -175,7 +186,7 @@ func (a *HTTPAdapter) Invoke(ctx context.Context, invocation domain.Invocation) 
 			request.Header.Set("Accept", "application/vnd.github+json")
 			request.Header.Set("X-GitHub-Api-Version", GitHubAPIVersion)
 		}
-		if a.manifest.Provider == "notion" {
+		if a.manifest.Provider == "notion" || a.manifest.Provider == oauth.NotionAPIProvider {
 			request.Header.Set("Notion-Version", notionAPIVersion)
 		}
 		if len(plan.body) > 0 {
@@ -245,7 +256,19 @@ func (a *HTTPAdapter) Invoke(ctx context.Context, invocation domain.Invocation) 
 				return domain.Result{}, providerErr
 			}
 		}
-		decoded := decodeProviderBody(data, response.Header.Get("Content-Type"))
+		var decoded any
+		if a.manifest.Provider == oauth.NotionAPIProvider {
+			page := projectNotionAPIPage(data, notionAPIPageID(invocation.Connection.Config))
+			if page == nil {
+				return domain.Result{}, &domain.ProviderError{
+					Kind: "provider_operation_error", StatusCode: response.StatusCode,
+					Attempts: attempt, RequestBytes: requestBytes, ResponseBytes: responseBytes,
+				}
+			}
+			decoded = page
+		} else {
+			decoded = decodeProviderBody(data, response.Header.Get("Content-Type"))
+		}
 		if shopifyGraphQLPermissionDenied(a.manifest.Provider, plan, data) {
 			providerErr := &domain.ProviderError{
 				Kind: "provider_permission", StatusCode: response.StatusCode, ProviderID: providerID,
@@ -279,6 +302,13 @@ func (a *HTTPAdapter) buildPlan(invocation domain.Invocation) (requestPlan, erro
 	arguments, err := decodeArguments(invocation.Arguments, a.manifest.MaxRequestBytes)
 	if err != nil {
 		return requestPlan{}, err
+	}
+	if a.manifest.Provider == oauth.NotionAPIProvider {
+		id := notionAPIPageID(invocation.Connection.Config)
+		if id == "" || len(arguments) != 0 || len(invocation.Connection.Scopes) != 0 {
+			return requestPlan{}, domain.ErrInvalidArguments
+		}
+		arguments["page_id"], _ = json.Marshal(id)
 	}
 	for _, required := range operation.Required {
 		value, exists := arguments[required]

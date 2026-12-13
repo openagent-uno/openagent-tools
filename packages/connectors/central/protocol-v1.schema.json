@@ -640,6 +640,7 @@
         "linear-mcp",
         "monday-api",
         "monday-mcp",
+        "notion-api",
         "notion-mcp",
         "vercel-mcp"
       ]
@@ -691,7 +692,7 @@
         },
         "resource_id": {
           "type": "string",
-          "description": "The exact board or team/project reference admitted for a resource-bound trial."
+          "description": "The exact board, page, or team/project reference admitted for a resource-bound trial."
         }
       },
       "required": [
@@ -719,6 +720,19 @@
         {
           "properties": {
             "catalog_id": {
+              "const": "notion-api"
+            },
+            "resource_id": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            }
+          },
+          "required": [
+            "resource_id"
+          ]
+        },
+        {
+          "properties": {
+            "catalog_id": {
               "const": "vercel-mcp"
             },
             "resource_id": {
@@ -736,6 +750,7 @@
                 "enum": [
                   "monday-api",
                   "monday-mcp",
+                  "notion-api",
                   "vercel-mcp"
                 ]
               }

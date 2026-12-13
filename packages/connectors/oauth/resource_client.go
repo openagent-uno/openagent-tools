@@ -33,6 +33,10 @@ const (
 	AtlassianMCPReadScope     = "read:jira:agent-interface"
 	AtlassianMCPResource      = "https://mcp.atlassian.com/v2/mcp"
 	NotionMCPProvider         = "notion_mcp"
+	NotionAPIProvider         = "notion_api"
+	NotionAPIOAuthAuthorize   = "https://api.notion.com/v1/oauth/authorize"
+	NotionAPIOAuthToken       = "https://api.notion.com/v1/oauth/token"
+	NotionAPIOAuthRevoke      = "https://api.notion.com/v1/oauth/revoke"
 	NotionMCPScope            = "default"
 	NotionMCPIssuer           = "https://mcp.notion.com"
 	NotionMCPResource         = NotionMCPIssuer + "/mcp"
@@ -168,12 +172,16 @@ func (p Provider) IsMondayOAuth21App() bool {
 // RequiresPrivateQualification covers resource-bound clients and the
 // reviewed Monday apps that do not send an OAuth resource indicator.
 func (p Provider) RequiresPrivateQualification() bool {
-	return p.Resource != "" || p.IsMondayOAuth21App()
+	return p.Resource != "" || p.IsMondayOAuth21App() || p.ID == NotionAPIProvider
 }
 
 // SupportsGrantRevocation requires explicit evidence at the revocation
 // endpoint. The exchange authentication method alone is insufficient.
 func SupportsGrantRevocation(p Provider) bool {
+	if p.ID == NotionAPIProvider {
+		return p.RevocationEndpointAuthMethod == clientSecretBasic && validOAuthClient(p, p.Scopes) &&
+			p.AppID != "" && len(p.ClientID) <= 1024 && validAPIOnlyToken(p.ClientID)
+	}
 	if p.IsMondayOAuth21App() {
 		return p.RevocationEndpointAuthMethod == clientSecretPost && supportsMondayOAuth21GrantRevocation(p)
 	}
@@ -184,6 +192,13 @@ func SupportsGrantRevocation(p Provider) bool {
 }
 
 func validOAuthClient(p Provider, scopes []string) bool {
+	if p.ID == NotionAPIProvider {
+		// Notion REST documents a confidential exchange with state and HTTP Basic.
+		return p.TokenEndpointAuthMethod == clientSecretBasic && p.SecretFile != "" && !p.PKCE &&
+			p.MCPAppMode == "" && p.Resource == "" && len(p.Scopes) == 0 && len(scopes) == 0 &&
+			p.AuthorizationURL == NotionAPIOAuthAuthorize && p.TokenURL == NotionAPIOAuthToken &&
+			p.RevocationURL == NotionAPIOAuthRevoke && p.RevocationEndpointAuthMethod == clientSecretBasic
+	}
 	profile, reviewed := resourceOAuthClient(p.ID)
 	if p.MCPAppMode != "" {
 		if !p.IsMondayStaticApp() {
@@ -223,5 +238,5 @@ func cleanMetadataURL(raw string) (*url.URL, bool) {
 
 func strictOAuthProvider(id string) bool {
 	_, reviewed := resourceOAuthClient(id)
-	return reviewed || apiOnlyWorkspaceProvider(id)
+	return reviewed || apiOnlyWorkspaceProvider(id) || id == NotionAPIProvider
 }

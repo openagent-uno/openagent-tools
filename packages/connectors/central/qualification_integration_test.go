@@ -244,7 +244,7 @@ func (f *qualificationFixture) approveProviderWithCallback(t *testing.T, c Conne
 	}
 	link, err := url.Parse(html.UnescapeString(string(match[1])))
 	if err != nil || link.Scheme+"://"+link.Host+link.Path != provider.AuthorizationURL ||
-		link.Query().Get("state") == "" || link.Query().Get("code_challenge") == "" ||
+		link.Query().Get("state") == "" || (link.Query().Get("code_challenge") != "") != provider.PKCE ||
 		(scope != "" && link.Query().Get("scope") != scope) {
 		t.Fatal("OAuth state/PKCE/endpoint mismatch")
 	}

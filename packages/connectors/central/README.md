@@ -546,6 +546,45 @@ returns `unsupported`. Provider acceptance requires a controlled account.
 · [Atlassian MCP domain policy](https://support.atlassian.com/security-and-access-policies/docs/available-atlassian-mcp-server-domains/)
 · [v2 getJiraIssue result evidence](https://github.com/atlassian/atlassian-mcp-server/issues/275).
 
+### Private Notion REST qualification
+
+Register a distinct OAuth integration in the Notion Developer portal. The
+provider fixes the installation scope at creation. A public integration
+uses Any workspace. Marketplace listing has a separate workflow.
+Enable Read content, select No user information, and leave comment, agent,
+and write capabilities off. Register `/v1/oauth/notion_api/callback` on the
+broker's HTTPS origin. Use Notion's confidential authorization-code
+exchange with transaction state and `client_secret_basic`. The REST
+provider contract uses no PKCE or OAuth scope parameter. Notion enforces
+the connection capabilities and gives the user a page picker at consent.
+
+Configure provider ID `notion_api`, the new app and client IDs, and a
+server-held secret file. Set `authorization_url` to
+`https://api.notion.com/v1/oauth/authorize`, `token_url` to
+`https://api.notion.com/v1/oauth/token`, and `revocation_url` to
+`https://api.notion.com/v1/oauth/revoke`. Both endpoint authentication
+methods use `client_secret_basic`. Leave `pkce`, `resource`, and `scopes`
+unset. Keep egress to `api.notion.com` for exchange, reads and revocation.
+
+Set `catalog_id: "notion-api"` and the canonical lowercase page UUID in
+`resource_id` on a private admission. Pass that same identifier as
+`config: {"page_id": "<uuid>"}` when creating the binding. Select only
+the controlled test page at consent. Run `files.notion_api.pages.get`
+with `{}`. The GET requests just the title property at API version
+`2026-03-11`, checks the returned object's page UUID, and returns its ID and title.
+
+The private trial retains just the access token. Disconnect the handle to
+revoke that token using Notion REST. Remove the QA connection in Notion
+to end its authorization, and verify that a fresh read with the revoked
+access token fails. The REST revocation reference documents access-token
+revocation. Qualify the provider's capabilities and revocation on the
+controlled workspace before considering public enrollment.
+
+[Capabilities](https://developers.notion.com/reference/capabilities)
+· [OAuth authorization](https://developers.notion.com/guides/authorization/overview)
+· [Retrieve a page](https://developers.notion.com/reference/retrieve-a-page)
+· [Revoke an access token](https://developers.notion.com/reference/revoke-token)
+
 ### Private Notion MCP qualification
 
 Add a `qualifications` row for `notion-mcp` with one registered installation,
