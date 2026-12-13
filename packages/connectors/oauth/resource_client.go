@@ -7,6 +7,10 @@ const (
 	AirtableMCPProvider  = "airtable_mcp"
 	MiroMCPProvider      = "miro_mcp"
 	AtlassianMCPProvider = "atlassian_mcp"
+	NotionMCPProvider    = "notion_mcp"
+	NotionMCPScope       = "default"
+	NotionMCPIssuer      = "https://mcp.notion.com"
+	NotionMCPResource    = NotionMCPIssuer + "/mcp"
 	MondayMCPReadScope   = "boards:read"
 	MondayMCPResource    = "https://mcp.monday.com/mcp"
 	PublicClientAuth     = "none"
@@ -74,6 +78,17 @@ func resourceOAuthClient(id string) (resourceClientProfile, bool) {
 			resource:         "https://mcp.miro.com/",
 			scope:            "boards:read",
 			authMethod:       clientSecretBasic,
+			refresh:          true,
+			requireScope:     true,
+		}, true
+	case NotionMCPProvider:
+		return resourceClientProfile{
+			authorizationURL: NotionMCPIssuer + "/authorize",
+			tokenURL:         NotionMCPIssuer + "/token",
+			revocationURL:    NotionMCPIssuer + "/token",
+			resource:         NotionMCPResource,
+			scope:            NotionMCPScope,
+			authMethod:       PublicClientAuth,
 			refresh:          true,
 			requireScope:     true,
 		}, true

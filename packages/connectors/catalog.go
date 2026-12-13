@@ -127,6 +127,11 @@ var catalogEntries = []CatalogEntry{
 		AgentTools: []string{"files.github.issues.create", "files.github.issues.update", "files.github.issue_comments.create"},
 	}},
 	{Item: Item{
+		ID: "notion-mcp", Name: "Notion MCP", Description: "Read the title of a selected Notion page through the hosted Notion MCP server.",
+		Category: "Productivity", Auth: "oauth", Icon: "notion", Capability: "files", Provider: oauth.NotionMCPProvider,
+		ReadTools: []string{"files.notion_mcp.pages.get"}, AgentTools: []string{},
+	}},
+	{Item: Item{
 		ID: "notion", Name: "Notion", Description: "Search shared pages and data sources, read pages and blocks, and create or edit authorized content.",
 		Category: "Productivity", Auth: "oauth", Icon: "notion", Capability: "files", Provider: "notion",
 		ReadTools:  []string{"files.notion.search", "files.notion.pages.get", "files.notion.blocks.children.list", "files.notion.users.get", "files.notion.users.list"},

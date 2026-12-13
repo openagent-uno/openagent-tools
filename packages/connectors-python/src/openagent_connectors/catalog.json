@@ -320,6 +320,21 @@
       "available": true
     },
     {
+      "id": "notion-mcp",
+      "name": "Notion MCP",
+      "description": "Read the title of a selected Notion page through the hosted Notion MCP server.",
+      "category": "Productivity",
+      "auth": "oauth",
+      "icon": "notion",
+      "capability": "files",
+      "provider": "notion_mcp",
+      "readTools": [
+        "files.notion_mcp.pages.get"
+      ],
+      "agentTools": [],
+      "available": true
+    },
+    {
       "id": "notion",
       "name": "Notion",
       "description": "Search shared pages and data sources, read pages and blocks, and create or edit authorized content.",

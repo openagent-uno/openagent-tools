@@ -17,7 +17,7 @@ func (a *oauthMCPReadAdapter) sheetsTools() []workspaceMCPReadTool {
 		}, compileSheetsMCPValues)}
 }
 
-func compileSheetsMCPValues(args map[string]any) (workspaceMCPReadCall, error) {
+func compileSheetsMCPValues(args map[string]any, _ domain.Connection) (workspaceMCPReadCall, error) {
 	id, _ := args["spreadsheet_id"].(string)
 	selection, _ := args["range"].(string)
 	if len(args) != 2 || !driveMCPFileID.MatchString(id) || !validSheetsMCPRange(selection) {

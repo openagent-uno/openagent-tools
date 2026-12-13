@@ -14,7 +14,7 @@ import (
 	"testing"
 )
 
-func TestReadOnlyProductivityMCPClientProfiles(t *testing.T) {
+func TestResourceBoundProductivityMCPClientProfiles(t *testing.T) {
 	for _, fixture := range []struct {
 		id, method, authorize, token, resource, scope string
 		refresh                                       bool
@@ -23,6 +23,7 @@ func TestReadOnlyProductivityMCPClientProfiles(t *testing.T) {
 		{MondayMCPProvider, "client_secret_post", "https://auth.monday.com/oauth2/authorize", "https://auth.monday.com/oauth_ms/oauth/token", "https://mcp.monday.com/mcp", "boards:read", true},
 		{MiroMCPProvider, "client_secret_basic", "https://mcp.miro.com/authorize", "https://mcp.miro.com/token", "https://mcp.miro.com/", "boards:read", true},
 		{AtlassianMCPProvider, "none", "https://auth.atlassian.com/authorize", "https://auth.atlassian.com/oauth/token", "https://mcp.atlassian.com/v2/mcp", "read:jira:agent-interface", false},
+		{NotionMCPProvider, "none", "https://mcp.notion.com/authorize", "https://mcp.notion.com/token", "https://mcp.notion.com/mcp", "default", true},
 	} {
 		t.Run(fixture.id, func(t *testing.T) {
 			p := Provider{
@@ -96,12 +97,12 @@ func TestReadOnlyProductivityMCPClientProfiles(t *testing.T) {
 			}
 			for _, code := range []string{"fixture-wide", "fixture-unconfirmed"} {
 				if _, err := engine.Exchange(ctx, p, code, verifier, "", p.Scopes); !errors.Is(err, ErrAuthentication) {
-					t.Fatal("unconfirmed read-only grant was accepted")
+					t.Fatal("unconfirmed or expanded resource grant was accepted")
 				}
 			}
 			token, err := engine.Exchange(ctx, p, "fixture-code", verifier, "", p.Scopes)
 			if err != nil || token.AppID != p.AppID || len(token.Scopes) != 1 || token.Scopes[0] != fixture.scope {
-				t.Fatalf("unexpected read-only grant: %v", err)
+				t.Fatalf("unexpected resource grant: %v", err)
 			}
 			_, err = engine.Refresh(ctx, p, "fixture-refresh", "", token.Scopes)
 			if fixture.refresh {

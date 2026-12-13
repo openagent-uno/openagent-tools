@@ -618,7 +618,8 @@
         "google-calendar-mcp",
         "google-drive-mcp",
         "google-sheets-mcp",
-        "google-tasks-mcp"
+        "google-tasks-mcp",
+        "notion-mcp"
       ]
     },
     "QualificationRequest": {

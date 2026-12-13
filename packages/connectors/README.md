@@ -169,6 +169,7 @@ The current source tests use synthetic OAuth exchanges only.
 | `miro_mcp` | `client_secret_basic` | `https://mcp.miro.com/` | `boards:read` |
 | `airtable_mcp` | `none` | `https://mcp.airtable.com/mcp` | `schema.bases:read` |
 | `atlassian_mcp` | `none` | `https://mcp.atlassian.com/v2/mcp` | `read:jira:agent-interface` |
+| `notion_mcp` | `none` | `https://mcp.notion.com/mcp` | `default` (private trial only) |
 
 Use the reviewed issuer endpoints and register the callback
 `/v1/oauth/<provider>/callback` on the broker's HTTPS origin. These profiles
@@ -193,9 +194,11 @@ still need authorized fixtures. [Airtable tools](https://airtable.com/developers
 Capture `tools/list` and one successful bounded read in a synthetic workspace
 before activating each connector. Anonymous discovery returns 401. Check the
 confirmed grant scope, the selected resource, the reported read-only tool
-annotation and central disconnection during qualification. Notion's hosted
-server publishes the broad `default` scope and offers write tools. Qualify a
-narrow OAuth grant before adding that profile. The Atlassian Rovo profile
+annotation and central disconnection during qualification. The
+[`notion-mcp` private trial](central/README.md#private-notion-mcp-qualification)
+binds one Notion page and projects only its ID and title. The provider's
+`default` scope includes reads and writes within the consenting user's
+permissions. The catalog keeps this profile unavailable publicly. The Atlassian Rovo profile
 requests only the Jira read scope, leaving `offline_access` unrequested.
 The qualification run needs to confirm this grant and capture the
 `cloudId`-bound primary `getJiraIssue` tool before adding its catalog entry.

@@ -341,4 +341,37 @@ using the [private trial rules above](#private-google-read-only-qualifications).
 Use a test account and a controlled file for the metadata read. Google
 authorizes access according to the account's own permissions.
 
+### Private Notion MCP qualification
+
+Add a `qualifications` row for `notion-mcp` with one registered installation,
+one exact recipient and an expiry within 24 hours. Configure a client
+separate from the Notion REST connection. The provider ID is `notion_mcp`,
+the client uses PKCE S256 with `token_endpoint_auth_method: "none"`, and the
+broker accepts the exact `/v1/oauth/notion_mcp/callback` on its HTTPS origin.
+The callback checks the issuer `https://mcp.notion.com` and the transaction
+state. Use `https://mcp.notion.com/mcp` as the exact OAuth resource and
+request `default`, the scope announced for this hosted resource.
+[Notion OAuth guide](https://developers.notion.com/guides/mcp/build-mcp-client)
+· [OAuth metadata](https://mcp.notion.com/.well-known/oauth-authorization-server).
+
+The `default` grant can read and write within the Notion user's existing
+permissions. The consent disclosure states that scope. Use a dedicated
+test workspace and review the provider consent before authorizing it.
+The service limits its execution to a single typed read, and the
+descriptor is available only to the recipient admitted to the private trial.
+[Notion permissions](https://www.notion.com/help/notion-mcp).
+
+Use `QualificationCatalogFor` to obtain the private descriptor. The trusted
+host supplies `{"page_id":"<Notion page UUID>"}` in the signed
+`CreateRequest.Config`. Invoke `files.notion_mcp.pages.get` with `{}`.
+The adapter calls the hosted `notion-fetch` tool for the bound page ID and
+checks the returned page identifier and type. It discards the page content
+from the provider response and projects only the ID and title. Keep the
+provider grant in the central vault. After the test,
+disconnect the broker handle and verify provider revocation separately with
+the address in the MCP issuer metadata. The tests use synthetic OAuth and
+MCP replies. Verify the actual scope, page response and revocation in the
+test workspace before claiming live qualification.
+[Notion fetch tools](https://developers.notion.com/guides/mcp/tools-search-reference#fetch-notion-content).
+
 See the [21 October per-provider activation gates](../../../docs/central-oauth-activation-2026-10-21.md) before enabling an OAuth descriptor. Existing broker configuration and legacy lifecycle receipts do not qualify the new central custody and execution path.
