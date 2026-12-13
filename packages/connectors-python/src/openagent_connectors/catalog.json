@@ -210,6 +210,22 @@
       "available": true
     },
     {
+      "id": "google-drive-mcp",
+      "name": "Google Drive MCP",
+      "description": "Find files by title and read Drive metadata through the official Google Workspace MCP server with separate read-only consent.",
+      "category": "Productivity",
+      "auth": "oauth",
+      "icon": "hard-drive",
+      "capability": "files",
+      "provider": "google_drive_mcp",
+      "readTools": [
+        "files.google_drive_mcp.search",
+        "files.google_drive_mcp.files.get"
+      ],
+      "agentTools": [],
+      "available": true
+    },
+    {
       "id": "github",
       "name": "GitHub",
       "description": "Browse repositories, issues and pull requests.",

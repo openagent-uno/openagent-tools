@@ -2,6 +2,7 @@ package connectors
 
 import (
 	"encoding/json"
+	"github.com/openagent-uno/openagent-tools/packages/connectors/oauth"
 	"github.com/openagent-uno/openagent-tools/packages/connectors/providers"
 )
 
@@ -89,6 +90,11 @@ var catalogEntries = []CatalogEntry{
 		Category: "Productivity", Auth: "oauth", Icon: "hard-drive", Capability: "files", Provider: "google_drive",
 		ReadTools:  []string{"files.drive.search", "files.drive.files.get", "files.drive.files.download"},
 		AgentTools: []string{"files.drive.files.content.create", "files.drive.files.content.update"},
+	}},
+	{Item: Item{
+		ID: "google-drive-mcp", Name: "Google Drive MCP", Description: "Find files by title and read Drive metadata through the official Google Workspace MCP server with separate read-only consent.",
+		Category: "Productivity", Auth: "oauth", Icon: "hard-drive", Capability: "files", Provider: oauth.GoogleDriveMCPProvider,
+		ReadTools: []string{"files.google_drive_mcp.search", "files.google_drive_mcp.files.get"}, AgentTools: []string{},
 	}},
 	{Item: Item{
 		ID: "github", Name: "GitHub", Description: "Browse repositories, issues and pull requests.",

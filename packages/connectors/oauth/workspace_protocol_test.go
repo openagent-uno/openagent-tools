@@ -2,6 +2,7 @@ package oauth
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -29,6 +31,71 @@ func workspaceProtocolFixture(t *testing.T, id string, handler http.HandlerFunc)
 		p.Scopes = []string{"read:jira-work", "offline_access"}
 	}
 	return p, Engine{AllowLoopback: true}, s
+}
+
+func TestGoogleDriveMCPRequiresExactReadOnlyOAuth(t *testing.T) {
+	var calls atomic.Int32
+	p, engine, _ := workspaceProtocolFixture(t, GoogleDriveMCPProvider, func(w http.ResponseWriter, r *http.Request) {
+		call := calls.Add(1)
+		if r.URL.Path != "/token" || r.ParseForm() != nil || r.Form.Get("client_id") != "fixture-client" ||
+			r.Form.Get("client_secret") != "fixture-client-secret" {
+			t.Error("incorrect confidential OAuth request")
+		}
+		if call == 1 && (r.Form.Get("grant_type") != "authorization_code" || len(r.Form.Get("code_verifier")) != 43) ||
+			call == 2 && (r.Form.Get("grant_type") != "refresh_token" || r.Form.Get("refresh_token") != "fixture-refresh") {
+			t.Error("unexpected OAuth request sequence")
+		}
+		scope := GoogleDriveMCPReadOnlyScope
+		switch r.Form.Get("code") {
+		case "fixture-wide":
+			scope = "https://www.googleapis.com/auth/drive"
+		case "fixture-no-scope":
+			scope = ""
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "fixture-access", "refresh_token": "fixture-refresh",
+			"expires_in": 3600, "scope": scope, "token_type": "Bearer"})
+	})
+	p.PKCE = true
+	p.Scopes = []string{GoogleDriveMCPReadOnlyScope}
+	if err := engine.ValidateConfiguration(p); err != nil {
+		t.Fatal(err)
+	}
+	challenge := base64.RawURLEncoding.EncodeToString(make([]byte, 32))
+	address, err := engine.Authorize(p, "fixture-state", challenge, "", p.Scopes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, _ := url.Parse(address)
+	q := u.Query()
+	if q.Get("scope") != GoogleDriveMCPReadOnlyScope || q.Get("access_type") != "offline" ||
+		q.Get("prompt") != "consent" || q.Get("code_challenge_method") != "S256" || q.Has("include_granted_scopes") {
+		t.Fatal("unexpected Drive MCP authorization parameters")
+	}
+	modified := p
+	modified.Scopes = []string{"https://www.googleapis.com/auth/drive"}
+	if engine.ValidateConfiguration(modified) == nil {
+		t.Fatal("full Drive scope accepted for the read-only MCP connector")
+	}
+	modified = p
+	modified.AuthorizationURL = "https://unbound.invalid/authorize"
+	if engine.ValidateConfiguration(modified) == nil {
+		t.Fatal("unbound Google authority accepted")
+	}
+	verifier := strings.Repeat("a", 43)
+	token, err := engine.Exchange(context.Background(), p, "fixture-code", verifier, "", p.Scopes)
+	if err != nil || token.AppID != p.AppID || len(token.Scopes) != 1 || token.Scopes[0] != GoogleDriveMCPReadOnlyScope {
+		t.Fatalf("separate read-only grant failed: %v", err)
+	}
+	refreshed, err := engine.Refresh(context.Background(), p, token.RefreshToken, "", token.Scopes)
+	if err != nil || refreshed.AppID != p.AppID || len(refreshed.Scopes) != 1 || calls.Load() != 2 {
+		t.Fatalf("read-only grant renewal failed: %v", err)
+	}
+	if _, err := engine.Exchange(context.Background(), p, "fixture-wide", verifier, "", p.Scopes); !errors.Is(err, ErrAuthentication) {
+		t.Fatal("unexpected OAuth scope in the response was accepted")
+	}
+	if _, err := engine.Exchange(context.Background(), p, "fixture-no-scope", verifier, "", p.Scopes); !errors.Is(err, ErrAuthentication) {
+		t.Fatal("unconfirmed new scope in the OAuth response was accepted")
+	}
 }
 
 func TestAtlassianConfidentialJSONCodeAndRotatingRefresh(t *testing.T) {

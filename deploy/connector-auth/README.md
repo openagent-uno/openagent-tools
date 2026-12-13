@@ -19,6 +19,7 @@ Register the OpenAgent recipient/service/domain, public connector/privacy docume
 
 - ClickUp: `https://auth.openagent.uno/v1/oauth/clickup/callback`.
 - Google: `/v1/oauth/gmail/callback`, `/v1/oauth/google_drive/callback`, `/v1/oauth/google_analytics/callback` on the same origin. Keep Gmail restricted-scope verification and any required security assessment as release gates.
+- Google Drive MCP uses a separately registered `/v1/oauth/google_drive_mcp/callback` and a client marked for AI-agent use. The provider requests only `https://www.googleapis.com/auth/drive.readonly`. Qualify consent, bounded metadata reads and revocation before enabling the catalog entry. Google requires Workspace MCP or its CLI for external AI agents from February 1, 2027. [Google Workspace rollout schedule](https://developers.google.com/workspace/guides/quota-usage-tiers).
 - Shopify: `/v1/oauth/shopify/callback`; all four mandatory/privacy lifecycle topics delivered to `/v1/webhooks/shopify`. Require expiring offline tokens, reviewed managed-install scopes and authenticated merchant consent. A shared app/shop grant is coordinated centrally.
 - Postiz: the existing OpenAgent registration uses `/v1/oauth/postiz/callback`.
   Its credentials are staged, but the provider stays disabled until the client

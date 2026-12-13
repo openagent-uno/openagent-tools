@@ -46,6 +46,30 @@ Version 0.1.2 adds a durable fence for the calling installation/provider/app gra
 
 Version 0.1.3 is a Postiz protocol correction: its registered app determines the callback, authorization/token requests omit `redirect_uri`, and the confidential code exchange uses JSON. The [official Postiz OAuth contract](https://docs.postiz.com/oauth) returns non-expiring access tokens; refresh is not applicable, and account holders revoke access through Postiz Approved Apps. The historical test incorrectly modeled Postiz as an expiring PKCE/form provider. Dedicated fixtures now verify exact request fields/content type, callback omission, sanitized failures and no retry/redirect of code exchange. Catalog IDs, tools, scopes and product credentials are unchanged. That protocol qualification did not establish a user grant. The existing Postiz registration is now recorded as staged and disabled, with credential rotation required before activation; see the [metadata-only registration](../../deploy/connector-auth/registrations/postiz.json). Public common enrollment remains closed. Version 0.1.2 artifacts and existing host pins remain immutable until consumers explicitly adopt a qualified 0.1.3 release.
 
+## Google Drive MCP read-only adapter
+
+The separate `google-drive-mcp` entry exposes title search and metadata by
+file ID. It calls `search_files` and `get_file_metadata` at the official
+Drive self-mode endpoint over Streamable HTTP. The adapter requests
+metadata without content snippets and returns file IDs, titles, MIME
+types, modification times and the search cursor. Search treats the input
+as literal title text. The transport drops redirects and fails the
+invocation if the server requests interactive approval. [Google Drive MCP
+toolsets](https://developers.google.com/workspace/drive/api/reference/mcp).
+
+Use a separate OAuth application identity for provider `google_drive_mcp`
+and enable the OAuth client's AI-agent setting in the Google project with
+the Drive API and Drive MCP service enabled. The connector requests only
+`https://www.googleapis.com/auth/drive.readonly` and uses OAuth code
+exchange with PKCE and user consent. Existing `google-drive` connections
+keep their original operation and grant contracts. [Google Drive setup](https://developers.google.com/workspace/drive/api/guides/configure-mcp-server).
+
+Central enrollment requires provider configuration and explicit catalog
+qualification. An own-app host can opt in through a separately registered
+loopback callback. The source tests cover synthetic OAuth and MCP
+fixtures. Live user consent and execution against the selected Google
+project remain qualification steps.
+
 ## Connectors supplied by a host
 
 Hosts publish domain tools through their own Custom MCP endpoint with explicit

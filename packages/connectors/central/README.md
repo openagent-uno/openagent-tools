@@ -42,6 +42,17 @@ When embedding the service router, mount `/v1/credential-setup/` on the broker's
 
 The default signed snapshot retains token entries with setup unavailable for older SDKs. Updated clients request the `api-token-v1` setup profile in the `OpenAgent-Connector-Setup` header. Serve `Vary: OpenAgent-Connector-Setup` with the signed response. If qualified token entries change availability, the extended snapshot uses the configured base revision plus one. Increase the next configured revision above both previously published revisions. Use the same revision when the two projections are identical. General login credentials, native adapters, Custom MCP and central Shopify retain their separate enrollment paths.
 
+### Google Drive MCP enrollment
+
+Register `google_drive_mcp` with its own OAuth application identity and
+`/v1/oauth/google_drive_mcp/callback` on the serving HTTPS origin. It
+uses Google's fixed authorization and token URLs, PKCE and the one
+scope `https://www.googleapis.com/auth/drive.readonly`. Qualify the
+`google-drive-mcp` catalog entry separately before including it in
+`qualified_catalog_ids`. Connections obtain a fresh consent and bind to
+that entry's contract hash. The legacy `google-drive` entry and its
+connections retain their separate contract and grant. [Google's Workspace MCP configuration](https://developers.google.com/workspace/guides/configure-mcp-servers).
+
 `NewRegistry(revision, keyID, privateKey, descriptors)` creates an immutable registry. `Snapshot(now)` signs a five-minute snapshot; `Lookup(id)` returns an independent descriptor copy. Replace the registry with a higher revision to publish changed descriptors. New signature timestamps may renew the same revision; descriptor content may not drift at that revision. Public operations cannot be raw, internal-only, or inconsistent with the declared provider/capability/tool set.
 
 Execution routes use the existing installation signature headers, covering the method, path/query, body digest, timestamp and nonce:

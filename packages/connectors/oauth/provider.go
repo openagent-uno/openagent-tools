@@ -26,12 +26,16 @@ var ErrAuthentication = errors.New("provider authentication failed")
 
 const GoogleCalendarListScope = "https://www.googleapis.com/auth/calendar.calendarlist.readonly"
 const GoogleCalendarEventsScope = "https://www.googleapis.com/auth/calendar.events"
+const GoogleDriveMCPProvider = "google_drive_mcp"
+const GoogleDriveMCPReadOnlyScope = "https://www.googleapis.com/auth/drive.readonly"
 const MicrosoftGraphScopePrefix = "https://graph.microsoft.com/"
 
 func microsoftProvider(id string) bool {
 	return id == "outlook_mail" || id == "outlook_calendar" || id == "onedrive" || id == "sharepoint"
 }
-func calendarOrMicrosoft(id string) bool { return id == "google_calendar" || microsoftProvider(id) }
+func apiOnlyWorkspaceProvider(id string) bool {
+	return id == "google_calendar" || id == GoogleDriveMCPProvider || microsoftProvider(id)
+}
 
 // Only Microsoft Graph's documented resource-prefix form and exact short names
 // are equivalent. Other providers retain exact scope matching unchanged.
@@ -77,8 +81,8 @@ func hasOAuthScope(scopes []string, wanted string) bool {
 
 // API-only flows use fixed global-cloud endpoints. Loopback remains exclusively
 // an explicit fixture option, never a caller-supplied production authority.
-func (e Engine) calendarMicrosoftTargets(p Provider) bool {
-	if !calendarOrMicrosoft(p.ID) {
+func (e Engine) workspaceOAuthTargets(p Provider) bool {
+	if !apiOnlyWorkspaceProvider(p.ID) {
 		return true
 	}
 	authorize, token := "https://accounts.google.com/o/oauth2/v2/auth", "https://oauth2.googleapis.com/token"
@@ -161,7 +165,7 @@ func (e Engine) ValidateConfiguration(p Provider) error {
 	}
 	// Notion capabilities are configured on the registered connection and the
 	// user selects pages during consent; they are not OAuth scope strings.
-	if !validWorkspaceProtocol(p, p.Scopes) || !e.calendarMicrosoftTargets(p) {
+	if !validWorkspaceProtocol(p, p.Scopes) || !e.workspaceOAuthTargets(p) {
 		return ErrAuthentication
 	}
 	if microsoftProvider(p.ID) {
@@ -226,13 +230,13 @@ func approvedScopes(p Provider, scopes []string) bool {
 	return true
 }
 func (e Engine) Authorize(p Provider, state, challenge, shop string, scopes []string) (string, error) {
-	if calendarOrMicrosoft(p.ID) && shop != "" {
+	if apiOnlyWorkspaceProvider(p.ID) && shop != "" {
 		return "", ErrAuthentication
 	}
 	if state == "" || p.AppID == "" || p.ClientID == "" || !approvedScopes(p, scopes) {
 		return "", ErrAuthentication
 	}
-	if !validWorkspaceProtocol(p, scopes) || !e.calendarMicrosoftTargets(p) {
+	if !validWorkspaceProtocol(p, scopes) || !e.workspaceOAuthTargets(p) {
 		return "", ErrAuthentication
 	}
 	u, err := e.target(p, p.AuthorizationURL, shop)
@@ -285,7 +289,7 @@ func (e Engine) Authorize(p Provider, state, challenge, shop string, scopes []st
 		if challenge == "" {
 			return "", ErrAuthentication
 		}
-		if calendarOrMicrosoft(p.ID) {
+		if apiOnlyWorkspaceProvider(p.ID) {
 			raw, err := base64.RawURLEncoding.DecodeString(challenge)
 			if err != nil || len(raw) != 32 || len(challenge) != 43 {
 				return "", ErrAuthentication
@@ -331,7 +335,7 @@ func (e Engine) Exchange(ctx context.Context, p Provider, code, verifier, shop s
 		return Token{}, failure("code_or_scopes")
 	}
 	fields := url.Values{"code": {code}, "redirect_uri": {p.RedirectURI}, "grant_type": {"authorization_code"}}
-	if calendarOrMicrosoft(p.ID) && (shop != "" || !validPKCEVerifier(verifier)) {
+	if apiOnlyWorkspaceProvider(p.ID) && (shop != "" || !validPKCEVerifier(verifier)) {
 		return Token{}, failure("request_context")
 	}
 	if microsoftProvider(p.ID) {
@@ -426,7 +430,7 @@ func (e Engine) shopIdentity(ctx context.Context, p Provider, shop, access strin
 	return id, nil
 }
 func (e Engine) Refresh(ctx context.Context, p Provider, refresh, shop string, scopes []string) (Token, error) {
-	if calendarOrMicrosoft(p.ID) && !validAPIOnlyToken(refresh) {
+	if apiOnlyWorkspaceProvider(p.ID) && !validAPIOnlyToken(refresh) {
 		return Token{}, ErrAuthentication
 	}
 	if refresh == "" || len(refresh) > 65536 {
@@ -473,10 +477,10 @@ func (e Engine) request(ctx context.Context, p Provider, shop string, fields url
 		}
 		return ErrAuthentication
 	}
-	if !validWorkspaceProtocol(p, scopes) || !e.calendarMicrosoftTargets(p) {
+	if !validWorkspaceProtocol(p, scopes) || !e.workspaceOAuthTargets(p) {
 		return Token{}, failure("preflight", "protocol")
 	}
-	if calendarOrMicrosoft(p.ID) {
+	if apiOnlyWorkspaceProvider(p.ID) {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
@@ -536,7 +540,7 @@ func (e Engine) request(ctx context.Context, p Provider, shop string, fields url
 	if client == nil {
 		client = &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	}
-	if calendarOrMicrosoft(p.ID) {
+	if apiOnlyWorkspaceProvider(p.ID) {
 		client = noRedirectOAuthClient(client)
 	}
 	res, err := client.Do(req)
@@ -564,7 +568,7 @@ func (e Engine) request(ctx context.Context, p Provider, shop string, fields url
 	if len(b) > 1<<20 {
 		return Token{}, failure("response", "response_size")
 	}
-	if calendarOrMicrosoft(p.ID) && !validAPIOnlyOAuthJSON(b) {
+	if apiOnlyWorkspaceProvider(p.ID) && !validAPIOnlyOAuthJSON(b) {
 		return Token{}, failure("response", "json")
 	}
 	type tokenFields struct {
@@ -588,7 +592,7 @@ func (e Engine) request(ctx context.Context, p Provider, shop string, fields url
 	if json.Unmarshal(b, &response) != nil {
 		return Token{}, failure("response", "json")
 	}
-	if calendarOrMicrosoft(p.ID) && len(response.Error) != 0 {
+	if apiOnlyWorkspaceProvider(p.ID) && len(response.Error) != 0 {
 		if microsoftProvider(p.ID) && fields.Get("grant_type") == "authorization_code" {
 			return Token{}, microsoftExchangeFailure("response", "provider_error", microsoftExchangeProviderCode(b))
 		}
@@ -655,7 +659,7 @@ func (e Engine) request(ctx context.Context, p Provider, shop string, fields url
 	if wire.AccessToken == "" || len(wire.AccessToken) > 65536 || strings.ContainsAny(wire.AccessToken, "\r\n\x00") || len(wire.RefreshToken) > 65536 || strings.ContainsAny(wire.RefreshToken, "\r\n\x00") || wire.ExpiresIn < 0 || wire.ExpiresIn > 315360000 || wire.RefreshExpiresIn < 0 || wire.RefreshExpiresIn > 315360000 {
 		return Token{}, failure("token", "token_bounds")
 	}
-	if calendarOrMicrosoft(p.ID) && (!validAPIOnlyToken(wire.AccessToken) || (wire.RefreshToken != "" && !validAPIOnlyToken(wire.RefreshToken))) {
+	if apiOnlyWorkspaceProvider(p.ID) && (!validAPIOnlyToken(wire.AccessToken) || (wire.RefreshToken != "" && !validAPIOnlyToken(wire.RefreshToken))) {
 		return Token{}, failure("token", "token_bounds")
 	}
 	if p.ID != "slack_import" && wire.TokenType != "" && !strings.EqualFold(wire.TokenType, "bearer") {
@@ -674,6 +678,10 @@ func (e Engine) request(ctx context.Context, p Provider, shop string, fields url
 		if previous == "" && wire.Scope == "" {
 			return Token{}, failure("token", "scope_missing")
 		}
+	}
+	if p.ID == GoogleDriveMCPProvider && (!strings.EqualFold(wire.TokenType, "bearer") || wire.ExpiresIn <= 0 ||
+		(previous == "" && (wire.Scope == "" || wire.RefreshToken == ""))) {
+		return Token{}, failure("token", "drive_mcp_grant")
 	}
 	granted := append([]string{}, scopes...)
 	if wire.Scope != "" {
@@ -835,6 +843,10 @@ func (e Engine) Revoke(ctx context.Context, p Provider, token, shop string) erro
 // These branches implement the documented confidential flow only. Enabling
 // Slack PKCE requires app-side configuration and is deliberately not guessed.
 func validWorkspaceProtocol(p Provider, scopes []string) bool {
+	if p.ID == GoogleDriveMCPProvider {
+		return p.PKCE && len(p.Scopes) == 1 && p.Scopes[0] == GoogleDriveMCPReadOnlyScope &&
+			len(scopes) == 1 && scopes[0] == GoogleDriveMCPReadOnlyScope
+	}
 	if p.ID == "google_calendar" {
 		return p.PKCE && len(scopes) > 0 && approvedScopes(Provider{Scopes: []string{GoogleCalendarListScope, GoogleCalendarEventsScope}}, scopes)
 	}
