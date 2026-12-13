@@ -431,6 +431,34 @@ using the [private trial rules above](#private-google-read-only-qualifications).
 Use a test account and a controlled file for the metadata read. Google
 authorizes access according to the account's own permissions.
 
+### Private Vercel MCP qualification
+
+The `vercel-mcp` descriptor is available through a private qualification.
+Configure provider `vercel_mcp` with public client authentication (`none`),
+PKCE, scope `openid`, and resource `https://mcp.vercel.com/`. Use the HTTPS
+client ID metadata document served by the broker origin and register the
+same origin's `/v1/oauth/vercel_mcp/callback` in that document. The issuer and
+the authorization, exchange and revocation endpoints come from the [Vercel
+authorization server metadata](https://vercel.com/.well-known/oauth-authorization-server).
+The broker checks the returned issuer before exchanging the code. The
+profile requests an expiring bearer grant and has no refresh-token path.
+[Client ID metadata document support](https://vercel.com/changelog/vercel-mcp-now-supports-client-id-metadata-documents).
+
+Set the qualification's `resource_id` to the exact
+`team_<id>/prj_<id>` reference for one synthetic test project. The signed
+`CreateRequest.Config` must repeat it as `project_ref`. Invoke
+`files.vercel_mcp.projects.get` with `{}`. The adapter calls the documented
+`get_project` tool with that team and project only and returns the project ID
+and name. The `openid` scope identifies the grant and can cover more provider
+data than this operation uses. Use a dedicated test account and project.
+[Vercel MCP tools](https://vercel.com/docs/agent-resources/vercel-mcp/tools).
+
+The source fixtures cover enrollment, scope, issuer, resource selection,
+result projection and the RFC 7009 request. To complete qualification,
+check actual consent and token behavior, confirm the authenticated result
+shape, revoke the grant with `DisconnectProvider`, and verify the revoked
+token fails to initialize the hosted MCP session.
+
 ### Airtable MCP enrollment
 
 `airtable-mcp` is disabled by default. The `airtable_mcp` profile uses a

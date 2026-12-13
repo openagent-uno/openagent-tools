@@ -146,6 +146,17 @@ Synthetic provider responses exercise the adapter. Wider enrollment requires
 verification from a controlled provider account.
 [Private qualification contract](central/README.md#private-linear-mcp-qualification).
 
+## Vercel MCP private project-read candidate
+
+The `vercel_mcp` profile uses an HTTPS Client ID Metadata Document, PKCE,
+`openid`, and the official Vercel MCP resource. Its typed operation returns
+the name and ID of the project bound to the signed private admission. A
+synthetic central test covers the exact OAuth endpoints, callback issuer,
+bound project, result projection, revocation request and broker
+disconnection. Real consent, result shape and grant revocation still
+require qualification with a dedicated provider account.
+[Private qualification contract](central/README.md#private-vercel-mcp-qualification).
+
 ## ClickUp MCP public OAuth preparation
 
 `clickup_mcp` has an independent public OAuth client and the callback

@@ -125,3 +125,35 @@ func TestLinearMCPPublicClientRejectsTokenEndpointRedirect(t *testing.T) {
 		t.Fatal("token exchange did not fail closed on redirect")
 	}
 }
+
+func TestVercelMCPMetadataClientValidation(t *testing.T) {
+	p := Provider{
+		ID: VercelMCPProvider, AppID: "fixture-vercel", ClientID: "https://broker.example/oauth/client.json",
+		AuthorizationURL: VercelMCPIssuer + "/oauth/authorize", TokenURL: "https://api.vercel.com/login/oauth/token",
+		RevocationURL: "https://api.vercel.com/login/oauth/token/revoke", RevocationEndpointAuthMethod: PublicClientAuth,
+		RedirectURI: "https://broker.example/v1/oauth/vercel_mcp/callback", Resource: VercelMCPResource,
+		Scopes: []string{VercelMCPIdentityScope}, PKCE: true, TokenEndpointAuthMethod: PublicClientAuth,
+	}
+	engine := Engine{}
+	if engine.ValidateConfiguration(p) != nil || !SupportsGrantRevocation(p) {
+		t.Fatal("reviewed metadata client profile unavailable")
+	}
+	for name, update := range map[string]func(*Provider){
+		"opaque client":               func(p *Provider) { p.ClientID = "old-client" },
+		"different host":              func(p *Provider) { p.ClientID = "https://other.example/oauth/client.json" },
+		"non-HTTPS":                   func(p *Provider) { p.ClientID = "http://broker.example/oauth/client.json" },
+		"query":                       func(p *Provider) { p.ClientID += "?client=another" },
+		"different callback":          func(p *Provider) { p.RedirectURI += "/other" },
+		"different resource":          func(p *Provider) { p.Resource = strings.TrimSuffix(p.Resource, "/") },
+		"different exchange endpoint": func(p *Provider) { p.TokenURL = "https://vercel.com/api/login/oauth/token" },
+		"unreviewed scope":            func(p *Provider) { p.Scopes = []string{VercelMCPIdentityScope, "offline_access"} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			candidate := p
+			update(&candidate)
+			if engine.ValidateConfiguration(candidate) == nil || SupportsGrantRevocation(candidate) {
+				t.Fatal("unreviewed metadata client configuration was accepted")
+			}
+		})
+	}
+}

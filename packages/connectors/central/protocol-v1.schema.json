@@ -639,7 +639,8 @@
         "google-tasks-mcp",
         "linear-mcp",
         "monday-mcp",
-        "notion-mcp"
+        "notion-mcp",
+        "vercel-mcp"
       ]
     },
     "QualificationRequest": {
@@ -689,8 +690,7 @@
         },
         "resource_id": {
           "type": "string",
-          "pattern": "^[1-9][0-9]{0,15}$",
-          "description": "The exact board identifier for a Monday MCP trial."
+          "description": "The exact board or team/project reference admitted for a resource-bound trial."
         }
       },
       "required": [
@@ -701,26 +701,48 @@
         "recipient",
         "expires_at"
       ],
-      "allOf": [
+      "oneOf": [
         {
-          "if": {
-            "properties": {
-              "catalog_id": {
-                "const": "monday-mcp"
+          "properties": {
+            "catalog_id": {
+              "const": "monday-mcp"
+            },
+            "resource_id": {
+              "pattern": "^[1-9][0-9]{0,15}$"
+            }
+          },
+          "required": [
+            "resource_id"
+          ]
+        },
+        {
+          "properties": {
+            "catalog_id": {
+              "const": "vercel-mcp"
+            },
+            "resource_id": {
+              "pattern": "^team_[A-Za-z0-9]{1,128}/prj_[A-Za-z0-9]{1,128}$"
+            }
+          },
+          "required": [
+            "resource_id"
+          ]
+        },
+        {
+          "properties": {
+            "catalog_id": {
+              "not": {
+                "enum": [
+                  "monday-mcp",
+                  "vercel-mcp"
+                ]
               }
             }
           },
-          "then": {
+          "not": {
             "required": [
               "resource_id"
             ]
-          },
-          "else": {
-            "not": {
-              "required": [
-                "resource_id"
-              ]
-            }
           }
         }
       ]

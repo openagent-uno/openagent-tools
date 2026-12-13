@@ -1,6 +1,16 @@
 package oauth
 
+import (
+	"net/url"
+	"path"
+	"strings"
+)
+
 const (
+	VercelMCPProvider         = "vercel_mcp"
+	VercelMCPIssuer           = "https://vercel.com"
+	VercelMCPResource         = "https://mcp.vercel.com/"
+	VercelMCPIdentityScope    = "openid"
 	LinearMCPProvider         = "linear_mcp"
 	LinearMCPIssuer           = "https://mcp.linear.app"
 	LinearMCPResource         = LinearMCPIssuer + "/mcp/readonly"
@@ -41,10 +51,22 @@ type resourceClientProfile struct {
 	revocationAuth   string
 	refresh          bool
 	requireScope     bool
+	metadataClientID bool
 }
 
 func resourceOAuthClient(id string) (resourceClientProfile, bool) {
 	switch id {
+	case VercelMCPProvider:
+		return resourceClientProfile{
+			authorizationURL: VercelMCPIssuer + "/oauth/authorize",
+			tokenURL:         "https://api.vercel.com/login/oauth/token",
+			revocationURL:    "https://api.vercel.com/login/oauth/token/revoke",
+			resource:         VercelMCPResource,
+			scope:            VercelMCPIdentityScope,
+			authMethod:       PublicClientAuth,
+			revocationAuth:   PublicClientAuth,
+			metadataClientID: true,
+		}, true
 	case LinearMCPProvider:
 		return resourceClientProfile{
 			authorizationURL: LinearMCPIssuer + "/authorize",
@@ -140,7 +162,7 @@ func SupportsGrantRevocation(p Provider) bool {
 	profile, reviewed := resourceOAuthClient(p.ID)
 	return reviewed && profile.revocationURL != "" && profile.revocationAuth == PublicClientAuth &&
 		p.RevocationEndpointAuthMethod == profile.revocationAuth && p.RevocationURL == profile.revocationURL &&
-		p.AppID != "" && validAPIOnlyToken(p.ClientID) && validOAuthClient(p, p.Scopes)
+		p.AppID != "" && profile.validClientID(p) && validOAuthClient(p, p.Scopes)
 }
 
 func validOAuthClient(p Provider, scopes []string) bool {
@@ -155,10 +177,30 @@ func validOAuthClient(p Provider, scopes []string) bool {
 	if !reviewed {
 		return p.TokenEndpointAuthMethod == "" && p.Resource == ""
 	}
-	return p.TokenEndpointAuthMethod == profile.authMethod && (p.SecretFile == "") == (profile.authMethod == PublicClientAuth) && p.PKCE &&
+	return (!profile.metadataClientID || profile.validClientID(p)) && p.TokenEndpointAuthMethod == profile.authMethod && (p.SecretFile == "") == (profile.authMethod == PublicClientAuth) && p.PKCE &&
 		p.AuthorizationURL == profile.authorizationURL && p.TokenURL == profile.tokenURL &&
 		(p.RevocationURL == "" || p.RevocationURL == profile.revocationURL) && p.Resource == profile.resource &&
 		len(p.Scopes) == 1 && p.Scopes[0] == profile.scope && len(scopes) == 1 && scopes[0] == profile.scope
+}
+
+// A metadata client is served by the HTTPS broker that owns the callback.
+func (profile resourceClientProfile) validClientID(p Provider) bool {
+	if !profile.metadataClientID {
+		return validAPIOnlyToken(p.ClientID)
+	}
+	metadata, metadataOK := cleanMetadataURL(p.ClientID)
+	callback, callbackOK := cleanMetadataURL(p.RedirectURI)
+	return metadataOK && callbackOK && metadata.Host == callback.Host && metadata.Path != callback.Path &&
+		callback.Path == "/v1/oauth/"+p.ID+"/callback"
+}
+
+func cleanMetadataURL(raw string) (*url.URL, bool) {
+	if len(raw) > 2048 || strings.ContainsAny(raw, "%?#\\") {
+		return nil, false
+	}
+	value, err := url.Parse(raw)
+	return value, err == nil && value.Scheme == "https" && value.Hostname() != "" &&
+		value.User == nil && value.Path != "" && value.Path != "/" && value.Path == path.Clean(value.Path)
 }
 
 func strictOAuthProvider(id string) bool {

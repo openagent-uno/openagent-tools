@@ -484,7 +484,7 @@ func (s *Server) create(i auth.Installation, input CreateRequest) (Connection, e
 	var trial qualificationTrial
 	if input.QualificationID != "" {
 		trial = s.qualifications[input.CatalogID]
-		if trial.admission.ID != input.QualificationID || !trial.admits(i.ID, input.Recipient, s.now()) {
+		if trial.admission.ID != input.QualificationID || !trial.admits(i.ID, input.Recipient, s.now()) || !trial.admission.permitsConfig(input.Config) {
 			return Connection{}, auth.ErrDenied
 		}
 		d, ok = trial.registry.Lookup(input.CatalogID)
@@ -588,7 +588,7 @@ func (s *Server) current(record CredentialRecord) (Descriptor, error) {
 	if record.Public.QualificationID != "" || record.QualificationSHA256 != "" {
 		trial := s.qualifications[record.Public.CatalogID]
 		if trial.admission.ID != record.Public.QualificationID || !trial.admits(record.Installation, record.Public.Recipient, s.now()) ||
-			record.QualificationSHA256 != qualificationHash(trial.admission) {
+			record.QualificationSHA256 != qualificationHash(trial.admission) || !trial.admission.permitsConfig(record.Binding.Config) {
 			return Descriptor{}, auth.ErrDenied
 		}
 		d, ok = trial.registry.Lookup(record.Public.CatalogID)

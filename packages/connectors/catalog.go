@@ -123,6 +123,11 @@ var catalogEntries = []CatalogEntry{
 		ReadTools: []string{"files.airtable_mcp.tables.list"}, AgentTools: []string{},
 	}},
 	{Item: Item{
+		ID: "vercel-mcp", Name: "Vercel MCP", Description: "Read the name of one selected project through the official Vercel MCP server.",
+		Category: "Developer", Auth: "oauth", Icon: "code", Capability: "files", Provider: oauth.VercelMCPProvider,
+		ReadTools: []string{"files.vercel_mcp.projects.get"}, AgentTools: []string{},
+	}},
+	{Item: Item{
 		ID: "linear-mcp", Name: "Linear MCP", Description: "Read the title of one selected Linear issue through the hosted read-only MCP server.",
 		Category: "Productivity", Auth: "oauth", Icon: "layout", Capability: "files", Provider: oauth.LinearMCPProvider,
 		ReadTools: []string{"files.linear_mcp.issues.get"}, AgentTools: []string{},
@@ -267,6 +272,8 @@ func PrivateQualificationConfigValidator(provider string) func(json.RawMessage) 
 	switch provider {
 	case oauth.AirtableMCPProvider:
 		return providers.ValidAirtableMCPConfig
+	case oauth.VercelMCPProvider:
+		return providers.ValidVercelMCPConfig
 	case oauth.AtlassianMCPProvider:
 		return providers.ValidAtlassianMCPConfig
 	case oauth.LinearMCPProvider:

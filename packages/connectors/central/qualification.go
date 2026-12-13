@@ -34,6 +34,7 @@ const gmailReadScope = "https://www.googleapis.com/auth/gmail.readonly"
 const gmailComposeScope = "https://www.googleapis.com/auth/gmail.compose"
 const driveMCPQualificationCatalogID = "google-drive-mcp"
 const airtableMCPQualificationCatalogID = "airtable-mcp"
+const vercelMCPQualificationCatalogID = "vercel-mcp"
 const atlassianMCPQualificationCatalogID = "atlassian-mcp"
 const notionMCPQualificationCatalogID = "notion-mcp"
 const linearMCPQualificationCatalogID = "linear-mcp"
@@ -70,6 +71,8 @@ var qualificationProfiles = map[string]qualificationProfile{
 			"outreach.gmail.messages.send":   domain.RiskPublish,
 		},
 	},
+	vercelMCPQualificationCatalogID: readQualification(oauth.VercelMCPProvider, "", domain.Files,
+		[]string{oauth.VercelMCPIdentityScope}, "files.vercel_mcp.projects.get"),
 	airtableMCPQualificationCatalogID: readQualification(oauth.AirtableMCPProvider, "airtable", domain.Files,
 		[]string{oauth.AirtableMCPReadScope}, "files.airtable_mcp.tables.list"),
 	atlassianMCPQualificationCatalogID: readQualification(oauth.AtlassianMCPProvider, "atlassian", domain.Files,
@@ -113,12 +116,23 @@ func validQualification(q QualificationAdmission) bool {
 }
 
 func (q QualificationAdmission) validResource() bool {
+	if q.CatalogID == vercelMCPQualificationCatalogID {
+		return providers.ValidVercelMCPProjectRef(q.ResourceID)
+	}
 	if q.CatalogID != mondayMCPQualificationCatalogID {
 		return q.ResourceID == ""
 	}
 	id, err := strconv.ParseInt(q.ResourceID, 10, 64)
 	// monday.com represents board IDs as safe, positive JavaScript integers.
 	return err == nil && id >= 1 && id <= 9_007_199_254_740_991 && strconv.FormatInt(id, 10) == q.ResourceID
+}
+
+func (q QualificationAdmission) permitsConfig(raw json.RawMessage) bool {
+	if q.CatalogID != vercelMCPQualificationCatalogID {
+		return true
+	}
+	var config map[string]string
+	return q.validResource() && strict(raw, &config) && len(config) == 1 && config["project_ref"] == q.ResourceID
 }
 
 func (q QualificationAdmission) permitsArguments(raw json.RawMessage) bool {
