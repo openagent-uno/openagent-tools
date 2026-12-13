@@ -137,6 +137,23 @@ requires PKCE and an AI-agent OAuth client. It requests exactly
 Central enrollment requires explicit catalog qualification following consent,
 read and revocation testing. [Google Calendar MCP setup](https://developers.google.com/workspace/calendar/api/guides/configure-mcp-server).
 
+## Stateless Google Workspace approval transport
+
+The internal opt-in wire client addresses the fixed Workspace `/mcp/v1`
+endpoints. It uses MCP 2026-07-28 discovery and per-request capabilities,
+then pauses on a Workspace approval form. A trusted caller can submit one
+explicit decision with the original arguments and opaque state. The parser
+accepts one-time approval and denial, decline, or cancel. The fallback
+adapters use `/mcp/v1self`.
+
+The wire client validates one form round and claims the retry before sending
+it. Connection and recipient authorization, durable replay handling, safe
+rendering of provider-supplied form text, and user decision collection belong
+to an execution host integration. Registry, Central and agent tool routing
+use the existing adapters. [Google Workspace form elicitation](https://developers.google.com/workspace/guides/mcp-elicitation)
+and [MCP multi-round-trip requests](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/mrtr)
+define the wire.
+
 ## Linear MCP private issue-read candidate
 
 The provider profile `linear_mcp` models Linear's read-only remote MCP
