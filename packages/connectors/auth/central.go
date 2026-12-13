@@ -134,7 +134,7 @@ func sameCentralProvider(a, b oauth.Provider) bool {
 		a.AuthorizationURL == b.AuthorizationURL && a.TokenURL == b.TokenURL && a.RevocationURL == b.RevocationURL &&
 		a.RevocationEndpointAuthMethod == b.RevocationEndpointAuthMethod &&
 		a.RedirectURI == b.RedirectURI && a.PKCE == b.PKCE && a.TokenEndpointAuthMethod == b.TokenEndpointAuthMethod &&
-		a.Resource == b.Resource && sameScopes(a.Scopes, b.Scopes)
+		a.Resource == b.Resource && a.MCPAppMode == b.MCPAppMode && sameScopes(a.Scopes, b.Scopes)
 }
 
 func (s *Server) centralProvider(installation Installation, provider string) (oauth.Provider, error) {

@@ -248,7 +248,14 @@ func (f *qualificationFixture) approveProviderWithCallback(t *testing.T, c Conne
 		(scope != "" && link.Query().Get("scope") != scope) {
 		t.Fatal("OAuth state/PKCE/endpoint mismatch")
 	}
+	if link.Query().Has("resource") != (provider.Resource != "") || link.Query().Get("resource") != provider.Resource {
+		t.Fatal("OAuth endpoint received an unexpected resource parameter")
+	}
 	callbackQuery := url.Values{"state": {link.Query().Get("state")}, "code": {"fixture-code"}}
+	if provider.IsMondayStaticApp() {
+		callbackQuery.Set("status", "success")
+		callbackQuery.Set("iss", oauth.MondayStaticIssuer)
+	}
 	if complete != nil {
 		complete(callbackQuery)
 	}

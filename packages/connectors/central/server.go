@@ -112,7 +112,7 @@ func BuildDescriptors(runtime *connectors.Runtime, qualified map[string]bool, pr
 			item.Available = false
 			item.UnavailableReason = "Central credential setup is not supported for this connector."
 		}
-		if item.Auth == "oauth" && providers[item.Provider].ID == "" {
+		if item.Auth == "oauth" && (providers[item.Provider].ID == "" || providers[item.Provider].IsMondayStaticApp()) {
 			item.Available = false
 			item.UnavailableReason = "Official OAuth is not configured on this service."
 		}

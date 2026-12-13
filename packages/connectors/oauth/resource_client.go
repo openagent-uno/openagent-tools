@@ -15,6 +15,8 @@ const (
 	AtlassianMCPProvider  = "atlassian_mcp"
 	MondayMCPReadScope    = "boards:read"
 	MondayMCPResource     = "https://mcp.monday.com/mcp"
+	MondayStaticAppMode   = "static"
+	MondayStaticIssuer    = "https://auth.monday.com"
 	AtlassianMCPReadScope = "read:jira:agent-interface"
 	AtlassianMCPResource  = "https://mcp.atlassian.com/v2/mcp"
 	NotionMCPProvider     = "notion_mcp"
@@ -117,6 +119,17 @@ func resourceOAuthClient(id string) (resourceClientProfile, bool) {
 	}
 }
 
+// IsMondayStaticApp distinguishes the explicitly registered Developer app from DCR.
+func (p Provider) IsMondayStaticApp() bool {
+	return p.ID == MondayMCPProvider && p.MCPAppMode == MondayStaticAppMode
+}
+
+// RequiresPrivateQualification protects both resource-bound clients and the
+// explicitly reviewed Monday static app, whose OAuth requests omit the resource.
+func (p Provider) RequiresPrivateQualification() bool {
+	return p.Resource != "" || p.IsMondayStaticApp()
+}
+
 // SupportsGrantRevocation requires explicit evidence at the revocation
 // endpoint. The exchange authentication method alone is insufficient.
 func SupportsGrantRevocation(p Provider) bool {
@@ -128,6 +141,12 @@ func SupportsGrantRevocation(p Provider) bool {
 
 func validOAuthClient(p Provider, scopes []string) bool {
 	profile, reviewed := resourceOAuthClient(p.ID)
+	if p.MCPAppMode != "" {
+		if !p.IsMondayStaticApp() {
+			return false
+		}
+		profile.resource = ""
+	}
 	if !reviewed {
 		return p.TokenEndpointAuthMethod == "" && p.Resource == ""
 	}

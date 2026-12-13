@@ -16,20 +16,25 @@ import (
 
 func TestResourceBoundProductivityMCPClientProfiles(t *testing.T) {
 	for _, fixture := range []struct {
-		id, method, authorize, token, resource, scope string
-		refresh                                       bool
+		id, method, authorize, token, resource, scope, mode string
+		refresh                                             bool
 	}{
-		{AirtableMCPProvider, "none", "https://airtable.com/oauth2/v1/authorize", "https://airtable.com/oauth2/v1/token", "https://mcp.airtable.com", "schema.bases:read", true},
-		{MondayMCPProvider, "client_secret_post", "https://auth.monday.com/oauth2/authorize", "https://auth.monday.com/oauth_ms/oauth/token", "https://mcp.monday.com/mcp", "boards:read", true},
-		{MiroMCPProvider, "client_secret_basic", "https://mcp.miro.com/authorize", "https://mcp.miro.com/token", "https://mcp.miro.com/", "boards:read", true},
-		{AtlassianMCPProvider, "none", "https://auth.atlassian.com/authorize", "https://auth.atlassian.com/oauth/token", "https://mcp.atlassian.com/v2/mcp", "read:jira:agent-interface", false},
-		{NotionMCPProvider, "none", "https://mcp.notion.com/authorize", "https://mcp.notion.com/token", "https://mcp.notion.com/mcp", "default", true},
+		{AirtableMCPProvider, "none", "https://airtable.com/oauth2/v1/authorize", "https://airtable.com/oauth2/v1/token", "https://mcp.airtable.com", "schema.bases:read", "", true},
+		{MondayMCPProvider, "client_secret_post", "https://auth.monday.com/oauth2/authorize", "https://auth.monday.com/oauth_ms/oauth/token", "https://mcp.monday.com/mcp", "boards:read", "", true},
+		{MondayMCPProvider, "client_secret_post", "https://auth.monday.com/oauth2/authorize", "https://auth.monday.com/oauth_ms/oauth/token", "", "boards:read", MondayStaticAppMode, true},
+		{MiroMCPProvider, "client_secret_basic", "https://mcp.miro.com/authorize", "https://mcp.miro.com/token", "https://mcp.miro.com/", "boards:read", "", true},
+		{AtlassianMCPProvider, "none", "https://auth.atlassian.com/authorize", "https://auth.atlassian.com/oauth/token", "https://mcp.atlassian.com/v2/mcp", "read:jira:agent-interface", "", false},
+		{NotionMCPProvider, "none", "https://mcp.notion.com/authorize", "https://mcp.notion.com/token", "https://mcp.notion.com/mcp", "default", "", true},
 	} {
-		t.Run(fixture.id, func(t *testing.T) {
+		name := fixture.id
+		if fixture.mode != "" {
+			name += "_" + fixture.mode
+		}
+		t.Run(name, func(t *testing.T) {
 			p := Provider{
 				ID: fixture.id, AppID: "fixture-app", ClientID: "fixture-client", RedirectURI: "https://broker.example/v1/oauth/" + fixture.id + "/callback",
 				TokenEndpointAuthMethod: fixture.method, AuthorizationURL: fixture.authorize, TokenURL: fixture.token,
-				Resource: fixture.resource, Scopes: []string{fixture.scope}, PKCE: true,
+				Resource: fixture.resource, MCPAppMode: fixture.mode, Scopes: []string{fixture.scope}, PKCE: true,
 			}
 			const secret = "fixture:client/secret"
 			if fixture.method != "none" {
@@ -41,7 +46,8 @@ func TestResourceBoundProductivityMCPClientProfiles(t *testing.T) {
 			calls := 0
 			engine := Engine{Client: &http.Client{Transport: publicClientTransport(func(r *http.Request) (*http.Response, error) {
 				calls++
-				if r.Method != http.MethodPost || r.URL.String() != fixture.token || r.ParseForm() != nil || r.Form.Get("resource") != fixture.resource {
+				if r.Method != http.MethodPost || r.URL.String() != fixture.token || r.ParseForm() != nil ||
+					r.Form.Get("resource") != fixture.resource || r.Form.Has("resource") != (fixture.resource != "") {
 					t.Fatal("fixture request changed resource or authority")
 				}
 				user, password, basic := r.BasicAuth()
@@ -56,7 +62,12 @@ func TestResourceBoundProductivityMCPClientProfiles(t *testing.T) {
 				}
 				scope := fixture.scope
 				if r.Form.Get("grant_type") == "refresh_token" {
-					if r.Form.Get("scope") != fixture.scope || r.Form.Get("refresh_token") != "fixture-refresh" {
+					expectedScope := fixture.scope
+					if fixture.mode == MondayStaticAppMode {
+						expectedScope = ""
+					}
+					if r.Form.Get("scope") != expectedScope || r.Form.Has("scope") != (expectedScope != "") ||
+						r.Form.Get("refresh_token") != "fixture-refresh" {
 						t.Fatal("refresh lost its bound scopes")
 					}
 					scope = ""
@@ -86,7 +97,8 @@ func TestResourceBoundProductivityMCPClientProfiles(t *testing.T) {
 			}
 			u, _ := url.Parse(launch)
 			q := u.Query()
-			if q.Get("resource") != fixture.resource || q.Get("scope") != fixture.scope || q.Get("code_challenge_method") != "S256" {
+			if q.Get("resource") != fixture.resource || q.Has("resource") != (fixture.resource != "") ||
+				q.Get("scope") != fixture.scope || q.Get("code_challenge_method") != "S256" {
 				t.Fatal("incorrect resource-bound consent")
 			}
 			ctx, verifier := context.Background(), strings.Repeat("a", 43)
@@ -113,5 +125,36 @@ func TestResourceBoundProductivityMCPClientProfiles(t *testing.T) {
 				t.Fatal("issued or attempted to renew an unapproved offline grant")
 			}
 		})
+	}
+}
+
+func TestMondayStaticModeRejectsImplicitOrMixedProfiles(t *testing.T) {
+	secret := filepath.Join(t.TempDir(), "secret")
+	if err := os.WriteFile(secret, []byte("synthetic-secret"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	base := Provider{ID: MondayMCPProvider, AppID: "fixture-app", ClientID: "fixture-client",
+		SecretFile: secret, AuthorizationURL: "https://auth.monday.com/oauth2/authorize",
+		TokenURL: "https://auth.monday.com/oauth_ms/oauth/token", RedirectURI: "https://broker.example/v1/oauth/monday_mcp/callback",
+		PKCE: true, MCPAppMode: MondayStaticAppMode, TokenEndpointAuthMethod: clientSecretPost, Scopes: []string{MondayMCPReadScope}}
+	if (Engine{}).ValidateConfiguration(base) != nil {
+		t.Fatal("documented explicit static client rejected")
+	}
+	for _, alter := range []func(*Provider){
+		func(p *Provider) { p.MCPAppMode = "" },
+		func(p *Provider) { p.MCPAppMode = "auto" },
+		func(p *Provider) { p.ID = AirtableMCPProvider },
+		func(p *Provider) { p.Resource = MondayMCPResource },
+		func(p *Provider) { p.SecretFile = "" },
+		func(p *Provider) { p.TokenEndpointAuthMethod = clientSecretBasic },
+		func(p *Provider) { p.PKCE = false },
+		func(p *Provider) { p.Scopes = []string{MondayMCPReadScope, "boards:write"} },
+		func(p *Provider) { p.TokenURL = "https://auth.monday.com/oauth2/token" },
+	} {
+		provider := base
+		alter(&provider)
+		if (Engine{}).ValidateConfiguration(provider) == nil {
+			t.Fatal("implicit, mixed or overbroad static app configuration accepted")
+		}
 	}
 }

@@ -20,15 +20,25 @@ import (
 )
 
 func TestMondayMCPQualificationPinsOwnerGrantAndBoard(t *testing.T) {
+	t.Run("DCR", func(t *testing.T) { testMondayQualification(t, false) })
+	t.Run("static", func(t *testing.T) { testMondayQualification(t, true) })
+}
+
+func testMondayQualification(t *testing.T, staticApp bool) {
+	t.Helper()
 	f := newQualificationFixtureWithProvider(t, func(base, root string) oauth.Provider {
 		secret := filepath.Join(root, "monday-fixture-secret")
 		if err := os.WriteFile(secret, []byte("synthetic-monday-secret"), 0600); err != nil {
 			t.Fatal(err)
 		}
-		return oauth.Provider{ID: oauth.MondayMCPProvider, AppID: "monday-fixture-app", ClientID: "monday-fixture-client",
+		provider := oauth.Provider{ID: oauth.MondayMCPProvider, AppID: "monday-fixture-app", ClientID: "monday-fixture-client",
 			SecretFile: secret, TokenEndpointAuthMethod: "client_secret_post", PKCE: true,
 			AuthorizationURL: "https://auth.monday.com/oauth2/authorize", TokenURL: "https://auth.monday.com/oauth_ms/oauth/token",
 			RedirectURI: base + "/v1/oauth/monday_mcp/callback", Resource: oauth.MondayMCPResource, Scopes: []string{oauth.MondayMCPReadScope}}
+		if staticApp {
+			provider.MCPAppMode, provider.Resource = oauth.MondayStaticAppMode, ""
+		}
+		return provider
 	})
 	ctx := t.Context()
 	provider := f.config.Auth.Providers[oauth.MondayMCPProvider]
@@ -38,6 +48,7 @@ func TestMondayMCPQualificationPinsOwnerGrantAndBoard(t *testing.T) {
 		if req.URL.String() != provider.TokenURL || req.Method != http.MethodPost || req.Header.Get("Authorization") != "" ||
 			req.ParseForm() != nil || req.PostForm.Get("client_id") != provider.ClientID ||
 			req.PostForm.Get("client_secret") != "synthetic-monday-secret" || req.PostForm.Get("resource") != provider.Resource ||
+			req.PostForm.Has("resource") != !staticApp ||
 			req.PostForm.Get("grant_type") != "authorization_code" || req.PostForm.Get("code") != "fixture-code" ||
 			req.PostForm.Get("redirect_uri") != provider.RedirectURI || len(req.PostForm.Get("code_verifier")) != 43 {
 			return nil, fmt.Errorf("unexpected synthetic public-resource exchange")
@@ -88,6 +99,13 @@ func TestMondayMCPQualificationPinsOwnerGrantAndBoard(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if staticApp {
+		for _, descriptor := range BuildDescriptors(runtime, map[string]bool{mondayMCPQualificationCatalogID: true}, f.config.Auth.Providers) {
+			if descriptor.Item.ID == mondayMCPQualificationCatalogID && descriptor.Item.Available {
+				t.Fatal("static app exposed a public descriptor")
+			}
+		}
+	}
 	registry := fixtureRegistry(t, f.key, 9, BuildDescriptors(runtime, nil, f.config.Auth.Providers)...)
 	f.config.Executor = runtime
 	f.replace(t, &f.rule, registry)

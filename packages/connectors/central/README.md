@@ -580,7 +580,22 @@ The reviewed OAuth profile uses confidential dynamic registration with
 `https://mcp.monday.com/mcp` and only the explicit `boards:read` grant. The
 OAuth issuer and MCP resource use distinct hosts. A missing or broader token
 scope is rejected before any tool request. Ordinary public enrollment remains
-closed for this resource-bound profile.
+closed for both app modes.
+
+For a monday.com Developer Center app created with its own OAuth 2.1
+credentials, explicitly set `mcp_app_mode: "static"` on the `monday_mcp`
+provider and omit `resource`. Static authorization, exchange and refresh
+do not send a resource indicator. Keep the same trusted authorization URL
+`https://auth.monday.com/oauth2/authorize` and token URL
+`https://auth.monday.com/oauth_ms/oauth/token`, secret-file custody,
+`client_secret_post`, PKCE S256 and the solitary `boards:read` scope.
+Validate the static callback's unique issuer `https://auth.monday.com`
+alongside state and successful status. The authenticated MCP transport
+continues to target only `https://mcp.monday.com/mcp`, and setup still
+requires the same private Central admission. DCR leaves `mcp_app_mode` unset
+and continues to require and send its exact resource. The two profiles do not
+fall back to each other. [Custom MCP OAuth](https://developer.monday.com/api-reference/docs/control-mcp-access-with-oauth-app)
+· [OAuth 2.1](https://developer.monday.com/apps/docs/oauth-2-1)
 
 Use `QualificationCatalogFor` with the authenticated recipient, then
 `Create` on the signed contract with the qualification ID and the single

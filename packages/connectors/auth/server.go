@@ -16,6 +16,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -361,7 +362,7 @@ func (s *Server) beginTransactionWithAdmission(installation Installation, start 
 	if !ok {
 		return Transaction{}, &transactionStartError{503, "provider_not_configured"}
 	}
-	if p.Resource != "" && (mode != CentralMode || admit == nil) {
+	if p.RequiresPrivateQualification() && (mode != CentralMode || admit == nil) {
 		return Transaction{}, ErrDenied
 	}
 	if p.ID == "shopify" && s.shopifyNewConsentsDisabled {
@@ -587,6 +588,10 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 		fail(w, 403, "authorization_unavailable")
 		return
 	}
+	if s.Providers[provider].IsMondayStaticApp() && !validMondayStaticCallback(r.URL.RawQuery) {
+		fail(w, 400, "invalid_oauth_state")
+		return
+	}
 	if provider == "shopify" && (q.Get("shop") != tx.Shop || oauth.VerifyShopifyCallback(s.Providers[provider], q, s.now()) != nil) {
 		fail(w, 401, "invalid_provider_signature")
 		return
@@ -608,6 +613,18 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 func validOAuthCallbackIssuer(query url.Values, issuer string) bool {
 	return len(query["iss"]) == 1 && query.Get("iss") == issuer && len(query["state"]) == 1
 }
+
+func validMondayStaticCallback(rawQuery string) bool {
+	values, err := url.ParseQuery(rawQuery)
+	if err != nil || len(values["state"]) != 1 || !slices.Equal(values["iss"], []string{oauth.MondayStaticIssuer}) {
+		return false
+	}
+	if values.Has("error") {
+		return slices.Equal(values["error"], []string{"access_denied"}) && !values.Has("code")
+	}
+	return slices.Equal(values["status"], []string{"success"})
+}
+
 func (s *Server) transaction(w http.ResponseWriter, installation Installation, id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

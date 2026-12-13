@@ -129,6 +129,7 @@ type Provider struct {
 	PKCE                         bool     `json:"pkce"`
 	TokenEndpointAuthMethod      string   `json:"token_endpoint_auth_method,omitempty"`
 	Resource                     string   `json:"resource,omitempty"`
+	MCPAppMode                   string   `json:"mcp_app_mode,omitempty"`
 }
 
 // Token is only a transient wire value. Persist it exclusively in the consuming host.
@@ -501,7 +502,7 @@ func (e Engine) request(ctx context.Context, p Provider, shop string, fields url
 		return ErrAuthentication
 	}
 	if !validOAuthClient(p, scopes) || !validWorkspaceProtocol(p, scopes) || !e.workspaceOAuthTargets(p) ||
-		(p.Resource != "" && shop != "") {
+		(p.RequiresPrivateQualification() && shop != "") {
 		return Token{}, failure("preflight", "protocol")
 	}
 	if p.Resource != "" {
