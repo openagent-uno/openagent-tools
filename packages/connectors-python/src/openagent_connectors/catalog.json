@@ -64,6 +64,22 @@
       "available": true
     },
     {
+      "id": "google-calendar-mcp",
+      "name": "Google Calendar MCP",
+      "description": "List calendars and event schedules using the official Google Workspace MCP server with separate read-only consent.",
+      "category": "Productivity",
+      "auth": "oauth",
+      "icon": "calendar",
+      "capability": "files",
+      "provider": "google_calendar_mcp",
+      "readTools": [
+        "files.google_calendar_mcp.calendars.list",
+        "files.google_calendar_mcp.events.list"
+      ],
+      "agentTools": [],
+      "available": true
+    },
+    {
       "id": "outlook-mail",
       "name": "Outlook Mail",
       "description": "Read Microsoft mail folders, messages and attachments, prepare drafts, and send with separate authorization.",

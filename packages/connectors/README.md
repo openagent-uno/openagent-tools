@@ -99,6 +99,23 @@ typed tool calls. Anonymous tool discovery and fixture tests characterize
 the initial contract. Live user consent and authorized provider reads are
 separate qualification steps.
 
+## Google Calendar MCP read-only adapter
+
+The separate `google-calendar-mcp` entry calls `list_calendars` and
+`list_events` on the official Calendar `/mcp/v1self` endpoint. Each call
+returns a page of up to 50 calendars or events. Calendar results include IDs,
+titles and time zones. Event results include IDs, titles, status and schedule.
+The adapter supports bounded pages, optional calendar and time filters, and
+rejects interactive approval requests and malformed tool results. [Calendar MCP tool reference](https://developers.google.com/workspace/calendar/api/v3/reference/mcp).
+
+The `google_calendar_mcp` provider has its own OAuth application identity and
+requires PKCE and an AI-agent OAuth client. It requests exactly
+`https://www.googleapis.com/auth/calendar.calendarlist.readonly` and
+`https://www.googleapis.com/auth/calendar.events.readonly`. Existing
+`google-calendar` REST connections retain their original grants and operations.
+Central enrollment requires explicit catalog qualification following consent,
+read and revocation testing. [Google Calendar MCP setup](https://developers.google.com/workspace/calendar/api/guides/configure-mcp-server).
+
 ## Connectors supplied by a host
 
 Hosts publish domain tools through their own Custom MCP endpoint with explicit

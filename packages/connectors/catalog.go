@@ -50,6 +50,11 @@ var catalogEntries = []CatalogEntry{
 		AgentTools: []string{"files.google_calendar.events.create", "files.google_calendar.events.update", "files.google_calendar.events.delete"},
 	}},
 	{Item: Item{
+		ID: "google-calendar-mcp", Name: "Google Calendar MCP", Description: "List calendars and event schedules using the official Google Workspace MCP server with separate read-only consent.",
+		Category: "Productivity", Auth: "oauth", Icon: "calendar", Capability: "files", Provider: oauth.GoogleCalendarMCPProvider,
+		ReadTools: []string{"files.google_calendar_mcp.calendars.list", "files.google_calendar_mcp.events.list"}, AgentTools: []string{},
+	}},
+	{Item: Item{
 		ID: "outlook-mail", Name: "Outlook Mail", Description: "Read Microsoft mail folders, messages and attachments, prepare drafts, and send with separate authorization.",
 		Category: "Communication", Auth: "oauth", Icon: "mail", Capability: "outreach", Provider: "outlook_mail",
 		ReadTools:  []string{"outreach.outlook_mail.folders.list", "outreach.outlook_mail.folders.get", "outreach.outlook_mail.messages.list", "outreach.outlook_mail.messages.get", "outreach.outlook_mail.attachments.list", "outreach.outlook_mail.attachments.get"},

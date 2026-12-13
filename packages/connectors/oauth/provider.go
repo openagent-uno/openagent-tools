@@ -26,6 +26,8 @@ var ErrAuthentication = errors.New("provider authentication failed")
 
 const GoogleCalendarListScope = "https://www.googleapis.com/auth/calendar.calendarlist.readonly"
 const GoogleCalendarEventsScope = "https://www.googleapis.com/auth/calendar.events"
+const GoogleCalendarMCPProvider = "google_calendar_mcp"
+const GoogleCalendarEventsReadOnlyScope = "https://www.googleapis.com/auth/calendar.events.readonly"
 const GoogleDriveMCPProvider = "google_drive_mcp"
 const GoogleDriveMCPReadOnlyScope = "https://www.googleapis.com/auth/drive.readonly"
 const GoogleGmailMCPProvider = "gmail_mcp"
@@ -36,7 +38,7 @@ func microsoftProvider(id string) bool {
 	return id == "outlook_mail" || id == "outlook_calendar" || id == "onedrive" || id == "sharepoint"
 }
 func apiOnlyWorkspaceProvider(id string) bool {
-	return id == "google_calendar" || googleWorkspaceMCPReadScope(id) != "" || microsoftProvider(id)
+	return id == "google_calendar" || googleWorkspaceMCPProvider(id) || microsoftProvider(id)
 }
 
 // Only Microsoft Graph's documented resource-prefix form and exact short names
@@ -79,6 +81,11 @@ func hasOAuthScope(scopes []string, wanted string) bool {
 		}
 	}
 	return false
+}
+
+// HasGoogleCalendarMCPScopes accepts only Calendar MCP's exact read-only grant.
+func HasGoogleCalendarMCPScopes(scopes []string) bool {
+	return len(scopes) == 2 && hasOAuthScope(scopes, GoogleCalendarListScope) && hasOAuthScope(scopes, GoogleCalendarEventsReadOnlyScope)
 }
 
 // API-only flows use fixed global-cloud endpoints. Loopback remains exclusively
@@ -681,13 +688,16 @@ func (e Engine) request(ctx context.Context, p Provider, shop string, fields url
 			return Token{}, failure("token", "scope_missing")
 		}
 	}
-	if googleWorkspaceMCPReadScope(p.ID) != "" && (!strings.EqualFold(wire.TokenType, "bearer") || wire.ExpiresIn <= 0 ||
+	if googleWorkspaceMCPProvider(p.ID) && (!strings.EqualFold(wire.TokenType, "bearer") || wire.ExpiresIn <= 0 ||
 		(previous == "" && (wire.Scope == "" || wire.RefreshToken == ""))) {
 		return Token{}, failure("token", "workspace_mcp_grant")
 	}
 	granted := append([]string{}, scopes...)
 	if wire.Scope != "" {
 		granted = strings.Fields(strings.ReplaceAll(wire.Scope, ",", " "))
+	}
+	if p.ID == GoogleCalendarMCPProvider && (strings.Contains(wire.Scope, ",") || !HasGoogleCalendarMCPScopes(granted)) {
+		return Token{}, failure("scopes", "calendar_mcp_grant")
 	}
 	if p.ID == "postiz" && wire.Scope != "" {
 		// Static Postiz apps grant the fixed app-wide MCP bundle. They have no
@@ -847,6 +857,9 @@ func (e Engine) Revoke(ctx context.Context, p Provider, token, shop string) erro
 func validWorkspaceProtocol(p Provider, scopes []string) bool {
 	if scope := googleWorkspaceMCPReadScope(p.ID); scope != "" {
 		return p.PKCE && len(p.Scopes) == 1 && p.Scopes[0] == scope && len(scopes) == 1 && scopes[0] == scope
+	}
+	if p.ID == GoogleCalendarMCPProvider {
+		return p.PKCE && HasGoogleCalendarMCPScopes(p.Scopes) && HasGoogleCalendarMCPScopes(scopes)
 	}
 	if p.ID == "google_calendar" {
 		return p.PKCE && len(scopes) > 0 && approvedScopes(Provider{Scopes: []string{GoogleCalendarListScope, GoogleCalendarEventsScope}}, scopes)

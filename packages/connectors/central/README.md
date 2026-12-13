@@ -69,6 +69,18 @@ consent with a provider-specific grant. Add each catalog ID to
 `qualified_catalog_ids` after validating consent, a bounded authorized
 read and disconnection. [Google Workspace MCP configuration](https://developers.google.com/workspace/guides/configure-mcp-servers).
 
+### Google Calendar MCP enrollment
+
+Configure `google_calendar_mcp` with its own OAuth application identity and
+`/v1/oauth/google_calendar_mcp/callback` on the serving HTTPS origin. Enable
+the Google OAuth client's AI-agent setting and configure exactly
+`https://www.googleapis.com/auth/calendar.calendarlist.readonly` and
+`https://www.googleapis.com/auth/calendar.events.readonly`. Both read
+operations require the complete profile. Existing Calendar REST connections
+retain their own provider ID, contract and OAuth grant. Verify consent,
+both self-mode reads and revocation before adding `google-calendar-mcp` to
+`qualified_catalog_ids`. [Google's Calendar MCP setup](https://developers.google.com/workspace/calendar/api/guides/configure-mcp-server).
+
 `NewRegistry(revision, keyID, privateKey, descriptors)` creates an immutable registry. `Snapshot(now)` signs a five-minute snapshot; `Lookup(id)` returns an independent descriptor copy. Replace the registry with a higher revision to publish changed descriptors. New signature timestamps may renew the same revision; descriptor content may not drift at that revision. Public operations cannot be raw, internal-only, or inconsistent with the declared provider/capability/tool set.
 
 Execution routes use the existing installation signature headers, covering the method, path/query, body digest, timestamp and nonce:

@@ -1379,6 +1379,11 @@ func CatalogWithDoer(doer HTTPDoer, configured ...CatalogOptions) ([]domain.Adap
 		return nil, err
 	}
 	adapters = append(adapters, calendar)
+	calendarMCP, err := NewGoogleCalendarMCPAdapter(doer)
+	if err != nil {
+		return nil, err
+	}
+	adapters = append(adapters, calendarMCP)
 	driveMCP, err := NewGoogleDriveMCPAdapter(doer)
 	if err != nil {
 		return nil, err

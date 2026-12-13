@@ -21,3 +21,7 @@ func googleWorkspaceMCPReadScope(id string) string {
 		return ""
 	}
 }
+
+func googleWorkspaceMCPProvider(id string) bool {
+	return id == GoogleCalendarMCPProvider || googleWorkspaceMCPReadScope(id) != ""
+}
