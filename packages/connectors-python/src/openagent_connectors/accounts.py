@@ -1,9 +1,10 @@
 """Host-owned personal account bindings for the central connector registry."""
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, suppress
-from typing import NotRequired, Protocol, TypedDict
+from copy import deepcopy
+from typing import Any, NotRequired, Protocol, TypedDict
 
 from .central import CentralConnection, CentralConnectorClient, CentralRecipient, reconcile_connection
 from .runner import ConnectorError
@@ -57,8 +58,14 @@ class CentralAccountManager:
     async def list(self, owner: str) -> list[AccountStatus]:
         return [_status(row) for row in await self.connections(owner)]
 
-    async def begin(self, owner: str, catalog_id: str) -> AccountStatus:
+    async def begin(self, owner: str, catalog_id: str, *, config: Mapping[str, Any] | None = None) -> AccountStatus:
+        """Enroll using configuration approved by the authenticated host for this owner.
+
+        Configuration applies only to a new connection. Pending and active
+        connections keep their original resource selection.
+        """
         recipient = self.recipient(owner)
+        selection = deepcopy(dict(config)) if config is not None else None
         created: CentralConnection | None = None
         try:
             async with self._store.account(owner, catalog_id) as account:
@@ -94,6 +101,7 @@ class CentralAccountManager:
                 await self.client.register()
                 created = await self.client.create(
                     recipient, catalog_id=catalog_id, contract_sha256=descriptor["contract_sha256"], operations=operations,
+                    config=selection,
                 )
                 await account.save(created)
                 return _status(created, include_url=True)

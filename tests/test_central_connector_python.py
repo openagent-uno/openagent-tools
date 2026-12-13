@@ -1,4 +1,5 @@
 """The Python host API authorizes local bindings before handing off to IPC."""
+from contextlib import asynccontextmanager
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 import unittest
@@ -12,6 +13,7 @@ from openagent_connectors import (
     ConnectorError,
     reconcile_connection,
 )
+from openagent_connectors.accounts import CentralAccountManager
 
 
 READ = "files.fixture.list"
@@ -31,7 +33,7 @@ def catalog(revision=2):
         "protocol": PROTOCOL, "revision": revision, "issued_at": now.isoformat(),
         "expires_at": (now + timedelta(minutes=5)).isoformat(),
         "connectors": [{
-            "item": {"id": "fixture", "available": True}, "contract_sha256": CONTRACT,
+            "item": {"id": "fixture", "available": True, "readTools": [READ]}, "contract_sha256": CONTRACT,
             "operations": [operation(READ, "read"), operation(WRITE, "write")],
         }],
     }
@@ -56,6 +58,8 @@ class Runner:
         self.calls.append((method, params))
         if method == "central.catalog":
             return deepcopy(self.catalog)
+        if method == "central.register":
+            return {"installation": "fixture-installation"}
         if method == "central.create":
             return dict(self.connection, operations=list(params["operations"]))
         if method == "central.invoke":
@@ -63,6 +67,31 @@ class Runner:
             return {"invocation_id": params["request"]["invocation_id"], "status": "succeeded",
                     "result_available": True, "result": {"data": {"items": [1]}}}
         raise AssertionError(method)
+
+
+class MemoryBinding:
+    def __init__(self):
+        self.current = None
+
+    async def load(self):
+        return self.current
+
+    async def save(self, current):
+        self.current = current
+
+    async def delete(self):
+        self.current = None
+
+
+class MemoryStore:
+    def __init__(self):
+        self.bindings = {}
+        self.on_open = lambda: None
+
+    @asynccontextmanager
+    async def account(self, owner, catalog_id):
+        self.on_open()
+        yield self.bindings.setdefault((owner, catalog_id), MemoryBinding())
 
 
 class CentralConnectorTests(unittest.IsolatedAsyncioTestCase):
@@ -74,6 +103,32 @@ class CentralConnectorTests(unittest.IsolatedAsyncioTestCase):
                                              trust_keys_file="unused")
         self.runner = Runner(self.owner)
         self.client._runner = self.runner
+
+    async def test_new_enrollment_passes_only_host_approved_configuration(self):
+        store = MemoryStore()
+        manager = CentralAccountManager(self.client, store, lambda owner: CentralRecipient("tenant", owner))
+        selection = {"resource": {"id": "selected"}}
+        store.on_open = lambda: selection["resource"].update(id="changed")
+        self.assertEqual(await manager.begin("owner", "fixture", config=selection),
+                         {"catalogId": "fixture", "status": "connected"})
+        create_calls = [params for method, params in self.runner.calls if method == "central.create"]
+        self.assertEqual(create_calls, [{"catalog_id": "fixture", "contract_sha256": CONTRACT,
+                                         "recipient": self.owner.to_wire(), "operations": (READ,),
+                                         "config": {"resource": {"id": "selected"}}}])
+        await manager.begin("owner", "fixture", config={"resource_id": "replacement"})
+        self.assertEqual(sum(method == "central.create" for method, _ in self.runner.calls), 1)
+
+        # A stale or mis-keyed host store cannot use setup to adopt another owner's grant.
+        store.bindings[("other", "fixture")] = store.bindings[("owner", "fixture")]
+        with self.assertRaisesRegex(ConnectorError, "invalid_recipient"):
+            await manager.begin("other", "fixture", config={"resource_id": "selected"})
+        self.assertEqual(sum(method == "central.create" for method, _ in self.runner.calls), 1)
+
+    async def test_enrollment_default_omits_configuration_on_the_wire(self):
+        manager = CentralAccountManager(self.client, MemoryStore(), lambda owner: CentralRecipient("tenant", owner))
+        await manager.begin("owner", "fixture")
+        create, = [params for method, params in self.runner.calls if method == "central.create"]
+        self.assertNotIn("config", create)
 
     async def test_catalog_cache_rejects_rollback_and_same_revision_drift(self):
         first = await self.client.catalog()

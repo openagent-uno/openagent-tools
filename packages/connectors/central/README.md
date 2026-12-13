@@ -254,6 +254,16 @@ endpoint. Its required authorization callback checks the incoming authenticated
 request and supplies the verified local owner. The host retains responsibility
 for user consent, application authentication, data handling and account cleanup.
 
+For a connector that requires resource selection, the host can call
+`await manager.begin(owner, catalog_id, config=selection)`. The host collects
+the selection through its authenticated enrollment flow, verifies that the
+owner may use the selected resource, and passes only the fields documented for
+that connector. The broker still validates the configuration and fixes it in
+the new binding. The selection stays separate from recipient, operations and
+tool arguments. Pending and active bindings retain their original selection.
+To change the selection, disconnect the existing binding and enroll again.
+The optional HTTP facade continues to enroll with the default configuration.
+
 ## OAuth activation audit
 
 ### Private Gmail qualification
