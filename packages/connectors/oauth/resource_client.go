@@ -134,6 +134,9 @@ func (p Provider) RequiresPrivateQualification() bool {
 // SupportsGrantRevocation requires explicit evidence at the revocation
 // endpoint. The exchange authentication method alone is insufficient.
 func SupportsGrantRevocation(p Provider) bool {
+	if p.IsMondayStaticApp() {
+		return p.RevocationEndpointAuthMethod == clientSecretPost && SupportsMondayStaticGrantRevocation(p)
+	}
 	profile, reviewed := resourceOAuthClient(p.ID)
 	return reviewed && profile.revocationURL != "" && profile.revocationAuth == PublicClientAuth &&
 		p.RevocationEndpointAuthMethod == profile.revocationAuth && p.RevocationURL == profile.revocationURL &&

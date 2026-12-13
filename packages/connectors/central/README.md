@@ -605,7 +605,12 @@ one JSON request with `token_type_hint: "refresh_token"` and the app's client
 credentials. It accepts the documented success acknowledgement; this endpoint
 also acknowledges tokens that are already revoked or unknown. A missing refresh
 token or failed response does not cause a fallback request with the access
-token. This configuration is unavailable for DCR. [monday.com revocation](https://developer.monday.com/apps/docs/oauth-2-1)
+token. For the explicit Central disconnect, also configure
+`revocation_endpoint_auth_method: "client_secret_post"` and call
+`DisconnectProvider`. Central verifies the bound refresh token, closes
+the local binding and fences the related grant before sending the single
+provider request. Its confirmed status records the acknowledgement. This
+configuration is unavailable for DCR. [monday.com revocation](https://developer.monday.com/apps/docs/oauth-2-1)
 
 Use `QualificationCatalogFor` with the authenticated recipient, then
 `Create` on the signed contract with the qualification ID and the single

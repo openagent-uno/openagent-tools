@@ -70,3 +70,14 @@ func TestRovoGrantRevocationRequiresSeparateAuthenticationAdmission(t *testing.T
 		t.Fatal("revocation requires only the access token when no refresh token was issued")
 	}
 }
+
+func TestMondayStaticComposedGrantRequiresExplicitRevocationAuthentication(t *testing.T) {
+	app, token := mondayStaticRevokeFixture(t)
+	if SupportsGrantRevocation(app) || !errors.Is((Engine{}).RevokeGrant(t.Context(), app, token), ErrAuthentication) {
+		t.Fatal("token exchange authentication implicitly enabled provider revocation")
+	}
+	app.RevocationEndpointAuthMethod = clientSecretPost
+	if !SupportsGrantRevocation(app) {
+		t.Fatal("explicit static revocation authentication not recognized")
+	}
+}

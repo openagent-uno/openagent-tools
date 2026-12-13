@@ -37,14 +37,40 @@ func testMondayQualification(t *testing.T, staticApp bool) {
 			RedirectURI: base + "/v1/oauth/monday_mcp/callback", Resource: oauth.MondayMCPResource, Scopes: []string{oauth.MondayMCPReadScope}}
 		if staticApp {
 			provider.MCPAppMode, provider.Resource = oauth.MondayStaticAppMode, ""
+			provider.RevocationURL = oauth.MondayStaticRevocationURL
+			provider.RevocationEndpointAuthMethod = "client_secret_post"
 		}
 		return provider
 	})
 	ctx := t.Context()
 	provider := f.config.Auth.Providers[oauth.MondayMCPProvider]
-	var exchanges, reads atomic.Int32
+	var exchanges, reads, revocations atomic.Int32
 	var wider atomic.Bool
 	f.config.Auth.Engine.Client = &http.Client{Transport: qualificationRoundTrip(func(req *http.Request) (*http.Response, error) {
+		if req.URL.String() == oauth.MondayStaticRevocationURL {
+			var body map[string]string
+			if !staticApp || req.Method != http.MethodPost || req.Header.Get("Content-Type") != "application/json" ||
+				req.Header.Get("Authorization") != "" || json.NewDecoder(req.Body).Decode(&body) != nil ||
+				!reflect.DeepEqual(body, map[string]string{"token": "FIXTURE-MONDAY-REFRESH",
+					"token_type_hint": "refresh_token", "client_id": provider.ClientID, "client_secret": "synthetic-monday-secret"}) {
+				return nil, fmt.Errorf("unexpected static whole-grant revocation")
+			}
+			vault, err := f.vault.View()
+			closed := false
+			if err == nil {
+				for _, connection := range vault.Connections {
+					if connection.Binding.Provider == provider.ID && connection.Public.Status == "disconnected" &&
+						!connection.Binding.Enabled && connection.Token.AccessToken == "" && connection.Token.RefreshToken == "" {
+						closed = true
+					}
+				}
+			}
+			if !closed {
+				return nil, fmt.Errorf("provider revocation ran before local disconnection")
+			}
+			revocations.Add(1)
+			return googleQualificationResponse(req, http.StatusOK, `{"success":true}`), nil
+		}
 		if req.URL.String() != provider.TokenURL || req.Method != http.MethodPost || req.Header.Get("Authorization") != "" ||
 			req.ParseForm() != nil || req.PostForm.Get("client_id") != provider.ClientID ||
 			req.PostForm.Get("client_secret") != "synthetic-monday-secret" || req.PostForm.Get("resource") != provider.Resource ||
@@ -200,6 +226,20 @@ func testMondayQualification(t *testing.T, staticApp bool) {
 	invocation.InvocationID = "expired-monday-read"
 	if _, err := f.client.Invoke(ctx, connected.ID, invocation); err == nil || reads.Load() != 1 {
 		t.Fatal("expired admission allowed another provider read")
+	}
+	if _, err := f.client.DisconnectProvider(ctx, connected.ID, otherRecipient); err == nil || revocations.Load() != 0 {
+		t.Fatal("foreign recipient triggered a provider revocation")
+	}
+	want, calls := RevocationUnsupported, int32(0)
+	if staticApp {
+		want, calls = RevocationConfirmed, 1
+	}
+	for range 2 {
+		disconnected, err := f.client.DisconnectProvider(ctx, connected.ID, rule.Recipient)
+		if err != nil || disconnected.Connection.Status != "disconnected" ||
+			disconnected.ProviderRevocation != want || revocations.Load() != calls {
+			t.Fatalf("unexpected explicit provider disconnect: %v", err)
+		}
 	}
 }
 

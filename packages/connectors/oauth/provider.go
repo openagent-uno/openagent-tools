@@ -830,9 +830,15 @@ func (e Engine) Revoke(ctx context.Context, p Provider, token, shop string) erro
 	return e.revoke(ctx, p, token, shop, "")
 }
 
-// RevokeGrant requests revocation of the current refresh and access tokens.
-// Both tokens must be bound to the configured application by the caller.
+// RevokeGrant uses the provider's reviewed grant revocation contract.
+// Tokens must be bound to the configured application by the caller.
 func (e Engine) RevokeGrant(ctx context.Context, p Provider, token Token) error {
+	if p.IsMondayStaticApp() {
+		if !SupportsGrantRevocation(p) {
+			return ErrAuthentication
+		}
+		return e.RevokeMondayStaticGrant(ctx, p, token)
+	}
 	if !SupportsGrantRevocation(p) || token.AppID != p.AppID || !validAPIOnlyToken(token.AccessToken) ||
 		(token.RefreshToken != "" && !validAPIOnlyToken(token.RefreshToken)) {
 		return ErrAuthentication

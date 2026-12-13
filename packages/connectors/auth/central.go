@@ -299,7 +299,8 @@ func (s *Server) RevokeCentralGrant(ctx context.Context, installation Installati
 	if !configured || p.ID != provider || !oauth.SupportsGrantRevocation(p) {
 		return false, nil
 	}
-	if ctx == nil || token.AccessToken == "" || token.AppID != p.AppID || !scopeSubset(token.Scopes, p.Scopes) {
+	if ctx == nil || token.AccessToken == "" || token.AppID != p.AppID || !scopeSubset(token.Scopes, p.Scopes) ||
+		(p.IsMondayStaticApp() && (token.RefreshToken == "" || token.RefreshToken == token.AccessToken)) {
 		return true, ErrDenied
 	}
 	if err := s.Store.update(func(state *State) error {
