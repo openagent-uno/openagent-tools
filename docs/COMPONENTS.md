@@ -19,7 +19,7 @@ Tools is independent of the reasoning engine and any embedding application.
 | `sidecars/agent-in-chrome/host/` | Node browser MCP, dedicated browser/CDP lifecycle and approval protocol |
 | [`packages/web-search/`](../packages/web-search/README.md) | Independent web-search MCP; explicitly provisioned browser when required |
 | `packages/connectors/` | Shared Go catalog, adapters, authorized runtime, connector runner and auth broker |
-| `packages/connectors-python/` / `openagent-connectors` | Python adapter and runner IPC for the same shared connector contract |
+| `packages/connectors-python/` / `openagent-connectors` | Python management client and read-only capability source for signed central connectors, plus adapter and runner IPC for host-held connections |
 | `packages/meta-ads-mcp-server/` | Independent provider MCP implementation |
 | `scripts/`, `packaging/`, `docs/qualification/` | Build/qualification inputs and evidence; not consumer deployment configuration |
 
@@ -62,6 +62,9 @@ MCP stdio is a transport; writing a module does not require copying a model loop
   separately from tool arguments. It is not a public network endpoint.
 - **Connector auth broker:** optional shared consent/exchange coordination;
   normal provider data traffic and host account authorization remain with the host.
+- **Central connectors:** optional catalog and service-held execution via signed
+  registry and installation-authenticated IPC. Hosts register trusted operations
+  for the current recipient through the public capability source.
 
 Different providers may require reusable protocol-specific adapters. That does
 not permit an adapter or branch for a particular embedding application.

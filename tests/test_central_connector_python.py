@@ -1,0 +1,131 @@
+"""The Python host API authorizes local bindings before handing off to IPC."""
+from copy import deepcopy
+from datetime import datetime, timedelta, timezone
+import unittest
+
+from openagent_connectors import (
+    CentralConnectorClient,
+    CentralReadToolSource,
+    CentralRecipient,
+    CentralToolConnection,
+    CentralToolScope,
+    ConnectorError,
+    reconcile_connection,
+)
+
+
+READ = "files.fixture.list"
+WRITE = "files.fixture.create"
+PROTOCOL = "openagent-connectors-central/v1"
+CONTRACT = "a" * 64
+
+
+def operation(name, risk):
+    return {"name": name, "risk": risk, "description": name, "inputSchema": {"type": "object"}}
+
+
+def catalog(revision=2):
+    now = datetime.now(timezone.utc)
+    return {
+        "protocol": PROTOCOL, "revision": revision, "issued_at": now.isoformat(),
+        "expires_at": (now + timedelta(minutes=5)).isoformat(),
+        "connectors": [{
+            "item": {"id": "fixture", "available": True}, "contract_sha256": CONTRACT,
+            "operations": [operation(READ, "read"), operation(WRITE, "write")],
+        }],
+    }
+
+
+def connection(recipient, handle="account-one"):
+    return {
+        "protocol": PROTOCOL, "id": handle, "recipient": recipient.to_wire(),
+        "contract_sha256": CONTRACT, "operations": [READ, WRITE], "grant_revision": 1,
+        "catalog_id": "fixture", "status": "connected",
+    }
+
+
+class Runner:
+    def __init__(self, recipient):
+        self.catalog = catalog()
+        self.connection = connection(recipient)
+        self.calls = []
+        self.on_invoke = lambda: None
+
+    async def call(self, method, params=None):
+        self.calls.append((method, params))
+        if method == "central.catalog":
+            return deepcopy(self.catalog)
+        if method == "central.create":
+            return dict(self.connection, operations=list(params["operations"]))
+        if method == "central.invoke":
+            self.on_invoke()
+            return {"invocation_id": params["request"]["invocation_id"], "status": "succeeded",
+                    "result_available": True, "result": {"data": {"items": [1]}}}
+        raise AssertionError(method)
+
+
+class CentralConnectorTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.owner = CentralRecipient("tenant", "owner")
+        self.other = CentralRecipient("tenant", "other")
+        self.client = CentralConnectorClient("test-runner", identity_file="unused", product="host",
+                                             name="Fixture", origin="https://fixture.invalid",
+                                             trust_keys_file="unused")
+        self.runner = Runner(self.owner)
+        self.client._runner = self.runner
+
+    async def test_catalog_cache_rejects_rollback_and_same_revision_drift(self):
+        first = await self.client.catalog()
+        first["connectors"].clear()
+        self.assertEqual(len((await self.client.catalog())["connectors"]), 1)
+        self.runner.catalog["connectors"][0]["item"]["available"] = False
+        with self.assertRaisesRegex(ConnectorError, "central_catalog_rollback"):
+            await self.client.catalog(fresh=True)
+        self.runner.catalog = catalog(revision=1)
+        with self.assertRaisesRegex(ConnectorError, "central_catalog_rollback"):
+            await self.client.catalog()
+
+    async def test_invocation_binds_owner_operation_and_approval(self):
+        grant = await self.client.create(self.owner, catalog_id="fixture", contract_sha256=CONTRACT,
+                                         operations=(READ, WRITE))
+        with self.assertRaisesRegex(ConnectorError, "invalid_recipient"):
+            await self.client.invoke(self.other, grant, invocation_id="read", operation=READ, arguments={})
+        with self.assertRaisesRegex(ConnectorError, "approval_required"):
+            await self.client.invoke(self.owner, grant, invocation_id="write", operation=WRITE, arguments={})
+        self.assertFalse(any(method == "central.invoke" for method, _ in self.runner.calls))
+        result = await self.client.invoke(self.owner, grant, invocation_id="read", operation=READ,
+                                          arguments={"connection_id": "untrusted"})
+        self.assertTrue(result["result_available"])
+        _, sent = self.runner.calls[-1]
+        self.assertEqual(sent["connection_id"], grant["id"])
+        self.assertEqual(sent["request"]["recipient"], self.owner.to_wire())
+        self.assertEqual(sent["request"]["arguments"], {"connection_id": "untrusted"})
+
+    async def test_read_source_filters_writes_rebinds_owner_and_fences_revocation(self):
+        grants = [CentralToolConnection(connection(self.owner), "First"),
+                  CentralToolConnection(connection(self.owner, "account-two"), "Second"),
+                  CentralToolConnection(connection(self.other, "different-owner"))]
+
+        async def resolve(context):
+            return CentralToolScope(context, tuple(grants))
+
+        source = CentralReadToolSource(self.client, resolve=resolve,
+                                       definition_factory=lambda name, text, schema: (name, text, schema))
+        definitions = await source.discover(self.owner)
+        self.assertEqual(len(definitions), 2)
+        self.assertNotEqual(definitions[0][0], definitions[1][0])
+        name = definitions[0][0]
+        self.assertNotIn("account-one", name)
+        self.assertEqual(await source.call_tool(name, {}, self.other), {"error": "invocation_not_admitted"})
+        self.assertEqual(await source.call_tool(name, {}, self.owner), {"items": [1]})
+        self.runner.on_invoke = lambda: grants.pop(0)
+        self.assertEqual(await source.call_tool(name, {}, self.owner), {"error": "invocation_not_admitted"})
+
+    def test_reconciliation_rejects_expanded_changed_or_reactivated_grants(self):
+        old = dict(connection(self.owner), operations=[READ])
+        self.assertEqual(reconcile_connection(old, dict(old, status="disconnected"))["status"], "disconnected")
+        for changed in (dict(old, operations=[READ, WRITE]), dict(old, id="other"), dict(old, grant_revision=0)):
+            with self.assertRaisesRegex(ConnectorError, "grant_changed"):
+                reconcile_connection(old, changed)
+        with self.assertRaisesRegex(ConnectorError, "grant_changed"):
+            reconcile_connection(dict(old, status="revoked"), old)

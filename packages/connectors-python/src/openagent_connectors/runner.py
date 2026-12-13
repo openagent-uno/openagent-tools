@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import suppress
 import json
 from pathlib import Path
 import uuid
@@ -40,7 +41,14 @@ def _reply_error(reply):
                "token_grant_revoked", "qa_installation_not_admitted",
                "qa_shop_not_admitted", "unsupported_receipt_version", "sync_reset_required", "resource_gone",
                "version_conflict", "provider_permission", "network_error",
-               "invalid_response", "provider_error"}
+               "invalid_response", "provider_error", "central_runner_unconfigured",
+               "central_catalog_invalid", "central_catalog_rollback", "central_transport_unavailable",
+               "denied", "invalid_installation_signature", "catalog_changed", "contract_mismatch",
+               "grant_revoked", "grant_changed", "approval_required", "invocation_conflict",
+               "outcome_unknown", "connection_unavailable", "connection_not_admitted",
+               "invocation_not_admitted", "invalid_recipient", "connection_not_found",
+               "invocation_not_found", "vault_unavailable", "connection_not_ready", "request_too_large",
+               "busy", "invalid_request", "not_found", "unsupported_protocol"}
     code = reply["error"]
     if not isinstance(code, str) or code not in allowed:
         return ConnectorError("connector_request_failed")
@@ -54,18 +62,26 @@ def _reply_error(reply):
 
 class ConnectorRunner:
     def __init__(self, executable: str | Path, *, identity_file: str | Path,
-                 product: str, name: str, broker: str = "https://auth.openagent.uno", oauth_providers: str | Path | None = None):
+                 product: str, name: str, broker: str = "https://auth.openagent.uno",
+                 oauth_providers: str | Path | None = None, central_origin: str | None = None,
+                 central_trust_keys: str | Path | None = None):
         self.command = (str(executable), "--identity-file", str(identity_file),
                         "--product", product, "--name", name, "--broker", broker)
         if oauth_providers:
             self.command += ("--oauth-providers", str(oauth_providers))
+        if central_origin is not None or central_trust_keys is not None:
+            if not central_origin or not central_trust_keys:
+                raise ConnectorError("central_runner_unconfigured")
+            self.command += ("--central-origin", central_origin,
+                             "--central-trust-keys", str(central_trust_keys))
         self.process = None
         self.lock = asyncio.Lock()
 
     async def _close(self):
         process, self.process = self.process, None
         if process is not None and process.returncode is None:
-            process.kill()
+            with suppress(ProcessLookupError):
+                process.kill()
             await process.wait()
 
     async def close(self):

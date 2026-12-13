@@ -9,10 +9,12 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	connectors "github.com/openagent-uno/openagent-tools/packages/connectors"
 	"github.com/openagent-uno/openagent-tools/packages/connectors/auth"
+	"github.com/openagent-uno/openagent-tools/packages/connectors/central"
 	"github.com/openagent-uno/openagent-tools/packages/connectors/domain"
 	"github.com/openagent-uno/openagent-tools/packages/connectors/oauth"
 )
@@ -34,6 +36,21 @@ type response struct {
 func runnerFailure(err error) (string, int) {
 	if remote, ok := err.(*auth.RemoteError); ok {
 		return remote.Code, 0
+	}
+	if remote, ok := err.(*central.RemoteError); ok {
+		return remote.Code, 0
+	}
+	switch {
+	case errors.Is(err, central.ErrRunnerUnconfigured):
+		return "central_runner_unconfigured", 0
+	case errors.Is(err, central.ErrInvalidCatalog):
+		return "central_catalog_invalid", 0
+	case errors.Is(err, central.ErrCatalogRollback):
+		return "central_catalog_rollback", 0
+	case errors.Is(err, central.ErrTransport):
+		return "central_transport_unavailable", 0
+	case errors.Is(err, central.ErrInvalidResponse):
+		return "invalid_response", 0
 	}
 	var failure *domain.ProviderError
 	if errors.As(err, &failure) && failure != nil {
@@ -65,6 +82,8 @@ func main() {
 	product := flag.String("product", "openagent", "Product name")
 	name := flag.String("name", "OpenAgent server", "Installation display name")
 	ownPath := flag.String("oauth-providers", "", "Optional host-owned app configuration with loopback callbacks")
+	centralOrigin := flag.String("central-origin", "", "Explicit HTTPS origin for shared connector execution")
+	centralTrust := flag.String("central-trust-keys", "", "Absolute path to operator-pinned shared catalog public keys")
 	flag.Parse()
 	local, localErr := auth.NewLocalOAuth(*ownPath)
 	if localErr != nil {
@@ -78,13 +97,23 @@ func main() {
 		os.Exit(1)
 	}
 	var client *auth.Client
+	var identity auth.Identity
 	if *identityPath != "" {
-		identity, err := auth.LoadIdentity(*identityPath, *product, *name)
+		identity, err = auth.LoadIdentity(*identityPath, *product, *name)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "connector installation identity unavailable")
 			os.Exit(1)
 		}
 		client = &auth.Client{Origin: *broker, Identity: identity}
+	}
+	var centralClient *central.Client
+	if *centralOrigin != "" || *centralTrust != "" {
+		keys, err := central.LoadTrustKeys(*centralTrust)
+		if err != nil || *centralOrigin == "" {
+			fmt.Fprintln(os.Stderr, "central connector configuration unavailable")
+			os.Exit(1)
+		}
+		centralClient = &central.Client{Origin: *centralOrigin, Identity: identity, TrustKeys: keys}
 	}
 	scanner := bufio.NewScanner(os.Stdin)
 	scanner.Buffer(make([]byte, 65536), 32<<20)
@@ -99,6 +128,7 @@ func main() {
 		}
 		reply.ID = req.ID
 		ctx := context.Background()
+		centralRequest := strings.HasPrefix(req.Method, "central.")
 		switch req.Method {
 		case "catalog":
 			reply.Result = connectors.Catalog()
@@ -117,6 +147,10 @@ func main() {
 				reply.Result, err = runtime.Invoke(ctx, call)
 			}
 		default:
+			if centralRequest {
+				reply.Result, err = central.DispatchRunner(ctx, centralClient, req.Method, req.Params)
+				break
+			}
 			if client == nil {
 				err = auth.ErrDenied
 				break
@@ -250,7 +284,11 @@ func main() {
 		}
 		if err != nil {
 			reply.Result = nil
-			reply.Error, reply.ProviderStatus = runnerFailure(err)
+			if centralRequest && errors.Is(err, auth.ErrDenied) {
+				reply.Error = "denied"
+			} else {
+				reply.Error, reply.ProviderStatus = runnerFailure(err)
+			}
 		} else if reply.Result == nil {
 			reply.Result = map[string]bool{"ok": true}
 		}

@@ -97,6 +97,71 @@ The client enforces HTTPS, with explicit HTTP allowance only for `localhost`/`12
 
 New service adapters can be discovered without adding provider-specific client code, provided they fit the supported protocol, schemas, custody and host policy. A deployment or consumer adopting this package still needs its normal compatibility/security/provider qualification. This package does not install adapters from arbitrary feed URLs, migrate legacy credentials, supply cross-host delegations, activate provider apps or prove privacy-sink coverage.
 
+## Python hosts
+
+The Python SDK uses the version-matched native `openagent-connector-runner` for
+HTTPS, signature and schema validation, and installation signing. The host
+provisions a stable private identity file and a public trust file at absolute
+paths. The trust file is a JSON object that maps each operator-provisioned key ID
+to the unpadded URL-safe base64 encoding of its 32-byte Ed25519 public key. Use
+`--central-origin` and `--central-trust-keys` for the equivalent trusted runner
+IPC. Both flags are required together. The `central.*` requests are independent
+of the runner's existing `auth.*` and local `invoke` methods.
+
+```python
+from openagent_connectors import CentralConnectorClient, CentralRecipient
+
+client = CentralConnectorClient(
+    "/usr/local/bin/openagent-connector-runner",
+    origin="https://registry.example.com",
+    identity_file="/var/lib/host/connector-installation.json",
+    trust_keys_file="/etc/host/connector-trust.json",
+    product="example-host",
+    name="Example installation",
+)
+catalog = await client.catalog()
+recipient = CentralRecipient(workspace_id=verified_workspace, subject_id=verified_owner)
+await client.register()
+connection = await client.create(
+    recipient,
+    catalog_id=selected_descriptor["item"]["id"],
+    contract_sha256=selected_descriptor["contract_sha256"],
+    operations=approved_operations,
+)
+```
+
+Keep the exact response under the authenticated owner. An OAuth connection may
+return a pending `authorization_url` for that owner. Call `status` or `complete`
+with the same recipient and connection ID. `reconcile_connection(previous,
+current)` verifies that the owner, contract and scope cannot change or expand
+when persisting a status, refresh or disconnect response. Uncertain invocation
+outcomes can be queried with `invocation` and the original host-generated ID.
+Use `await client.close()` at host shutdown. A short in-process catalog cache
+expires before the signed snapshot expires. A failed refresh prevents use of the
+older snapshot for new discovery. Its rollback high-water mark survives runner
+restarts during the same Python client's lifetime.
+
+For agent tools, register `CentralReadToolSource(client, resolve=...,
+definition_factory=ToolDefinition)` as both source and executor on Core's public
+capability catalog, with remote network egress. The async `resolve(context)`
+returns a `CentralToolScope` containing the authenticated recipient and current
+`CentralToolConnection` entries after verifying the run's audience and policy.
+It can return `None` when no connector access is authorized. The source exposes
+only the read operations from the active, still-admitted grant. Tool names bind
+the selected connection revision and operation. The scope resolves again before
+execution and before publishing results. Hosts which need writes call the
+management SDK from a separately authorized workflow with a trusted approval ID.
+
+`openagent_connectors.accounts.CentralAccountManager` supplies a read-only
+personal enrollment lifecycle over the host's `AccountStore` implementation.
+Hosts using PostgreSQL can install `openagent-connectors[postgres]` and use
+`openagent_connectors.sql_accounts.PostgresAccountStore`, with their existing
+async SQLAlchemy engine and an owned table. The `aiohttp` extra provides
+`openagent_connectors.aiohttp_accounts.mount_account_routes` for a private HTTP
+endpoint. Its required authorization callback checks the incoming authenticated
+request and supplies the verified local owner. The host retains responsibility
+for user consent, application authentication, data handling and account cleanup.
+
 ## OAuth activation audit
 
 ### Private Gmail qualification

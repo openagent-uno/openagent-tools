@@ -19,6 +19,8 @@ import (
 	"github.com/openagent-uno/openagent-tools/packages/connectors/domain"
 )
 
+var ErrTransport = errors.New("central connector transport unavailable")
+
 // Configure before concurrent use; a Client must not be copied after first use.
 type Client struct {
 	Origin         string
@@ -78,7 +80,7 @@ func (c *Client) call(ctx context.Context, method, path string, input, output an
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	response, err := client.Do(req)
 	if err != nil {
-		return errors.New("central connector transport unavailable")
+		return ErrTransport
 	}
 	defer response.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(response.Body, maxDocument+1))
