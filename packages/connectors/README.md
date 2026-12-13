@@ -1,12 +1,12 @@
 # OpenAgent official connectors
 
-SDK 0.1.20 is a source candidate. It adds a typed monday.com board read,
-resource-bound OAuth profiles, and five private Google read trials alongside
-the existing Drive trial. Each trial binds one registered installation to one
-recipient and expires within 24 hours. The public catalog keeps the trial
-connectors unavailable while their rules are active. See [private Google
-read-only qualifications](central/README.md#private-google-read-only-qualifications).
-The source catalog contains 119 official entries plus Custom MCP. Host adoption,
+SDK 0.1.21 adds signed resource-input discovery for authenticated hosts,
+explicit qualification for read-only Linear MCP issue enrollment, bounded
+private profiles for Airtable, Atlassian Rovo and Notion, and refresh-token
+revocation for static monday.com clients. Linear MCP stays unavailable by
+default and keeps the existing Linear token connector intact. See the [Central
+enrollment and qualification contracts](central/README.md).
+The source catalog contains 123 official entries plus Custom MCP. Host adoption,
 live provider tests and public activation each require their own verification.
 
 Shared Go module `github.com/openagent-uno/openagent-tools/packages/connectors`.
