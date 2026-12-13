@@ -164,15 +164,12 @@ func (c *workspaceMCPFormClient) discover(ctx context.Context, id string) error 
 }
 
 func (c *workspaceMCPFormClient) invoke(ctx context.Context, id, tool string, arguments map[string]any) (workspaceMCPFormOutcome, error) {
-	if !domain.ValidResourceID(id) || !domain.ValidResourceID(tool) || arguments == nil {
+	if !domain.ValidResourceID(id) || !domain.ValidResourceID(tool) {
 		return workspaceMCPFormOutcome{}, domain.ErrInvalidArguments
 	}
-	frozen, err := json.Marshal(arguments)
+	frozen, err := freezeWorkspaceMCPFormArguments(arguments)
 	if err != nil {
-		return workspaceMCPFormOutcome{}, domain.ErrInvalidArguments
-	}
-	if _, err := decodeUniqueMCPJSON(frozen, 8<<10); err != nil {
-		return workspaceMCPFormOutcome{}, domain.ErrInvalidArguments
+		return workspaceMCPFormOutcome{}, err
 	}
 	if err := c.discover(ctx, id+":discover"); err != nil {
 		return workspaceMCPFormOutcome{}, err
@@ -200,6 +197,17 @@ func (c *workspaceMCPFormClient) invoke(ctx context.Context, id, tool string, ar
 	return workspaceMCPFormOutcome{data: data}, nil
 }
 
+func freezeWorkspaceMCPFormArguments(arguments map[string]any) (json.RawMessage, error) {
+	data, err := json.Marshal(arguments)
+	if arguments == nil || err != nil {
+		return nil, domain.ErrInvalidArguments
+	}
+	if _, err := decodeUniqueMCPJSON(data, 8<<10); err != nil {
+		return nil, domain.ErrInvalidArguments
+	}
+	return data, nil
+}
+
 func workspaceMCPFormObject(value any, keys ...string) map[string]any {
 	object, _ := value.(map[string]any)
 	for key := range object {
@@ -218,8 +226,7 @@ func (c *workspaceMCPFormClient) form(result map[string]any) (workspaceMCPFormPr
 		return prompt, "", invalid
 	}
 	state, _ := result["requestState"].(string)
-	encodedState, _ := json.Marshal(state)
-	if state == "" || len(encodedState) > 16<<10 || !bytes.Equal(encodedState, c.transport.credential.Redact(encodedState)) {
+	if !c.validState(state) {
 		return prompt, "", invalid
 	}
 	inputs := workspaceMCPFormObject(result["inputRequests"], workspaceMCPChoice)
@@ -269,6 +276,11 @@ func (c *workspaceMCPFormClient) form(result map[string]any) (workspaceMCPFormPr
 	prompt.message = c.formText(message)
 	prompt.question = c.formText(question)
 	return prompt, state, nil
+}
+
+func (c *workspaceMCPFormClient) validState(state string) bool {
+	encoded, _ := json.Marshal(state)
+	return state != "" && len(encoded) <= 16<<10 && bytes.Equal(encoded, c.transport.credential.Redact(encoded))
 }
 
 func workspaceMCPValidFormText(value string, limit int, multiline bool) bool {

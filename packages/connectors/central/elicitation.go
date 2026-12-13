@@ -24,24 +24,21 @@ type ElicitationExecutor interface {
 	ResumeInteractive(context.Context, connectors.Call, []byte, ElicitationDecision) (domain.Result, error)
 }
 
-// ElicitationChallenge never crosses the Central HTTP or runner boundary.
-// State may contain provider continuation material and is encrypted at rest.
-type ElicitationChallenge struct {
-	Message   string
-	Question  string
-	Options   []ElicitationOption
-	State     []byte
-	ExpiresAt time.Time
+// An optional capability check lets a mixed runtime deny an unsupported
+// provider before refreshing its credentials or admitting an invocation.
+type elicitationSupport interface {
+	SupportsElicitation(provider string) bool
 }
 
-func (ElicitationChallenge) String() string   { return "[redacted elicitation challenge]" }
-func (ElicitationChallenge) GoString() string { return "[redacted elicitation challenge]" }
-
-type ElicitationOption struct {
-	ID     string `json:"id"`
-	Label  string `json:"label"`
-	Allows bool   `json:"allows"`
+func executorSupportsElicitation(executor ElicitationExecutor, provider string) bool {
+	support, ok := executor.(elicitationSupport)
+	return !ok || support.SupportsElicitation(provider)
 }
+
+// These aliases preserve the Central Go contract for host executors while the
+// optional adapter contract lives at the provider-independent domain boundary.
+type ElicitationChallenge = domain.ElicitationChallenge
+type ElicitationOption = domain.ElicitationOption
 
 // ElicitationForm is the only part of a challenge shown to the host. Message,
 // question and labels are untrusted display text.
@@ -53,18 +50,14 @@ type ElicitationForm struct {
 	ExpiresAt time.Time           `json:"expires_at"`
 }
 
-type ElicitationAction string
+type ElicitationAction = domain.ElicitationAction
+type ElicitationDecision = domain.ElicitationDecision
 
 const (
-	ElicitationAccept  ElicitationAction = "accept"
-	ElicitationDecline ElicitationAction = "decline"
-	ElicitationCancel  ElicitationAction = "cancel"
+	ElicitationAccept  = domain.ElicitationAccept
+	ElicitationDecline = domain.ElicitationDecline
+	ElicitationCancel  = domain.ElicitationCancel
 )
-
-type ElicitationDecision struct {
-	Action   ElicitationAction `json:"action"`
-	OptionID string            `json:"option_id,omitempty"`
-}
 
 // DecideElicitationRequest carries an explicit decision made by a human in the
 // authenticated recipient's host session. The enclosing URL pins the
@@ -115,19 +108,8 @@ func (form ElicitationForm) valid() bool {
 	return true
 }
 
-func (decision ElicitationDecision) valid() bool {
-	switch decision.Action {
-	case ElicitationAccept:
-		return domain.ValidResourceID(decision.OptionID)
-	case ElicitationDecline, ElicitationCancel:
-		return decision.OptionID == ""
-	default:
-		return false
-	}
-}
-
 func (form ElicitationForm) authorize(decision ElicitationDecision) (allows, valid bool) {
-	if !decision.valid() {
+	if !decision.Valid() {
 		return false, false
 	}
 	if decision.Action != ElicitationAccept {

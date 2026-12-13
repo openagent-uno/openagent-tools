@@ -225,8 +225,14 @@ disconnection or the next suspension.
 
 This contract supports one form round with a server-owned executor. A
 fixture verifies the signed HTTP and runner paths, restart before and after
-consumption, expiry, disconnection and concurrent replay. Provider adapters
-and product UIs adopt the opt-in separately.
+consumption, expiry, disconnection and concurrent replay. The standard
+runtime also supports the typed Sheets, Tasks and Calendar MCP reads over a
+server-owned HTTP client. Unsupported providers reject the opt-in before a
+credential refresh. Loopback OAuth and provider HTTP fixtures verify
+self-mode compatibility, consent suspension, continuation after reopening
+the vault and replacing the runtime, a single approved or denied retry, and
+stable public discovery. Product UIs must bind the form decision to the
+authenticated recipient before opting into this flow.
 
 The client enforces HTTPS, with explicit HTTP allowance only for `localhost`/`127.0.0.1` fixtures. It disables redirects even on a supplied HTTP client, bounds responses to 4 MiB, uses bounded requests, rejects ambiguous/unknown typed response fields, verifies catalog signatures/freshness and rejects revision rollback or same-revision content drift. Its revision high-water mark is in memory per client, not a durable offline cache. Trust keys and origin are explicit configuration; no network key discovery or automatic key rollover is implemented. Configure the client before concurrent use and do not copy it afterward.
 

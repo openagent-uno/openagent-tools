@@ -39,7 +39,9 @@ type oauthMCPReadAdapter struct {
 	tools                           []workspaceMCPReadTool
 }
 
-func newGoogleWorkspaceMCPReadAdapter(provider string, doer HTTPDoer) (*oauthMCPReadAdapter, error) {
+type googleWorkspaceMCPReadAdapter struct{ *oauthMCPReadAdapter }
+
+func newGoogleWorkspaceMCPReadAdapter(provider string, doer HTTPDoer) (*googleWorkspaceMCPReadAdapter, error) {
 	if doer == nil {
 		return nil, errors.New("Google Workspace MCP transport is required")
 	}
@@ -54,7 +56,7 @@ func newGoogleWorkspaceMCPReadAdapter(provider string, doer HTTPDoer) (*oauthMCP
 	default:
 		return nil, domain.ErrUnsupported
 	}
-	return a, nil
+	return &googleWorkspaceMCPReadAdapter{a}, nil
 }
 
 func (a *oauthMCPReadAdapter) Provider() string            { return a.provider }
