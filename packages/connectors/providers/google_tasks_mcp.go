@@ -35,7 +35,7 @@ func tasksMCPPageSize(args map[string]any) (int, error) {
 	return 100, nil
 }
 
-func compileTasksMCPLists(args map[string]any) (workspaceMCPReadCall, error) {
+func compileTasksMCPLists(args map[string]any, _ domain.Connection) (workspaceMCPReadCall, error) {
 	size, err := tasksMCPPageSize(args)
 	if err != nil || len(args) != 0 {
 		return workspaceMCPReadCall{}, domain.ErrInvalidArguments
@@ -47,7 +47,7 @@ func compileTasksMCPLists(args map[string]any) (workspaceMCPReadCall, error) {
 	}, nil
 }
 
-func compileTasksMCPTasks(args map[string]any) (workspaceMCPReadCall, error) {
+func compileTasksMCPTasks(args map[string]any, _ domain.Connection) (workspaceMCPReadCall, error) {
 	size, err := tasksMCPPageSize(args)
 	list, _ := args["task_list_id"].(string)
 	if err != nil || !validTasksMCPID(list) {

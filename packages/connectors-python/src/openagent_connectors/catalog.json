@@ -343,6 +343,21 @@
       "available": true
     },
     {
+      "id": "atlassian-mcp",
+      "name": "Atlassian Rovo MCP",
+      "description": "Read the summary of a selected Jira work item through the official Atlassian Rovo MCP server.",
+      "category": "Productivity",
+      "auth": "oauth",
+      "icon": "atlassian",
+      "capability": "files",
+      "provider": "atlassian_mcp",
+      "readTools": [
+        "files.atlassian_mcp.issues.get"
+      ],
+      "agentTools": [],
+      "available": true
+    },
+    {
       "id": "atlassian",
       "name": "Atlassian",
       "description": "Read Jira projects, issues and comments, and create or edit authorized issues and comments on a selected site.",

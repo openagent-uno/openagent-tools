@@ -133,6 +133,11 @@ var catalogEntries = []CatalogEntry{
 		AgentTools: []string{"files.notion.pages.create", "files.notion.pages.update", "files.notion.blocks.children.append"},
 	}},
 	{Item: Item{
+		ID: "atlassian-mcp", Name: "Atlassian Rovo MCP", Description: "Read the summary of a selected Jira work item through the official Atlassian Rovo MCP server.",
+		Category: "Productivity", Auth: "oauth", Icon: "atlassian", Capability: "files", Provider: oauth.AtlassianMCPProvider,
+		ReadTools: []string{"files.atlassian_mcp.issues.get"}, AgentTools: []string{},
+	}},
+	{Item: Item{
 		ID: "atlassian", Name: "Atlassian", Description: "Read Jira projects, issues and comments, and create or edit authorized issues and comments on a selected site.",
 		Category: "Productivity", Auth: "oauth", Icon: "atlassian", Capability: "files", Provider: "atlassian",
 		ReadTools:  []string{"files.atlassian.resources.list", "files.atlassian.projects.list", "files.atlassian.projects.get", "files.atlassian.issues.search", "files.atlassian.issues.get", "files.atlassian.issue_comments.list"},

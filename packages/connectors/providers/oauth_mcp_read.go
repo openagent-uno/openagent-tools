@@ -24,7 +24,7 @@ var errWorkspaceMCPReadResult = errors.New("invalid MCP read result")
 type workspaceMCPReadTool struct {
 	operation domain.Operation
 	remote    string
-	compile   func(map[string]any) (workspaceMCPReadCall, error)
+	compile   func(map[string]any, domain.Connection) (workspaceMCPReadCall, error)
 }
 
 type workspaceMCPReadCall struct {
@@ -70,7 +70,7 @@ func (a *oauthMCPReadAdapter) Operations() []domain.Operation {
 	return operations
 }
 
-func (a *oauthMCPReadAdapter) tool(name, remote, description string, required []string, properties map[string]any, compile func(map[string]any) (workspaceMCPReadCall, error)) workspaceMCPReadTool {
+func (a *oauthMCPReadAdapter) tool(name, remote, description string, required []string, properties map[string]any, compile func(map[string]any, domain.Connection) (workspaceMCPReadCall, error)) workspaceMCPReadTool {
 	properties["connection_id"] = map[string]any{"type": "string"}
 	properties["provider"] = map[string]any{"type": "string", "enum": []string{a.provider}}
 	schema := map[string]any{"type": "object", "additionalProperties": false, "properties": properties}
@@ -109,7 +109,7 @@ func (a *oauthMCPReadAdapter) compile(inv domain.Invocation) (workspaceMCPReadTo
 	delete(args, "provider")
 	for _, tool := range a.tools {
 		if tool.operation.Name == inv.Operation.Name {
-			call, err := tool.compile(args)
+			call, err := tool.compile(args, inv.Connection)
 			return tool, call, err
 		}
 	}

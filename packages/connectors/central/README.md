@@ -341,4 +341,36 @@ using the [private trial rules above](#private-google-read-only-qualifications).
 Use a test account and a controlled file for the metadata read. Google
 authorizes access according to the account's own permissions.
 
+### Private Atlassian Rovo MCP qualification
+
+Use a `qualifications` rule for `atlassian-mcp` with one registered
+installation, one exact workspace and subject, and an expiry within 24 hours.
+Configure the independent `atlassian_mcp` public OAuth app with PKCE S256 and
+`token_endpoint_auth_method: "none"`. Use the exact
+`/v1/oauth/atlassian_mcp/callback` path on the broker origin. The v2 resource
+`https://mcp.atlassian.com/v2/mcp` identifies the DCR issuer in its protected
+resource metadata. The authorization and token endpoints are on
+`https://auth.atlassian.com`. The sole scope is
+`read:jira:agent-interface`. Verify the organization allows the broker's
+callback domain and select only the intended test site at consent. Keep
+the corresponding legacy Atlassian registration and credentials separate.
+
+Fetch the signed private descriptor with `QualificationCatalogFor` for the
+admitted recipient. The trusted host sets the non-secret
+`CreateRequest.Config` fields `cloud_id` (a Jira cloud UUID) and `issue_key`
+(the controlled work item). Establish the link with the qualification ID,
+the signed contract hash and `files.atlassian_mcp.issues.get`. Invoke with
+an empty argument object. The adapter takes the target from the stored
+binding, asks Rovo for `fields: ["summary"]`, verifies the returned Jira key,
+and projects only the key and summary. This trial requires a known Jira
+cloud ID supplied by the host.
+
+Qualification verifies OAuth, one controlled read, expiry and cleanup.
+The public descriptor remains unavailable. The prior revocation and cleanup
+semantics apply. Source tests use a synthetic provider and do not establish
+live OAuth or provider-result compatibility.
+[Atlassian MCP tool scope](https://support.atlassian.com/atlassian-ai-gateway/docs/supported-tools/)
+· [Atlassian MCP domain policy](https://support.atlassian.com/security-and-access-policies/docs/available-atlassian-mcp-server-domains/)
+· [v2 getJiraIssue result evidence](https://github.com/atlassian/atlassian-mcp-server/issues/275).
+
 See the [21 October per-provider activation gates](../../../docs/central-oauth-activation-2026-10-21.md) before enabling an OAuth descriptor. Existing broker configuration and legacy lifecycle receipts do not qualify the new central custody and execution path.
