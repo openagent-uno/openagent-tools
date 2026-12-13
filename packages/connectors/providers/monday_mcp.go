@@ -31,7 +31,7 @@ func newMondayMCPAdapter(doer HTTPDoer) (*oauthMCPReadAdapter, error) {
 	return a, nil
 }
 
-func compileMondayMCPBoard(args map[string]any) (workspaceMCPReadCall, error) {
+func compileMondayMCPBoard(args map[string]any, _ domain.Connection) (workspaceMCPReadCall, error) {
 	raw, _ := args["board_id"].(json.Number)
 	id, err := strconv.ParseInt(string(raw), 10, 64)
 	if len(args) != 1 || err != nil || id < 1 || id > maxMondayMCPID {

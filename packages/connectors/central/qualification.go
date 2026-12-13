@@ -76,6 +76,8 @@ var qualificationProfiles = map[string]qualificationProfile{
 	"google-tasks-mcp": readQualification(oauth.GoogleTasksMCPProvider, "", domain.Files,
 		[]string{oauth.GoogleTasksMCPReadOnlyScope},
 		"files.google_tasks_mcp.task_lists.list", "files.google_tasks_mcp.tasks.list"),
+	"linear-mcp": readQualification(oauth.LinearMCPProvider, "", domain.Files,
+		[]string{oauth.LinearMCPReadScope}, "files.linear_mcp.issues.get"),
 	"google-analytics": readQualification("google_analytics", "", domain.Ads,
 		[]string{providers.GoogleAnalyticsReadScope},
 		"ads.google_analytics.account_summaries.list", "ads.google_analytics.reports.run",

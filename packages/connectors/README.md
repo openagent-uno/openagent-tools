@@ -119,7 +119,7 @@ requires PKCE and an AI-agent OAuth client. It requests exactly
 Central enrollment requires explicit catalog qualification following consent,
 read and revocation testing. [Google Calendar MCP setup](https://developers.google.com/workspace/calendar/api/guides/configure-mcp-server).
 
-## Linear MCP public OAuth preparation
+## Linear MCP private issue-read candidate
 
 The provider profile `linear_mcp` models Linear's read-only remote MCP
 service. Its registered OAuth client uses `token_endpoint_auth_method`
@@ -133,12 +133,13 @@ refresh. Only catalog-admitted central consent can use the profile.
 Existing confidential providers retain their existing client authentication.
 [Linear MCP setup](https://linear.app/docs/mcp) documents the read-only scope and route.
 
-The anonymous remote returned HTTP 401 for `tools/list`. Leave the profile
-out of deployment configuration and the signed catalog until an authorized
-read-only test workspace provides the exact `get_issue` tool schema and a
-bounded result fixture. Then verify consent, an authorized issue read,
-refresh and disconnection before enabling the connector. The present
-OAuth fixtures use a synthetic client and intercept all HTTP traffic.
+The authenticated `get_issue` declaration requires `id` and permits a
+`fields` projection with `title`. Linear did not advertise an output schema.
+The adapter fixes the issue in the signed connection configuration and
+requests its title from the read-only endpoint. See the
+[private qualification contract](central/README.md#private-linear-mcp-qualification).
+Synthetic provider responses exercise the adapter, while a real issue read and
+result verification remain required before wider enrollment.
 
 ## ClickUp MCP public OAuth preparation
 

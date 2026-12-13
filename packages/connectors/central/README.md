@@ -341,4 +341,33 @@ using the [private trial rules above](#private-google-read-only-qualifications).
 Use a test account and a controlled file for the metadata read. Google
 authorizes access according to the account's own permissions.
 
+#### Private Linear MCP qualification
+
+Use a `qualifications` entry for `linear-mcp` with one registered
+installation, one exact recipient and an expiry within 24 hours. The public
+descriptor stays unavailable, including when explicitly selected for public
+execution in configuration. The provider `linear_mcp` uses a dedicated
+public OAuth client, PKCE S256, the resource
+`https://mcp.linear.app/mcp/readonly`, and just the `read` scope. Register
+the exact `/v1/oauth/linear_mcp/callback` on the broker's HTTPS origin.
+The callback validates a single `iss=https://mcp.linear.app` and a single
+transaction state. [Linear MCP](https://linear.app/docs/mcp) ·
+[Issuer metadata](https://mcp.linear.app/.well-known/oauth-authorization-server).
+
+Use `QualificationCatalogFor` to get the signed trial descriptor. The
+trusted host supplies `{"issue_id":"<issue identifier or UUID>"}` in
+`CreateRequest.Config`. Invoke `files.linear_mcp.issues.get` with `{}`.
+The adapter calls `get_issue` with that fixed `id` and `fields: ["title"]`.
+The authenticated tool declaration says the ID is always included. Optional
+relations, customer needs, and releases are left off.
+
+The tool declaration did not include an output schema. The candidate
+accepts only an object with the matching issue ID and a bounded string
+title. Every other response shape fails closed. The tests use synthetic
+OAuth and MCP replies and verify the signed binding, read projection,
+recipient denial, expiry, and cleanup. Verify an actual read on a controlled
+issue before qualifying the projection. Disconnect the broker handle and
+verify revocation separately in the Linear account.
+[Managing authorized applications](https://linear.app/docs/security-and-access).
+
 See the [21 October per-provider activation gates](../../../docs/central-oauth-activation-2026-10-21.md) before enabling an OAuth descriptor. Existing broker configuration and legacy lifecycle receipts do not qualify the new central custody and execution path.

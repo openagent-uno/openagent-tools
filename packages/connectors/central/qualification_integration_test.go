@@ -213,6 +213,11 @@ func (f *qualificationFixture) approve(t *testing.T, c Connection) {
 
 func (f *qualificationFixture) approveProvider(t *testing.T, c Connection, provider oauth.Provider, scope string) {
 	t.Helper()
+	f.approveProviderWithCallback(t, c, provider, scope, nil)
+}
+
+func (f *qualificationFixture) approveProviderWithCallback(t *testing.T, c Connection, provider oauth.Provider, scope string, complete func(url.Values)) {
+	t.Helper()
 	page, err := f.client.HTTP.Get(c.AuthorizationURL)
 	if err != nil {
 		t.Fatal(err)
@@ -243,7 +248,11 @@ func (f *qualificationFixture) approveProvider(t *testing.T, c Connection, provi
 		(scope != "" && link.Query().Get("scope") != scope) {
 		t.Fatal("OAuth state/PKCE/endpoint mismatch")
 	}
-	callback, err := f.client.HTTP.Get(provider.RedirectURI + "?" + url.Values{"state": {link.Query().Get("state")}, "code": {"fixture-code"}}.Encode())
+	callbackQuery := url.Values{"state": {link.Query().Get("state")}, "code": {"fixture-code"}}
+	if complete != nil {
+		complete(callbackQuery)
+	}
+	callback, err := f.client.HTTP.Get(provider.RedirectURI + "?" + callbackQuery.Encode())
 	if err != nil {
 		t.Fatal(err)
 	}
