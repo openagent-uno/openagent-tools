@@ -91,6 +91,7 @@ func (s *Server) disconnect(ctx context.Context, i auth.Installation, record Cre
 			current.TransactionID = ""
 			delete(state.Extensions, manualTokenKey(id))
 			state.Connections[id] = current
+			pruneElicitations(state, s.now(), id)
 			result.Connection = current.Public
 			return nil
 		})

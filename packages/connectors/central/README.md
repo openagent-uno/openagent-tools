@@ -96,6 +96,7 @@ Execution routes use the existing installation signature headers, covering the m
 | `POST /v1/execution/connections/{id}/disconnect-provider` | Same recipient wrapper; explicitly requests provider revocation during local disconnection and returns `DisconnectResult` |
 | `POST /v1/execution/connections/{id}/invoke` | `InvokeRequest`: recipient, contract hash, grant revision, invocation ID, operation, argument object, trusted host approval ID when required |
 | `POST /v1/execution/connections/{id}/invocations/{invocation_id}` | Same recipient wrapper; reads durable invocation status |
+| `POST /v1/execution/connections/{id}/invocations/{invocation_id}/decision` | `DecideElicitationRequest`: recipient, pinned contract and grant, form ID and the recipient's explicit decision |
 
 The host constructs the recipient from its authenticated principal and enforces its own tenant/project/session/audience ACLs before every management or invocation action. It must not take recipient, contract, grant revision or approval fields from model arguments. Installation signatures identify the host installation; they are not proof of arbitrary cross-host user authority. Connection handles cannot be used by another installation or recipient.
 
@@ -181,7 +182,51 @@ if err != nil { return err }
 // After provider consent, use Complete(ctx, connection.ID, connection.Recipient).
 ```
 
-`Connection`, `Complete`, `Refresh` and `Disconnect` take `(ctx, id, recipient)`. `Invoke` takes `(ctx, id, InvokeRequest)`; `Invocation` takes `(ctx, id, invocationID, recipient)`. Renew the catalog before admitting new contracts. Pin the admitted operation set/hash on the host: refreshing a feed must not expand an existing local grant. Existing service connections are checked against current availability and their pinned contract before execution.
+`Connection`, `Complete`, `Refresh` and `Disconnect` take `(ctx, id, recipient)`. `Invoke` takes `(ctx, id, InvokeRequest)`; `Invocation` takes `(ctx, id, invocationID, recipient)`. Renew the catalog before admitting new contracts. Pin the admitted operation set/hash on the host. Refreshing a feed never expands an existing local grant. Existing service connections are checked against current availability and their pinned contract before execution.
+
+### Interactive invocation
+
+An execution host can opt a typed read into `elicitation: "form-v1"` when it
+can collect a decision from the application-authenticated recipient. The
+request uses the ordinary `invoke` route and the existing installation
+signature. The service must explicitly implement `ElicitationExecutor`.
+An ordinary executor rejects the opt-in before provider I/O. Existing
+requests omit the field and use the ordinary executor.
+
+When the executor suspends, Central returns `status: "pending"` and an
+`elicitation` object with a form ID, expiry, message, question and one-time
+options. Present the message, question and labels as plain untrusted text and
+record an explicit selection, decline or cancellation in the authenticated
+host session. The host must keep decision routes outside model tools. Poll the
+same invocation with `InteractiveInvocation` (the status route with
+`elicitation: "form-v1"`) to recover a still-active form. Ordinary
+`Invocation` continues returning status metadata.
+
+Call `DecideElicitation` with the original connection and invocation IDs,
+authenticated recipient, grant revision, contract hash, and form ID.
+`decision.action` is `accept`, `decline`, or `cancel`. An `accept`
+requires the exact `option_id` selected by the recipient. An option with
+`allows: false`, a decline, or a cancellation produces no provider result.
+A missing choice, stale form or grant, mismatched recipient, unlisted option
+or replay is denied. The local runner exposes `central.interactive_invocation`
+and `central.decide_elicitation`, and the Python client exposes
+`interactive_invocation` and `decide_elicitation`.
+
+Central keeps the frozen arguments and opaque provider continuation in the
+encrypted vault for at most ten minutes of eligibility. At most 128 forms can
+remain active at once, with 16 KiB of arguments and 32 KiB of opaque state per
+form. It rechecks the installation, recipient, connection, grant, scopes,
+operation and contract, and atomically consumes the form before provider I/O.
+Use status to recover an uncertain response. A restart after consumption
+reports `outcome_unknown` for an in-flight decision and never retries it.
+Only invocation metadata remains after consumption. Expired forms disappear
+from interactive status and their continuation records are pruned on startup,
+disconnection or the next suspension.
+
+This contract supports one form round with a server-owned executor. A
+fixture verifies the signed HTTP and runner paths, restart before and after
+consumption, expiry, disconnection and concurrent replay. Provider adapters
+and product UIs adopt the opt-in separately.
 
 The client enforces HTTPS, with explicit HTTP allowance only for `localhost`/`127.0.0.1` fixtures. It disables redirects even on a supplied HTTP client, bounds responses to 4 MiB, uses bounded requests, rejects ambiguous/unknown typed response fields, verifies catalog signatures/freshness and rejects revision rollback or same-revision content drift. Its revision high-water mark is in memory per client, not a durable offline cache. Trust keys and origin are explicit configuration; no network key discovery or automatic key rollover is implemented. Configure the client before concurrent use and do not copy it afterward.
 

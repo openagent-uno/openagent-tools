@@ -106,11 +106,31 @@ class CentralConnection(TypedDict):
     qualification_id: NotRequired[str]
 
 
+class CentralElicitationOption(TypedDict):
+    id: str
+    label: str
+    allows: bool
+
+
+class CentralElicitationForm(TypedDict):
+    id: str
+    message: str
+    question: str
+    options: list[CentralElicitationOption]
+    expires_at: str
+
+
+class CentralElicitationDecision(TypedDict):
+    action: Literal["accept", "decline", "cancel"]
+    option_id: NotRequired[str]
+
+
 class CentralInvocation(TypedDict):
     invocation_id: str
     status: Literal["pending", "running", "succeeded", "failed", "outcome_unknown"]
     result_available: bool
     result: NotRequired[dict[str, Any]]
+    elicitation: NotRequired[CentralElicitationForm]
 
 
 class CentralDisconnectResult(TypedDict):
@@ -246,8 +266,9 @@ class CentralConnectorClient:
         return cast(CentralDisconnectResult, await self._runner.call("central.disconnect_provider", payload))
 
     async def invoke(self, recipient: CentralRecipient, connection: CentralConnection, *, invocation_id: str,
-                     operation: str, arguments: Mapping[str, Any], approval_id: str | None = None) -> CentralInvocation:
-        """Invoke one admitted operation. The caller owns any write approval and durable retry ID."""
+                     operation: str, arguments: Mapping[str, Any], approval_id: str | None = None,
+                     elicitation: Literal["form-v1"] | None = None) -> CentralInvocation:
+        """Invoke an admitted operation. Only a human-facing host opts into elicitation."""
         connection = deepcopy(connection)
         if connection["recipient"] != recipient.to_wire():
             raise ConnectorError("invalid_recipient")
@@ -260,6 +281,8 @@ class CentralConnectorClient:
             raise ConnectorError("invocation_not_admitted")
         if selected["risk"] != "read" and not approval_id:
             raise ConnectorError("approval_required")
+        if elicitation is not None and (elicitation != "form-v1" or selected["risk"] != "read" or approval_id is not None):
+            raise ConnectorError("invocation_not_admitted")
         if "connection_id" in selected["inputSchema"].get("required", ()):
             provider_arguments["connection_id"] = connection["id"]
         request: dict[str, Any] = {
@@ -269,6 +292,8 @@ class CentralConnectorClient:
         }
         if approval_id is not None:
             request["approval_id"] = approval_id
+        if elicitation is not None:
+            request["elicitation"] = elicitation
         payload = {"connection_id": connection["id"], "request": request}
         return cast(CentralInvocation, await self._runner.call("central.invoke", payload))
 
@@ -277,3 +302,25 @@ class CentralConnectorClient:
         """Read outcome metadata for the same durable ID after an uncertain response."""
         payload = {"recipient": recipient.to_wire(), "connection_id": connection_id, "invocation_id": invocation_id}
         return cast(CentralInvocation, await self._runner.call("central.invocation", payload))
+
+    async def interactive_invocation(self, recipient: CentralRecipient, connection_id: str,
+                                     invocation_id: str) -> CentralInvocation:
+        """Read an opted-in invocation and its active form without invoking the provider."""
+        payload = {"recipient": recipient.to_wire(), "connection_id": connection_id, "invocation_id": invocation_id}
+        return cast(CentralInvocation, await self._runner.call("central.interactive_invocation", payload))
+
+    async def decide_elicitation(self, recipient: CentralRecipient, connection: CentralConnection, *,
+                                 invocation_id: str, elicitation_id: str,
+                                 decision: CentralElicitationDecision) -> CentralInvocation:
+        """Submit only an explicit choice from the authenticated recipient's session."""
+        if connection["recipient"] != recipient.to_wire() or connection["status"] != "connected":
+            raise ConnectorError("invocation_not_admitted")
+        payload = {
+            "connection_id": connection["id"], "invocation_id": invocation_id,
+            "request": {
+                "recipient": recipient.to_wire(), "contract_sha256": connection["contract_sha256"],
+                "grant_revision": connection["grant_revision"], "elicitation_id": elicitation_id,
+                "decision": dict(decision),
+            },
+        }
+        return cast(CentralInvocation, await self._runner.call("central.decide_elicitation", payload))

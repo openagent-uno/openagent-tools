@@ -152,10 +152,11 @@ approval choice or a second form round fails closed. Fixtures exercise the
 transport with the typed Sheets values, Tasks lists and tasks, and Calendar
 calendars and events reads, including scoped compilation and result projection.
 
-Connection and recipient authorization, durable replay handling, safe
-rendering of provider-supplied form text, and user decision collection belong
-to an execution host integration. Registry, Central and agent tool routing
-use the existing adapters. [Google Workspace form elicitation](https://developers.google.com/workspace/guides/mcp-elicitation)
+The [Central elicitation contract](central/README.md#interactive-invocation)
+provides recipient binding and durable single-use decisions for an explicitly
+installed interactive executor. Workspace adapters continue using self-mode
+until that executor implements their interactive path. Authenticated hosts
+render form text and collect the decision. [Google Workspace form elicitation](https://developers.google.com/workspace/guides/mcp-elicitation)
 and [MCP multi-round-trip requests](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/mrtr)
 define the wire.
 

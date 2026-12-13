@@ -85,13 +85,17 @@ type InvokeRequest struct {
 	Arguments      json.RawMessage `json:"arguments"`
 	// Host attestation of per-action admission; never sourced from model args.
 	ApprovalID string `json:"approval_id,omitempty"`
+	// Elicitation is selected only by a host capable of collecting an explicit
+	// decision from the authenticated recipient.
+	Elicitation string `json:"elicitation,omitempty"`
 }
 
 type InvocationResult struct {
-	InvocationID    string         `json:"invocation_id"`
-	Status          string         `json:"status"`
-	Result          *domain.Result `json:"result,omitempty"`
-	ResultAvailable bool           `json:"result_available"`
+	InvocationID    string           `json:"invocation_id"`
+	Status          string           `json:"status"`
+	Result          *domain.Result   `json:"result,omitempty"`
+	ResultAvailable bool             `json:"result_available"`
+	Elicitation     *ElicitationForm `json:"elicitation,omitempty"`
 }
 
 // These records are serialized only inside the encrypted vault, never HTTP.
