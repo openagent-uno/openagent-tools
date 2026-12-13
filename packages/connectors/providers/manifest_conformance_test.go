@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/openagent-uno/openagent-tools/packages/connectors/domain"
+	"github.com/openagent-uno/openagent-tools/packages/connectors/oauth"
 )
 
 type doerFunc func(*http.Request) (*http.Response, error)
@@ -684,6 +685,9 @@ func TestFixedOriginsRejectInternalAndAmbiguousHosts(t *testing.T) {
 }
 
 func conformanceArguments(specification OperationManifest) json.RawMessage {
+	if specification.Name == "files.notion_api.pages.get" {
+		return json.RawMessage(`{}`)
+	}
 	if strings.HasPrefix(specification.Name, "social.slack_import.") {
 		arguments := map[string]any{}
 		for _, required := range specification.Required {
@@ -888,6 +892,8 @@ func testInvocation(t *testing.T, manifest Manifest, operation domain.Operation,
 	if manifest.Provider == "shopify" {
 		externalID = "snow-globe.myshopify.com"
 		configuration = json.RawMessage(`{"shop_domain":"snow-globe.myshopify.com","theme_writes_enabled":true}`)
+	} else if manifest.Provider == oauth.NotionAPIProvider {
+		configuration = json.RawMessage(`{"page_id":"b55c9c91-384d-452b-81db-d1ef79372b75"}`)
 	} else if manifest.Provider == "gmail" {
 		configuration = json.RawMessage(`{"gmail_topic_name":"projects/openagent-test/topics/gmail-events"}`)
 	} else if manifest.Provider == "billingbear" {
