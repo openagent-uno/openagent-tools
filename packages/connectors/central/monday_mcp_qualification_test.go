@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -126,10 +127,17 @@ func testMondayQualification(t *testing.T, staticApp bool) {
 	}
 
 	if staticApp {
-		for _, descriptor := range BuildDescriptors(runtime, map[string]bool{mondayMCPQualificationCatalogID: true}, f.config.Auth.Providers) {
-			if descriptor.Item.ID == mondayMCPQualificationCatalogID && descriptor.Item.Available {
-				t.Fatal("static app exposed a public descriptor")
-			}
+		configured := f.config.Auth.Providers
+		unconfigured := maps.Clone(configured)
+		delete(unconfigured, oauth.MondayMCPProvider)
+		qualified := map[string]bool{mondayMCPQualificationCatalogID: true}
+		fromPrivateSetup, err := json.Marshal(BuildDescriptors(runtime, qualified, configured))
+		if err != nil {
+			t.Fatal(err)
+		}
+		publicBaseline, err := json.Marshal(BuildDescriptors(runtime, qualified, unconfigured))
+		if err != nil || !bytes.Equal(fromPrivateSetup, publicBaseline) {
+			t.Fatal("static app changed the public descriptor payload")
 		}
 	}
 	registry := fixtureRegistry(t, f.key, 9, BuildDescriptors(runtime, nil, f.config.Auth.Providers)...)

@@ -592,7 +592,8 @@ do not send a resource indicator. Keep the same trusted authorization URL
 Validate the static callback's unique issuer `https://auth.monday.com`
 alongside state and successful status. The authenticated MCP transport
 continues to target only `https://mcp.monday.com/mcp`, and setup still
-requires the same private Central admission. DCR leaves `mcp_app_mode` unset
+requires the same private Central admission. The static app leaves the
+public descriptor payload unchanged. DCR leaves `mcp_app_mode` unset
 and continues to require and send its exact resource. The two profiles do not
 fall back to each other. [Custom MCP OAuth](https://developer.monday.com/api-reference/docs/control-mcp-access-with-oauth-app)
 · [OAuth 2.1](https://developer.monday.com/apps/docs/oauth-2-1)
