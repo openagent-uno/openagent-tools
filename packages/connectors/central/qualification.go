@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -26,6 +27,7 @@ type QualificationAdmission struct {
 	InstallationID string    `json:"installation_id"`
 	Recipient      Recipient `json:"recipient"`
 	ExpiresAt      time.Time `json:"expires_at"`
+	ResourceID     string    `json:"resource_id,omitempty"`
 }
 
 const gmailReadScope = "https://www.googleapis.com/auth/gmail.readonly"
@@ -34,6 +36,8 @@ const driveMCPQualificationCatalogID = "google-drive-mcp"
 const airtableMCPQualificationCatalogID = "airtable-mcp"
 const atlassianMCPQualificationCatalogID = "atlassian-mcp"
 const notionMCPQualificationCatalogID = "notion-mcp"
+const mondayMCPQualificationCatalogID = "monday-mcp"
+const mondayMCPQualificationOperation = "files.monday_mcp.boards.get"
 
 type qualificationProfile struct {
 	provider           string
@@ -87,6 +91,8 @@ var qualificationProfiles = map[string]qualificationProfile{
 		"files.google_tasks_mcp.task_lists.list", "files.google_tasks_mcp.tasks.list"),
 	"linear-mcp": readQualification(oauth.LinearMCPProvider, "", domain.Files,
 		[]string{oauth.LinearMCPReadScope}, "files.linear_mcp.issues.get"),
+	mondayMCPQualificationCatalogID: readQualification(oauth.MondayMCPProvider, "monday", domain.Files,
+		[]string{oauth.MondayMCPReadScope}, mondayMCPQualificationOperation),
 	"google-analytics": readQualification("google_analytics", "", domain.Ads,
 		[]string{providers.GoogleAnalyticsReadScope},
 		"ads.google_analytics.account_summaries.list", "ads.google_analytics.reports.run",
@@ -101,7 +107,27 @@ func qualificationSupported(catalogID string) bool {
 func validQualification(q QualificationAdmission) bool {
 	return domain.ValidResourceID(q.ID) && q.Revision > 0 && qualificationSupported(q.CatalogID) &&
 		validHash(q.InstallationID) && recipientValid(q.Recipient) &&
-		!strings.Contains(q.Recipient.WorkspaceID, "*") && !strings.Contains(q.Recipient.SubjectID, "*") && !q.ExpiresAt.IsZero()
+		!strings.Contains(q.Recipient.WorkspaceID, "*") && !strings.Contains(q.Recipient.SubjectID, "*") &&
+		!q.ExpiresAt.IsZero() && q.validResource()
+}
+
+func (q QualificationAdmission) validResource() bool {
+	if q.CatalogID != mondayMCPQualificationCatalogID {
+		return q.ResourceID == ""
+	}
+	id, err := strconv.ParseInt(q.ResourceID, 10, 64)
+	// monday.com represents board IDs as safe, positive JavaScript integers.
+	return err == nil && id >= 1 && id <= 9_007_199_254_740_991 && strconv.FormatInt(id, 10) == q.ResourceID
+}
+
+func (q QualificationAdmission) permitsArguments(raw json.RawMessage) bool {
+	if q.CatalogID != mondayMCPQualificationCatalogID {
+		return true
+	}
+	var args map[string]json.RawMessage
+	// Match exact decimal JSON against the signed resource. This also rejects
+	// a string, another identifier, a duplicate key, or an extra argument.
+	return q.validResource() && strict(raw, &args) && len(args) == 1 && string(args["board_id"]) == q.ResourceID
 }
 
 func qualificationHash(q QualificationAdmission) string {

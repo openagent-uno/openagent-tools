@@ -554,4 +554,41 @@ issue before qualifying the projection. Disconnect the broker handle and
 verify revocation separately in the Linear account.
 [Managing authorized applications](https://linear.app/docs/security-and-access).
 
+### Private monday.com MCP qualification
+
+Use a `qualifications` row (or the embedding service's equivalent) for
+`catalog_id: "monday-mcp"` with the exact positive decimal board identifier in
+`resource_id` as a string. The signed admission binds this identifier, one
+registered installation, one recipient, revision and expiry. It leaves
+the public descriptor and catalog availability unchanged. Existing private
+profiles omit the new field. The following uses a synthetic identifier.
+
+```json
+{
+  "id": "monday-board-qa",
+  "revision": 1,
+  "catalog_id": "monday-mcp",
+  "installation_id": "<registered installation fingerprint>",
+  "recipient": {"workspace_id": "fixture-workspace", "subject_id": "fixture-owner"},
+  "expires_at": "<short UTC expiry>",
+  "resource_id": "123"
+}
+```
+
+The reviewed OAuth profile uses confidential dynamic registration with
+`client_secret_post`, PKCE S256, the exact `monday_mcp` callback, resource
+`https://mcp.monday.com/mcp` and only the explicit `boards:read` grant. The
+OAuth issuer and MCP resource use distinct hosts. A missing or broader token
+scope is rejected before any tool request. Ordinary public enrollment remains
+closed for this resource-bound profile.
+
+Use `QualificationCatalogFor` with the authenticated recipient, then
+`Create` on the signed contract with the qualification ID and the single
+`files.monday_mcp.boards.get` operation. Invocation takes the existing
+`{"board_id":123}` numeric argument and rejects a different identifier or
+additional arguments before reaching the provider. The adapter returns only
+the exact board ID, name, groups and column definitions. The pilot cannot read
+board items. Keep registrations, callbacks and credential custody separate
+from other connector grants.
+
 See the [21 October per-provider activation gates](../../../docs/central-oauth-activation-2026-10-21.md) before enabling an OAuth descriptor. Existing broker configuration and legacy lifecycle receipts do not qualify the new central custody and execution path.

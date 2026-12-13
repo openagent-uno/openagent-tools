@@ -710,6 +710,10 @@ func (s *Server) invoke(ctx context.Context, i auth.Installation, id string, inp
 	if !permitted || selected == nil || selected.Risk == domain.RiskRaw || selected.Mode != domain.OperationTyped || selected.Risk != domain.RiskRead && !cleanText(input.ApprovalID, 256) {
 		return InvocationResult{}, auth.ErrDenied
 	}
+	if record.Public.QualificationID != "" &&
+		!s.qualifications[record.Public.CatalogID].admission.permitsArguments(input.Arguments) {
+		return InvocationResult{}, auth.ErrDenied
+	}
 	var args map[string]json.RawMessage
 	if json.Unmarshal(input.Arguments, &args) != nil || args == nil {
 		return InvocationResult{}, auth.ErrDenied

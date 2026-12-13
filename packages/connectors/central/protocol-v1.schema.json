@@ -638,6 +638,7 @@
         "google-sheets-mcp",
         "google-tasks-mcp",
         "linear-mcp",
+        "monday-mcp",
         "notion-mcp"
       ]
     },
@@ -685,6 +686,11 @@
         "expires_at": {
           "type": "string",
           "format": "date-time"
+        },
+        "resource_id": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]{0,15}$",
+          "description": "The exact board identifier for a Monday MCP trial."
         }
       },
       "required": [
@@ -694,6 +700,29 @@
         "installation_id",
         "recipient",
         "expires_at"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "catalog_id": {
+                "const": "monday-mcp"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "resource_id"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "resource_id"
+              ]
+            }
+          }
+        }
       ]
     },
     "ResourceInput": {
