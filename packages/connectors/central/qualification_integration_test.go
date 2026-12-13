@@ -70,6 +70,11 @@ func (d qualificationHTTP) Do(r *http.Request) (*http.Response, error) {
 
 func newQualificationFixture(t *testing.T) *qualificationFixture {
 	t.Helper()
+	return newQualificationFixtureWithProvider(t, nil)
+}
+
+func newQualificationFixtureWithProvider(t *testing.T, additional func(base, root string) oauth.Provider) *qualificationFixture {
+	t.Helper()
 	root := t.TempDir()
 	f := &qualificationFixture{stateDir: filepath.Join(root, "state"), wire: &centralOAuthWireGuard{}}
 	f.clock.Store(time.Now().UTC().UnixNano())
@@ -89,7 +94,11 @@ func newQualificationFixture(t *testing.T) *qualificationFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	broker, err := auth.NewServer(store, oauth.Engine{AllowLoopback: true}, []oauth.Provider{provider}, base, bytes.Repeat([]byte{3}, 32))
+	providers := []oauth.Provider{provider}
+	if additional != nil {
+		providers = append(providers, additional(base, root))
+	}
+	broker, err := auth.NewServer(store, oauth.Engine{AllowLoopback: true}, providers, base, bytes.Repeat([]byte{3}, 32))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,6 +208,11 @@ func (f *qualificationFixture) pending(t *testing.T) Connection {
 
 func (f *qualificationFixture) approve(t *testing.T, c Connection) {
 	t.Helper()
+	f.approveProvider(t, c, f.config.Auth.Providers["gmail"], "")
+}
+
+func (f *qualificationFixture) approveProvider(t *testing.T, c Connection, provider oauth.Provider, scope string) {
+	t.Helper()
 	page, err := f.client.HTTP.Get(c.AuthorizationURL)
 	if err != nil {
 		t.Fatal(err)
@@ -224,10 +238,12 @@ func (f *qualificationFixture) approve(t *testing.T, c Connection) {
 		t.Fatal("normal consent form rejected")
 	}
 	link, err := url.Parse(html.UnescapeString(string(match[1])))
-	if err != nil || link.Scheme+"://"+link.Host != f.http.URL || link.Path != "/provider/authorize" || link.Query().Get("state") == "" || link.Query().Get("code_challenge") == "" {
+	if err != nil || link.Scheme+"://"+link.Host+link.Path != provider.AuthorizationURL ||
+		link.Query().Get("state") == "" || link.Query().Get("code_challenge") == "" ||
+		(scope != "" && link.Query().Get("scope") != scope) {
 		t.Fatal("OAuth state/PKCE/endpoint mismatch")
 	}
-	callback, err := f.client.HTTP.Get(f.http.URL + "/v1/oauth/gmail/callback?" + url.Values{"state": {link.Query().Get("state")}, "code": {"fixture-code"}}.Encode())
+	callback, err := f.client.HTTP.Get(provider.RedirectURI + "?" + url.Values{"state": {link.Query().Get("state")}, "code": {"fixture-code"}}.Encode())
 	if err != nil {
 		t.Fatal(err)
 	}

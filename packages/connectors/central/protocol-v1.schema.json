@@ -610,10 +610,27 @@
         "error"
       ]
     },
+    "QualificationCatalogID": {
+      "enum": ["gmail", "google-drive-mcp"]
+    },
+    "QualificationRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Installation-signed request to POST /v1/registry/qualification. Omit catalog_id for the legacy Gmail request.",
+      "properties": {
+        "recipient": {
+          "$ref": "#/$defs/Recipient"
+        },
+        "catalog_id": {
+          "$ref": "#/$defs/QualificationCatalogID"
+        }
+      },
+      "required": ["recipient"]
+    },
     "QualificationAdmission": {
       "type": "object",
       "additionalProperties": false,
-      "description": "Signed operator-only Gmail trial for one existing installation and exact recipient. Expiry is at most 24 hours from service startup; expired retained rules do not enable admission.",
+      "description": "Signed operator-only connector trial for one existing installation and exact recipient. Expiry is at most 24 hours from service startup; expired retained rules do not enable admission.",
       "properties": {
         "id": {
           "type": "string",
@@ -626,7 +643,7 @@
           "minimum": 1
         },
         "catalog_id": {
-          "const": "gmail"
+          "$ref": "#/$defs/QualificationCatalogID"
         },
         "installation_id": {
           "type": "string",

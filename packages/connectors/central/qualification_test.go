@@ -321,10 +321,10 @@ func TestGmailQualificationExpiredRetainedPolicyAllowsUnrelatedRestart(t *testin
 		}
 		t.Cleanup(func() { _ = closeVault() })
 		server.now = func() time.Time { return time.Now().Add(-2 * time.Hour) }
-		if server.qualificationActive(strings.Repeat("a", 64), Recipient{"workspace", "owner"}, "expired-gmail-qa") {
+		if server.qualifications["gmail"].admits(strings.Repeat("a", 64), Recipient{"workspace", "owner"}, server.now()) {
 			t.Fatal("clock rollback reopened a policy expired at startup")
 		}
-		if server.privateRegistry != nil {
+		if len(server.qualifications) != 0 {
 			t.Fatal("expired policy generated a private catalog")
 		}
 		for _, descriptor := range server.config.Registry.descriptors {

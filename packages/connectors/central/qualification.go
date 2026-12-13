@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,7 +15,7 @@ import (
 	"github.com/openagent-uno/openagent-tools/packages/connectors/oauth"
 )
 
-// QualificationAdmission is an operator-configured, temporary Gmail trial for
+// QualificationAdmission is an operator-configured, temporary connector trial for
 // one existing installation and one trusted host principal. It never changes
 // public availability or grants a consumer permission to configure admission.
 type QualificationAdmission struct {
@@ -28,9 +29,45 @@ type QualificationAdmission struct {
 
 const gmailReadScope = "https://www.googleapis.com/auth/gmail.readonly"
 const gmailComposeScope = "https://www.googleapis.com/auth/gmail.compose"
+const driveMCPQualificationCatalogID = "google-drive-mcp"
+
+type qualificationProfile struct {
+	provider   string
+	scopes     []string
+	operations map[string]domain.Risk
+}
+
+var qualificationProfiles = map[string]qualificationProfile{
+	"gmail": {
+		provider: "gmail",
+		scopes:   []string{gmailReadScope, gmailComposeScope},
+		operations: map[string]domain.Risk{
+			"outreach.gmail.messages.list":   domain.RiskRead,
+			"outreach.gmail.messages.get":    domain.RiskRead,
+			"outreach.gmail.threads.get":     domain.RiskRead,
+			"outreach.gmail.attachments.get": domain.RiskRead,
+			"outreach.gmail.drafts.create":   domain.RiskDraft,
+			"outreach.gmail.drafts.send":     domain.RiskPublish,
+			"outreach.gmail.messages.send":   domain.RiskPublish,
+		},
+	},
+	driveMCPQualificationCatalogID: {
+		provider: oauth.GoogleDriveMCPProvider,
+		scopes:   []string{oauth.GoogleDriveMCPReadOnlyScope},
+		operations: map[string]domain.Risk{
+			"files.google_drive_mcp.search":    domain.RiskRead,
+			"files.google_drive_mcp.files.get": domain.RiskRead,
+		},
+	},
+}
+
+func qualificationSupported(catalogID string) bool {
+	_, ok := qualificationProfiles[catalogID]
+	return ok
+}
 
 func validQualification(q QualificationAdmission) bool {
-	return domain.ValidResourceID(q.ID) && q.Revision > 0 && q.CatalogID == "gmail" &&
+	return domain.ValidResourceID(q.ID) && q.Revision > 0 && qualificationSupported(q.CatalogID) &&
 		validHash(q.InstallationID) && recipientValid(q.Recipient) &&
 		!strings.Contains(q.Recipient.WorkspaceID, "*") && !strings.Contains(q.Recipient.SubjectID, "*") && !q.ExpiresAt.IsZero()
 }
@@ -43,88 +80,120 @@ func qualificationHash(q QualificationAdmission) string {
 
 // Validate the fixed catalog surface, not just a count of arbitrary tools.
 func qualificationDescriptor(d Descriptor) bool {
-	if d.Item.ID != "gmail" || d.Item.Provider != "gmail" || d.Item.Auth != "oauth" ||
-		d.Setup.Mode != "oauth" || d.Setup.CredentialCustody != "service" || d.Setup.Execution != "service" || d.Setup.Interaction != "hosted" || len(d.Operations) != 7 {
+	profile, ok := qualificationProfiles[d.Item.ID]
+	if !ok || d.Item.Provider != profile.provider || d.Item.Auth != "oauth" ||
+		d.Setup != (Setup{Mode: "oauth", CredentialCustody: "service", Execution: "service", Interaction: "hosted"}) ||
+		len(d.Operations) != len(profile.operations) {
 		return false
 	}
-	names := map[string]domain.Risk{
-		"outreach.gmail.messages.list":   domain.RiskRead,
-		"outreach.gmail.messages.get":    domain.RiskRead,
-		"outreach.gmail.threads.get":     domain.RiskRead,
-		"outreach.gmail.attachments.get": domain.RiskRead,
-		"outreach.gmail.drafts.create":   domain.RiskDraft,
-		"outreach.gmail.drafts.send":     domain.RiskPublish,
-		"outreach.gmail.messages.send":   domain.RiskPublish,
+	driveMCP := d.Item.ID == driveMCPQualificationCatalogID
+	if driveMCP && (d.Item.Capability != string(domain.Files) || len(d.Item.AgentTools) != 0) {
+		return false
 	}
+	seen := map[string]bool{}
 	for _, op := range d.Operations {
-		risk, ok := names[op.Name]
-		if !ok || op.Risk != risk || op.Provider != "gmail" || op.Mode != domain.OperationTyped || op.InternalOnly {
+		risk, ok := profile.operations[op.Name]
+		if !ok || seen[op.Name] || op.Risk != risk || op.Provider != profile.provider ||
+			op.Mode != domain.OperationTyped || op.InternalOnly ||
+			(driveMCP && !slices.Equal(profile.scopes, op.RequiredScopes)) {
 			return false
 		}
-		delete(names, op.Name)
+		seen[op.Name] = true
 	}
-	return len(names) == 0
+	return true
 }
 
-func prepareQualification(q *QualificationAdmission, registry *Registry, providers map[string]oauth.Provider, now time.Time) (*QualificationAdmission, *Registry, error) {
-	if q == nil {
-		return nil, nil, nil
-	}
-	copy := *q
-	copy.ExpiresAt = copy.ExpiresAt.UTC()
-	// An expired retained row disables the trial without preventing the public
-	// service from restarting. Far-future and unlimited trials are invalid.
-	if !validQualification(copy) || copy.ExpiresAt.After(now.Add(24*time.Hour)) {
-		return nil, nil, auth.ErrDenied
-	}
-	if !now.Before(copy.ExpiresAt) {
-		// Permanently closed for this service lifetime, even if the wall clock
-		// later moves backwards. No provider prerequisites remain for expiry.
-		return nil, nil, nil
-	}
-	p := providers["gmail"]
-	if p.ID != "gmail" || !p.PKCE || len(p.Scopes) != 2 ||
-		!((p.Scopes[0] == gmailReadScope && p.Scopes[1] == gmailComposeScope) || (p.Scopes[1] == gmailReadScope && p.Scopes[0] == gmailComposeScope)) {
-		return nil, nil, auth.ErrDenied
-	}
-	d, ok := registry.Lookup("gmail")
-	if !ok || !qualificationDescriptor(d) {
-		return nil, nil, auth.ErrDenied
-	}
-	d.Item.Available, d.Item.UnavailableReason = true, ""
-	private, err := NewRegistry(copy.Revision, registry.keyID, registry.key, []Descriptor{d})
-	if err != nil {
-		return nil, nil, err
-	}
-	return &copy, private, nil
+type qualificationTrial struct {
+	admission QualificationAdmission
+	registry  *Registry
 }
 
-func (s *Server) qualificationActive(installation string, recipient Recipient, id string) bool {
-	q := s.qualification
-	return q != nil && q.ID == id && q.InstallationID == installation && q.Recipient == recipient && s.now().Before(q.ExpiresAt)
+func qualificationProviderAllowed(catalogID string, providers map[string]oauth.Provider) bool {
+	profile := qualificationProfiles[catalogID]
+	p := providers[profile.provider]
+	if p.ID != profile.provider || !p.PKCE || len(p.Scopes) != len(profile.scopes) {
+		return false
+	}
+	for _, scope := range profile.scopes {
+		if !slices.Contains(p.Scopes, scope) {
+			return false
+		}
+	}
+	if catalogID == driveMCPQualificationCatalogID {
+		legacy := providers["google_drive"]
+		return p.AppID != "" && p.ClientID != "" &&
+			(legacy.ID == "" || p.AppID != legacy.AppID && p.ClientID != legacy.ClientID)
+	}
+	return true
 }
 
-func (s *Server) qualificationCatalog(i auth.Installation, recipient Recipient) (SignedCatalog, error) {
-	q := s.qualification
-	if q == nil || !s.qualificationActive(i.ID, recipient, q.ID) {
+func prepareQualifications(gmail *QualificationAdmission, configured []QualificationAdmission, registry *Registry, providers map[string]oauth.Provider, now time.Time) (map[string]qualificationTrial, error) {
+	if gmail != nil {
+		if gmail.CatalogID != "gmail" {
+			return nil, auth.ErrDenied
+		}
+		configured = append([]QualificationAdmission{*gmail}, configured...)
+	}
+	if len(configured) > len(qualificationProfiles) {
+		return nil, auth.ErrDenied
+	}
+	trials := map[string]qualificationTrial{}
+	ids, catalogs := map[string]bool{}, map[string]bool{}
+	for _, rule := range configured {
+		rule.ExpiresAt = rule.ExpiresAt.UTC()
+		if !validQualification(rule) || rule.ExpiresAt.After(now.Add(24*time.Hour)) || ids[rule.ID] || catalogs[rule.CatalogID] {
+			return nil, auth.ErrDenied
+		}
+		ids[rule.ID], catalogs[rule.CatalogID] = true, true
+		// An expired row stays closed for this service lifetime, even after
+		// clock rollback. Its provider prerequisites no longer apply.
+		if !now.Before(rule.ExpiresAt) {
+			continue
+		}
+		d, ok := registry.Lookup(rule.CatalogID)
+		if !ok || !qualificationDescriptor(d) || !qualificationProviderAllowed(rule.CatalogID, providers) {
+			return nil, auth.ErrDenied
+		}
+		if rule.CatalogID == driveMCPQualificationCatalogID && d.Item.Available {
+			return nil, auth.ErrDenied
+		}
+		d.Item.Available, d.Item.UnavailableReason = true, ""
+		private, err := NewRegistry(rule.Revision, registry.keyID, registry.key, []Descriptor{d})
+		if err != nil {
+			return nil, err
+		}
+		trials[rule.CatalogID] = qualificationTrial{rule, private}
+	}
+	return trials, nil
+}
+
+func (q qualificationTrial) admits(installation string, recipient Recipient, now time.Time) bool {
+	return q.registry != nil && q.admission.InstallationID == installation &&
+		q.admission.Recipient == recipient && now.Before(q.admission.ExpiresAt)
+}
+
+func (s *Server) qualificationCatalog(i auth.Installation, recipient Recipient, catalogID string) (SignedCatalog, error) {
+	trial := s.qualifications[catalogID]
+	if !trial.admits(i.ID, recipient, s.now()) {
 		return SignedCatalog{}, auth.ErrDenied
 	}
+	rule := trial.admission
 	var result SignedCatalog
 	err := s.config.Auth.WithCentralInstallation(i, func() error {
 		now := s.now().UTC()
-		if !s.qualificationActive(i.ID, recipient, q.ID) {
+		if !trial.admits(i.ID, recipient, now) {
 			return auth.ErrDenied
 		}
 		expiry := now.Add(catalogLifetime)
-		if q.ExpiresAt.Before(expiry) {
-			expiry = q.ExpiresAt
+		if rule.ExpiresAt.Before(expiry) {
+			expiry = rule.ExpiresAt
 		}
-		payload, err := json.Marshal(Catalog{Protocol: Protocol, Revision: q.Revision, IssuedAt: now, ExpiresAt: expiry, Connectors: s.privateRegistry.descriptors, Qualification: q})
+		payload, err := json.Marshal(Catalog{Protocol: Protocol, Revision: rule.Revision, IssuedAt: now, ExpiresAt: expiry, Connectors: trial.registry.descriptors, Qualification: &rule})
 		if err != nil {
 			return err
 		}
-		result = SignedCatalog{KeyID: s.privateRegistry.keyID, Payload: payload, Signature: base64.RawURLEncoding.EncodeToString(ed25519.Sign(s.privateRegistry.key, payload))}
-		if !s.qualificationActive(i.ID, recipient, q.ID) {
+		result = SignedCatalog{KeyID: trial.registry.keyID, Payload: payload, Signature: base64.RawURLEncoding.EncodeToString(ed25519.Sign(trial.registry.key, payload))}
+		if !trial.admits(i.ID, recipient, s.now()) {
 			return auth.ErrDenied
 		}
 		return nil

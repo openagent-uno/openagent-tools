@@ -33,14 +33,14 @@ type Config struct {
 	Registry           *Registry
 	Executor           Executor
 	GmailQualification *QualificationAdmission
+	Qualifications     []QualificationAdmission
 }
 
 type Server struct {
-	config          Config
-	gate            chan struct{}
-	qualification   *QualificationAdmission
-	privateRegistry *Registry
-	now             func() time.Time
+	config         Config
+	gate           chan struct{}
+	qualifications map[string]qualificationTrial
+	now            func() time.Time
 }
 
 func NewServer(config Config) (*Server, error) {
@@ -59,13 +59,14 @@ func NewServer(config Config) (*Server, error) {
 			return nil, err
 		}
 	}
-	qualification, private, err := prepareQualification(config.GmailQualification, config.Registry, config.Auth.Providers, time.Now())
+	qualifications, err := prepareQualifications(config.GmailQualification, config.Qualifications, config.Registry, config.Auth.Providers, time.Now())
 	if err != nil {
 		return nil, errors.New("central qualification configuration invalid")
 	}
-	// Do not retain a caller-owned, mutable policy pointer.
+	// The prepared trials own their policy values and signed descriptors.
 	config.GmailQualification = nil
-	return &Server{config: config, gate: make(chan struct{}, 1), qualification: qualification, privateRegistry: private, now: time.Now}, nil
+	config.Qualifications = nil
+	return &Server{config: config, gate: make(chan struct{}, 1), qualifications: qualifications, now: time.Now}, nil
 }
 
 // BuildDescriptors describes all compiled entries, but enables only explicit
@@ -209,14 +210,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Path == "/v1/registry/qualification" {
-		var input struct {
-			Recipient Recipient `json:"recipient"`
-		}
+		var input qualificationRequest
 		if !strict(body, &input) || !recipientValid(input.Recipient) {
 			centralFail(w, 400, "invalid_recipient")
 			return
 		}
-		catalog, err := s.qualificationCatalog(installation, input.Recipient)
+		if input.CatalogID == "" { // Legacy requests selected Gmail implicitly.
+			input.CatalogID = "gmail"
+		}
+		catalog, err := s.qualificationCatalog(installation, input.Recipient, input.CatalogID)
 		if err != nil {
 			centralFail(w, 409, "connection_not_admitted")
 			return
@@ -469,11 +471,13 @@ func safeConfig(raw json.RawMessage) bool {
 }
 func (s *Server) create(i auth.Installation, input CreateRequest) (Connection, error) {
 	d, ok := s.config.Registry.Lookup(input.CatalogID)
+	var trial qualificationTrial
 	if input.QualificationID != "" {
-		if input.CatalogID != "gmail" || !s.qualificationActive(i.ID, input.Recipient, input.QualificationID) {
+		trial = s.qualifications[input.CatalogID]
+		if trial.admission.ID != input.QualificationID || !trial.admits(i.ID, input.Recipient, s.now()) {
 			return Connection{}, auth.ErrDenied
 		}
-		d, ok = s.privateRegistry.Lookup(input.CatalogID)
+		d, ok = trial.registry.Lookup(input.CatalogID)
 	}
 	if !ok || !d.Item.Available || d.Item.Provider == "shopify" || input.ContractSHA256 != d.ContractSHA256 || !recipientValid(input.Recipient) || len(input.Operations) == 0 || len(input.Operations) > 256 || !safeConfig(input.Config) {
 		return Connection{}, auth.ErrDenied
@@ -505,7 +509,7 @@ func (s *Server) create(i auth.Installation, input CreateRequest) (Connection, e
 	var manual *manualTokenEntry
 	if input.QualificationID != "" {
 		record.Public.QualificationID = input.QualificationID
-		record.QualificationSHA256 = qualificationHash(*s.qualification)
+		record.QualificationSHA256 = qualificationHash(trial.admission)
 	}
 	if d.Item.Auth == "oauth" {
 		// Workspace protocols with app-defined capabilities still need the existing
@@ -559,11 +563,12 @@ func (s *Server) create(i auth.Installation, input CreateRequest) (Connection, e
 func (s *Server) current(record CredentialRecord) (Descriptor, error) {
 	d, ok := s.config.Registry.Lookup(record.Public.CatalogID)
 	if record.Public.QualificationID != "" || record.QualificationSHA256 != "" {
-		if !s.qualificationActive(record.Installation, record.Public.Recipient, record.Public.QualificationID) ||
-			record.Public.CatalogID != "gmail" || record.QualificationSHA256 != qualificationHash(*s.qualification) {
+		trial := s.qualifications[record.Public.CatalogID]
+		if trial.admission.ID != record.Public.QualificationID || !trial.admits(record.Installation, record.Public.Recipient, s.now()) ||
+			record.QualificationSHA256 != qualificationHash(trial.admission) {
 			return Descriptor{}, auth.ErrDenied
 		}
-		d, ok = s.privateRegistry.Lookup(record.Public.CatalogID)
+		d, ok = trial.registry.Lookup(record.Public.CatalogID)
 	}
 	if !ok || !d.Item.Available || d.ContractSHA256 != record.Public.ContractSHA256 || d.Item.Provider != record.Binding.Provider {
 		return Descriptor{}, auth.ErrDenied

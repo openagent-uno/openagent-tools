@@ -161,16 +161,26 @@ func (c *Client) verifyCatalog(envelope SignedCatalog) (Catalog, error) {
 	return catalog, nil
 }
 
-// QualificationCatalog is a separate signed, principal-bound trial catalog.
-// Its revision/cache cannot enable entries in the public Catalog.
+// QualificationCatalog returns the legacy, principal-bound Gmail trial catalog.
 func (c *Client) QualificationCatalog(ctx context.Context, recipient Recipient) (Catalog, error) {
+	return c.qualificationCatalog(ctx, recipient, "")
+}
+
+// QualificationCatalogFor requests one explicitly configured connector trial.
+// Its signed catalog and revision are isolated from other trials and Catalog.
+func (c *Client) QualificationCatalogFor(ctx context.Context, recipient Recipient, catalogID string) (Catalog, error) {
+	if !qualificationSupported(catalogID) {
+		return Catalog{}, auth.ErrDenied
+	}
+	return c.qualificationCatalog(ctx, recipient, catalogID)
+}
+
+func (c *Client) qualificationCatalog(ctx context.Context, recipient Recipient, catalogID string) (Catalog, error) {
 	if !validRecipient(recipient) || len(c.Identity.PrivateKey) != ed25519.PrivateKeySize {
 		return Catalog{}, auth.ErrDenied
 	}
 	var envelope SignedCatalog
-	input := struct {
-		Recipient Recipient `json:"recipient"`
-	}{recipient}
+	input := qualificationRequest{Recipient: recipient, CatalogID: catalogID}
 	if err := c.call(ctx, http.MethodPost, "/v1/registry/qualification", input, &envelope, true); err != nil {
 		return Catalog{}, err
 	}
@@ -179,10 +189,14 @@ func (c *Client) QualificationCatalog(ctx context.Context, recipient Recipient) 
 		return Catalog{}, err
 	}
 	q := catalog.Qualification
-	if q == nil || !validQualification(*q) || q.InstallationID != c.Identity.ID() || q.Recipient != recipient ||
+	if catalogID == "" {
+		catalogID = "gmail"
+	}
+	if q == nil || !validQualification(*q) || q.CatalogID != catalogID || q.InstallationID != c.Identity.ID() || q.Recipient != recipient ||
 		q.Revision != catalog.Revision || !q.ExpiresAt.After(time.Now()) || q.ExpiresAt.After(catalog.IssuedAt.Add(24*time.Hour)) ||
 		catalog.ExpiresAt.After(q.ExpiresAt) || catalog.ExpiresAt.Sub(catalog.IssuedAt) > catalogLifetime ||
-		len(catalog.Connectors) != 1 || !qualificationDescriptor(catalog.Connectors[0]) || !catalog.Connectors[0].Item.Available {
+		len(catalog.Connectors) != 1 || catalog.Connectors[0].Item.ID != catalogID ||
+		!qualificationDescriptor(catalog.Connectors[0]) || !catalog.Connectors[0].Item.Available {
 		return Catalog{}, ErrInvalidCatalog
 	}
 	content, _ := json.Marshal(struct {
@@ -216,7 +230,7 @@ func validRecipient(r Recipient) bool {
 
 func validateConnection(value Connection, recipient Recipient, id, origin string, loopback bool) error {
 	if value.Protocol != Protocol || !domain.ValidResourceID(value.ID) || id != "" && value.ID != id ||
-		(value.QualificationID != "" && (!domain.ValidResourceID(value.QualificationID) || value.CatalogID != "gmail")) ||
+		(value.QualificationID != "" && (!domain.ValidResourceID(value.QualificationID) || !qualificationSupported(value.CatalogID))) ||
 		value.Recipient != recipient || !domain.ValidResourceID(value.CatalogID) || !validHash(value.ContractSHA256) ||
 		!validNames(value.Operations) {
 		return ErrInvalidResponse
@@ -260,7 +274,7 @@ func (c *Client) Create(ctx context.Context, request CreateRequest) (Connection,
 	if !domain.ValidResourceID(request.CatalogID) || !validHash(request.ContractSHA256) || !validRecipient(request.Recipient) || !validNames(request.Operations) {
 		return Connection{}, auth.ErrDenied
 	}
-	if request.QualificationID != "" && (!domain.ValidResourceID(request.QualificationID) || request.CatalogID != "gmail") {
+	if request.QualificationID != "" && (!domain.ValidResourceID(request.QualificationID) || !qualificationSupported(request.CatalogID)) {
 		return Connection{}, auth.ErrDenied
 	}
 	if len(request.Config) > 256<<10 {

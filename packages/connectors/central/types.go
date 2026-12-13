@@ -49,6 +49,11 @@ type SignedCatalog struct {
 	Signature string          `json:"signature"`
 }
 
+type qualificationRequest struct {
+	Recipient Recipient `json:"recipient"`
+	CatalogID string    `json:"catalog_id,omitempty"`
+}
+
 type CreateRequest struct {
 	QualificationID string          `json:"qualification_id,omitempty"`
 	CatalogID       string          `json:"catalog_id"`

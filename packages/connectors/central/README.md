@@ -48,8 +48,8 @@ Register `google_drive_mcp` with its own OAuth application identity and
 `/v1/oauth/google_drive_mcp/callback` on the serving HTTPS origin. It
 uses Google's fixed authorization and token URLs, PKCE and the one
 scope `https://www.googleapis.com/auth/drive.readonly`. Qualify the
-`google-drive-mcp` catalog entry separately before including it in
-`qualified_catalog_ids`. Connections obtain a fresh consent and bind to
+`google-drive-mcp` catalog entry through the [private trial](#private-google-drive-mcp-qualification)
+before considering public enablement. Connections obtain fresh consent and bind to
 that entry's contract hash. The legacy `google-drive` entry and its
 connections retain their separate contract and grant. [Google's Workspace MCP configuration](https://developers.google.com/workspace/guides/configure-mcp-servers).
 
@@ -217,8 +217,9 @@ trial for **one already registered installation and one exact host recipient**:
 }
 ```
 
-These placeholders are deliberately not an executable enrollment. An absent
-object closes the trial. Unknown fields, wildcards, other connectors, malformed
+These placeholders are deliberately not an executable enrollment. Without a
+Gmail rule in either configuration field its trial is closed. Unknown fields,
+wildcards, other connectors in `gmail_qualification`, malformed
 identities, zero revisions, missing expiry and deadlines more than 24 hours
 ahead reject startup. A retained expired row remains disabled without blocking
 the public service's restart. The configured Gmail provider must reuse its
@@ -267,5 +268,28 @@ checks. Disable the rule and disconnect test handles afterward. Source tests
 are synthetic; they neither qualify live Gmail nor complete Google's review
 or any required security assessment. Public activation remains a separate,
 reviewed decision after those gates.
+
+### Private Google Drive MCP qualification
+
+Add one object in the optional `qualifications` array with the same fields
+shown above, `catalog_id` set to `google-drive-mcp` and a unique rule ID.
+The broker allows one rule per supported catalog ID. A Drive rule can coexist
+with a legacy `gmail_qualification` rule. An active Drive trial requires its
+public descriptor to be unavailable, so leave Drive out of `qualified_catalog_ids`.
+
+Register the separate `google_drive_mcp` OAuth app with PKCE and exactly
+`https://www.googleapis.com/auth/drive.readonly`. The trial uses the two
+compiled typed read operations `files.google_drive_mcp.search` and
+`files.google_drive_mcp.files.get`. The provider scope grants read access
+according to the Google account's own permissions. Use a test account and
+a controlled test file to qualify a metadata read.
+
+Call `client.QualificationCatalogFor(ctx, recipient, "google-drive-mcp")`.
+The signed request adds `catalog_id` to the existing recipient object wrapper.
+Use the returned qualification ID, exact contract hash and selected read
+operation in `Create`. Complete OAuth and check the read result through the
+normal Central Go client. Verify that an unrelated installation or recipient
+cannot discover or use the trial. Disconnect and remove the rule afterward.
+The broker's existing deadline and cleanup semantics apply to both connectors.
 
 See the [21 October per-provider activation gates](../../../docs/central-oauth-activation-2026-10-21.md) before enabling an OAuth descriptor. Existing broker configuration and legacy lifecycle receipts do not qualify the new central custody and execution path.
