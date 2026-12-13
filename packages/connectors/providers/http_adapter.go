@@ -23,6 +23,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/openagent-uno/openagent-tools/packages/connectors/domain"
+	"github.com/openagent-uno/openagent-tools/packages/connectors/oauth"
 )
 
 type HTTPDoer interface {
@@ -1388,6 +1389,13 @@ func CatalogWithDoer(doer HTTPDoer, configured ...CatalogOptions) ([]domain.Adap
 		return nil, err
 	}
 	adapters = append(adapters, gmailMCP)
+	for _, provider := range []string{oauth.GoogleSheetsMCPProvider, oauth.GoogleTasksMCPProvider} {
+		adapter, err := newGoogleWorkspaceMCPReadAdapter(provider, doer)
+		if err != nil {
+			return nil, err
+		}
+		adapters = append(adapters, adapter)
+	}
 	for _, provider := range []string{"outlook_mail", "outlook_calendar"} {
 		adapter, err := NewMicrosoftGraphAdapter(provider, doer)
 		if err != nil {

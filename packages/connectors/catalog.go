@@ -98,6 +98,16 @@ var catalogEntries = []CatalogEntry{
 		ReadTools: []string{"files.google_drive_mcp.search", "files.google_drive_mcp.files.get"}, AgentTools: []string{},
 	}},
 	{Item: Item{
+		ID: "google-sheets-mcp", Name: "Google Sheets MCP", Description: "Read cell values from a specific spreadsheet range through the official Google Workspace MCP server with separate read-only consent.",
+		Category: "Productivity", Auth: "oauth", Icon: "file-text", Capability: "files", Provider: oauth.GoogleSheetsMCPProvider,
+		ReadTools: []string{"files.google_sheets_mcp.values.get"}, AgentTools: []string{},
+	}},
+	{Item: Item{
+		ID: "google-tasks-mcp", Name: "Google Tasks MCP", Description: "Read task lists and their open tasks through the official Google Workspace MCP server with separate read-only consent.",
+		Category: "Productivity", Auth: "oauth", Icon: "check-square", Capability: "files", Provider: oauth.GoogleTasksMCPProvider,
+		ReadTools: []string{"files.google_tasks_mcp.task_lists.list", "files.google_tasks_mcp.tasks.list"}, AgentTools: []string{},
+	}},
+	{Item: Item{
 		ID: "github", Name: "GitHub", Description: "Browse repositories, issues and pull requests.",
 		Category: "Developer", Auth: "oauth", Icon: "github", Capability: "files", Provider: "github",
 		ReadTools: []string{"files.github.user.get", "files.github.repositories.list", "files.github.repositories.user.list", "files.github.repositories.get",

@@ -8,7 +8,7 @@ import (
 	"github.com/openagent-uno/openagent-tools/packages/connectors/oauth"
 )
 
-func findDriveDescriptor(t *testing.T, descriptors []Descriptor, id string) Descriptor {
+func findWorkspaceMCPDescriptor(t *testing.T, descriptors []Descriptor, id string) Descriptor {
 	t.Helper()
 	for _, descriptor := range descriptors {
 		if descriptor.Item.ID == id {
@@ -30,22 +30,22 @@ func TestDriveMCPRequiresSeparateQualifiedProvider(t *testing.T) {
 	qualified := map[string]bool{"google-drive": true, id: true}
 
 	first := BuildDescriptors(runtime, qualified, providers)
-	legacyDescriptor := findDriveDescriptor(t, first, "google-drive")
+	legacyDescriptor := findWorkspaceMCPDescriptor(t, first, "google-drive")
 	if !legacyDescriptor.Item.Available || len(legacyDescriptor.Item.AgentTools) == 0 {
 		t.Fatal("existing approved REST connector was changed")
 	}
-	if findDriveDescriptor(t, first, id).Item.Available {
+	if findWorkspaceMCPDescriptor(t, first, id).Item.Available {
 		t.Fatal("the legacy provider activated Drive MCP")
 	}
 	providers[oauth.GoogleDriveMCPProvider] = oauth.Provider{
 		ID: oauth.GoogleDriveMCPProvider, AppID: "mcp-drive", ClientID: "mcp-client",
 		Scopes: []string{oauth.GoogleDriveMCPReadOnlyScope},
 	}
-	if findDriveDescriptor(t, BuildDescriptors(runtime, nil, providers), id).Item.Available {
+	if findWorkspaceMCPDescriptor(t, BuildDescriptors(runtime, nil, providers), id).Item.Available {
 		t.Fatal("unqualified connector was activated by credentials alone")
 	}
 	second := BuildDescriptors(runtime, qualified, providers)
-	descriptor := findDriveDescriptor(t, second, id)
+	descriptor := findWorkspaceMCPDescriptor(t, second, id)
 	if !descriptor.Item.Available || descriptor.Setup.Mode != "oauth" ||
 		descriptor.Item.Provider != oauth.GoogleDriveMCPProvider || len(descriptor.Item.ReadTools) != 2 ||
 		len(descriptor.Item.AgentTools) != 0 || descriptor.ContractSHA256 == legacyDescriptor.ContractSHA256 {
@@ -57,7 +57,7 @@ func TestDriveMCPRequiresSeparateQualifiedProvider(t *testing.T) {
 			t.Fatal("unbound capability published")
 		}
 	}
-	if findDriveDescriptor(t, second, "google-drive").ContractSHA256 != legacyDescriptor.ContractSHA256 {
+	if findWorkspaceMCPDescriptor(t, second, "google-drive").ContractSHA256 != legacyDescriptor.ContractSHA256 {
 		t.Fatal("legacy contract hash changed after MCP opt-in")
 	}
 }
