@@ -6,7 +6,9 @@ from contextlib import AbstractAsyncContextManager, suppress
 from copy import deepcopy
 from typing import Any, NotRequired, Protocol, TypedDict
 
-from .central import CentralConnection, CentralConnectorClient, CentralRecipient, reconcile_connection
+from .central import (
+    CentralConnection, CentralConnectorClient, CentralRecipient, CentralResourceInput, reconcile_connection,
+)
 from .runner import ConnectorError
 
 
@@ -57,6 +59,23 @@ class CentralAccountManager:
 
     async def list(self, owner: str) -> list[AccountStatus]:
         return [_status(row) for row in await self.connections(owner)]
+
+    async def resource_input(self, owner: str, catalog_id: str) -> CentralResourceInput | None:
+        """Return setup metadata for the authenticated owner's selected connector."""
+        recipient = self.recipient(owner)
+        descriptor = next(
+            (row for row in (await self.client.catalog(fresh=True))["connectors"]
+             if row["item"]["id"] == catalog_id and row["item"]["available"]),
+            None,
+        )
+        if descriptor is None:
+            raise ConnectorError("connection_not_admitted")
+        if descriptor["item"]["auth"] != "oauth":
+            return None
+        await self.client.register()
+        return await self.client.resource_input(
+            recipient, catalog_id=catalog_id, contract_sha256=descriptor["contract_sha256"],
+        )
 
     async def begin(self, owner: str, catalog_id: str, *, config: Mapping[str, Any] | None = None) -> AccountStatus:
         """Enroll using configuration approved by the authenticated host for this owner.

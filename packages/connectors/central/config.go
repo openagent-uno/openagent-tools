@@ -26,6 +26,7 @@ type ServiceConfig struct {
 	QualifiedCatalogIDs []string                 `json:"qualified_catalog_ids"`
 	GmailQualification  *QualificationAdmission  `json:"gmail_qualification,omitempty"`
 	Qualifications      []QualificationAdmission `json:"qualifications,omitempty"`
+	ResourceInputs      map[string]ResourceInput `json:"resource_inputs,omitempty"`
 }
 
 func configSecret(path string, size int) ([]byte, error) {
@@ -135,6 +136,7 @@ func LoadService(path string, broker *auth.Server, runtime *connectors.Runtime) 
 	server, err := NewServer(Config{
 		Auth: broker, Vault: vault, Registry: registry, Executor: runtime,
 		GmailQualification: config.GmailQualification, Qualifications: config.Qualifications,
+		ResourceInputs: config.ResourceInputs,
 	})
 	if err != nil {
 		_ = vault.Close()

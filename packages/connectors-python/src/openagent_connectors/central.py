@@ -76,6 +76,15 @@ class CentralDescriptor(TypedDict):
     setup: CentralSetup
 
 
+class CentralResourceInput(TypedDict):
+    """One non-secret string selected by an authenticated enrollment host."""
+
+    key: str
+    label: str
+    description: NotRequired[str]
+    max_length: int
+
+
 class CentralCatalog(TypedDict):
     protocol: Literal["openagent-connectors-central/v1"]
     revision: int
@@ -181,6 +190,19 @@ class CentralConnectorClient:
             self._catalog_expires = expires
             self._catalog_refresh = monotonic() + min(20.0, lifetime)
             return deepcopy(current)
+
+    async def resource_input(self, recipient: CentralRecipient, *, catalog_id: str,
+                             contract_sha256: str) -> CentralResourceInput | None:
+        """Return recipient-bound setup metadata verified by the native runner."""
+        try:
+            result = await self._runner.call("central.resource_input", {
+                "catalog_id": catalog_id, "contract_sha256": contract_sha256, "recipient": recipient.to_wire(),
+            })
+        except ConnectorError as exc:
+            if exc.code == "not_found":
+                return None
+            raise
+        return cast(CentralResourceInput, result)
 
     async def create(self, recipient: CentralRecipient, *, catalog_id: str, contract_sha256: str,
                      operations: Sequence[str], config: Mapping[str, Any] | None = None) -> CentralConnection:

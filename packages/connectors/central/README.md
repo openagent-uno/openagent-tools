@@ -264,6 +264,44 @@ tool arguments. Pending and active bindings retain their original selection.
 To change the selection, disconnect the existing binding and enroll again.
 The optional HTTP facade continues to enroll with the default configuration.
 
+### Optional resource selection for OAuth enrollment
+
+An embedding service may set `Config.ResourceInputs` (or `resource_inputs`
+in the service file) for a connector already available in the registry with a
+configured OAuth app and explicitly scoped read operations. Each entry names
+one non-secret string field with a localizable label, optional description and
+maximum UTF-8 byte length. The reviewed provider adapter still enforces its own
+resource identifier and result rules. Resource input does not enable a connector
+or grant an operation.
+
+An authenticated host obtains metadata with a signed
+`POST /v1/execution/connections/resource-input` containing `catalog_id`,
+`contract_sha256` and its verified `recipient`. The response uses the existing
+Ed25519 envelope format with its own `openagent-connectors-resource-input/v1`
+payload. The signature covers the connector contract, installation, recipient,
+field and short validity window. The request only reads metadata. A connector
+with no configured input returns `404 not_found`; a stale contract returns
+`409 contract_mismatch`. Mount the endpoint through the existing
+`/v1/execution/connections` path. The legacy catalog and its descriptor hashes
+do not carry the new fields.
+
+Hosts use Go `Client.ResourceInput`, runner IPC `central.resource_input`, or
+Python `CentralAccountManager.resource_input(owner, catalog_id)`. The host
+collects the resource identifier in its authenticated enrollment UI, checks
+permission for the selection, and sends only the named field in
+`CreateRequest.Config` or `begin(owner, catalog_id, config=selection)`. The
+broker rejects a missing, extra, duplicate or invalid value before the OAuth
+transaction. Existing bindings are not rewritten. Setup fields do not belong in
+tool arguments, prompts or model-visible tool definitions.
+
+The optional aiohttp facade mounts `GET /{catalog}/resource-input` only when
+the host supplies `setup_config(request, owner, catalog_id)`. Its authorization
+callback receives the `resource-input` operation when serving that GET. For
+begin, the facade first invokes the existing authorization callback, then asks
+the host callback to return the approved configuration. The host owns its
+request schema and can verify membership, device or product policy before
+accepting input. The facade itself leaves the body unread.
+
 ## OAuth activation audit
 
 ### Private Gmail qualification

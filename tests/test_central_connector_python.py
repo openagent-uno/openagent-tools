@@ -33,7 +33,7 @@ def catalog(revision=2):
         "protocol": PROTOCOL, "revision": revision, "issued_at": now.isoformat(),
         "expires_at": (now + timedelta(minutes=5)).isoformat(),
         "connectors": [{
-            "item": {"id": "fixture", "available": True, "readTools": [READ]}, "contract_sha256": CONTRACT,
+            "item": {"id": "fixture", "available": True, "auth": "oauth", "readTools": [READ]}, "contract_sha256": CONTRACT,
             "operations": [operation(READ, "read"), operation(WRITE, "write")],
         }],
     }
@@ -60,6 +60,8 @@ class Runner:
             return deepcopy(self.catalog)
         if method == "central.register":
             return {"installation": "fixture-installation"}
+        if method == "central.resource_input":
+            return {"key": "resource_id", "label": "Resource identifier", "max_length": 36}
         if method == "central.create":
             return dict(self.connection, operations=list(params["operations"]))
         if method == "central.invoke":

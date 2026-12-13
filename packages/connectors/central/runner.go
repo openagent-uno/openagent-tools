@@ -75,6 +75,12 @@ func DispatchRunner(ctx context.Context, client *Client, method string, raw json
 			return nil, err
 		}
 		return map[string]string{"installation": client.Identity.ID()}, nil
+	case "central.resource_input":
+		var request ResourceInputRequest
+		if strictJSON(raw, &request) != nil {
+			return nil, auth.ErrDenied
+		}
+		return client.ResourceInput(ctx, request)
 	case "central.create":
 		var request CreateRequest
 		if strictJSON(raw, &request) != nil || request.QualificationID != "" {

@@ -1,7 +1,8 @@
 """Optional private HTTP facade for hosts with an authenticated product API."""
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
+from typing import Any
 
 from aiohttp import web
 
@@ -10,8 +11,14 @@ from .runner import ConnectorError
 
 
 def mount_account_routes(app: web.Application, prefix: str, manager: CentralAccountManager | None, *,
-                         authorize: Callable[[web.Request, str, str | None], Awaitable[str]]) -> None:
-    """Mount the account operations using the host's request-bound principal."""
+                         authorize: Callable[[web.Request, str, str | None], Awaitable[str]],
+                         setup_config: Callable[[web.Request, str, str], Awaitable[Mapping[str, Any] | None]]
+                         | None = None) -> None:
+    """Mount account operations using the host's request-bound principal.
+
+    An optional host-supplied setup callback admits enrollment inputs after
+    authorization. This facade does not interpret the request body itself.
+    """
     no_store = {"Cache-Control": "private, no-store"}
 
     async def handle(request: web.Request) -> web.Response:
@@ -28,8 +35,14 @@ def mount_account_routes(app: web.Application, prefix: str, manager: CentralAcco
                 return web.json_response({"error": "connectors_unavailable"}, status=503, headers=no_store)
             if catalog_id is None:
                 raise ConnectorError("connection_not_found")
+            if operation == "resource-input":
+                return web.json_response({"input": await manager.resource_input(owner, catalog_id)}, headers=no_store)
             if operation == "begin":
-                item = await manager.begin(owner, catalog_id)
+                if setup_config is None:
+                    item = await manager.begin(owner, catalog_id)
+                else:
+                    config = await setup_config(request, owner, catalog_id)
+                    item = await manager.begin(owner, catalog_id, config=config)
             elif operation == "poll":
                 item = await manager.poll(owner, catalog_id)
             else:
@@ -48,6 +61,8 @@ def mount_account_routes(app: web.Application, prefix: str, manager: CentralAcco
 
     scope = prefix + r"/{catalog:[a-z0-9][a-z0-9_-]{0,127}}"
     app.router.add_get(prefix, handle, name="connector-account-list", allow_head=False)
+    if setup_config is not None:
+        app.router.add_get(scope + "/resource-input", handle, name="connector-account-resource-input", allow_head=False)
     app.router.add_post(scope + "/begin", handle, name="connector-account-begin")
     app.router.add_post(scope + "/poll", handle, name="connector-account-poll")
     app.router.add_delete(scope, handle, name="connector-account-disconnect")

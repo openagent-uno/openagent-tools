@@ -653,7 +653,9 @@
           "$ref": "#/$defs/QualificationCatalogID"
         }
       },
-      "required": ["recipient"]
+      "required": [
+        "recipient"
+      ]
     },
     "QualificationAdmission": {
       "type": "object",
@@ -693,6 +695,126 @@
         "recipient",
         "expires_at"
       ]
+    },
+    "ResourceInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,63}$"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "max_length": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 256,
+          "description": "Maximum UTF-8 bytes for the host-selected value."
+        }
+      },
+      "required": [
+        "key",
+        "label",
+        "max_length"
+      ]
+    },
+    "ResourceInputRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "catalog_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+        },
+        "contract_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "recipient": {
+          "$ref": "#/$defs/Recipient"
+        }
+      },
+      "required": [
+        "catalog_id",
+        "contract_sha256",
+        "recipient"
+      ]
+    },
+    "ResourceInputPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "catalog_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+        },
+        "contract_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "recipient": {
+          "$ref": "#/$defs/Recipient"
+        },
+        "protocol": {
+          "const": "openagent-connectors-resource-input/v1"
+        },
+        "installation_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "issued_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "expires_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "input": {
+          "$ref": "#/$defs/ResourceInput"
+        }
+      },
+      "required": [
+        "catalog_id",
+        "contract_sha256",
+        "recipient",
+        "protocol",
+        "installation_id",
+        "issued_at",
+        "expires_at",
+        "input"
+      ]
+    },
+    "SignedResourceInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "key_id": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "payload": {
+          "$ref": "#/$defs/ResourceInputPayload"
+        },
+        "signature": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{86}$"
+        }
+      },
+      "required": [
+        "key_id",
+        "payload",
+        "signature"
+      ]
     }
   },
   "oneOf": [
@@ -716,6 +838,12 @@
     },
     {
       "$ref": "#/$defs/Error"
+    },
+    {
+      "$ref": "#/$defs/ResourceInputRequest"
+    },
+    {
+      "$ref": "#/$defs/SignedResourceInput"
     }
   ]
 }

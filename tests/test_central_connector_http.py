@@ -13,13 +13,15 @@ from openagent_connectors import (
     CentralToolConnection,
     CentralToolScope,
 )
+from openagent_connectors.accounts import CentralAccountManager
+from openagent_connectors.aiohttp_accounts import mount_account_routes
 from openagent_connectors.aiohttp_tools import (
     MAX_ARGUMENT_BYTES,
     READ_TOOL_PROTOCOL,
     mount_read_tool_routes,
     read_tool_definition,
 )
-from test_central_connector_python import Runner, connection
+from test_central_connector_python import CONTRACT, MemoryStore, Runner, connection
 
 
 class CentralConnectorHTTPTests(unittest.IsolatedAsyncioTestCase):
@@ -106,3 +108,58 @@ class CentralConnectorHTTPTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status, 413)
         self.assertEqual(response.headers["Cache-Control"], "private, no-store")
         self.assertEqual(self.authorized_calls, [])
+
+    async def test_resource_setup_is_opt_in_and_host_authorized(self):
+        manager = CentralAccountManager(self.broker, MemoryStore(), lambda owner: CentralRecipient("tenant", owner))
+        config_calls = []
+
+        async def authorize(request, operation, catalog):
+            if request.headers.get("Authorization") != "Bearer owner-fixture":
+                raise PermissionError
+            self.assertIn(operation, {"resource-input", "begin"})
+            self.assertEqual(catalog, "fixture")
+            return "owner"
+
+        async def setup(request, owner, catalog):
+            body = await request.json()
+            if body != {"selection": "selected-resource"}:
+                raise PermissionError
+            config_calls.append((owner, catalog))
+            return {"resource_id": body["selection"]}
+
+        default_app = web.Application()
+        mount_account_routes(default_app, "/default-accounts", manager, authorize=authorize)
+        default_browser = TestClient(TestServer(default_app))
+        await default_browser.start_server()
+        self.addAsyncCleanup(default_browser.close)
+
+        app = web.Application()
+        mount_account_routes(app, "/configured-accounts", manager, authorize=authorize, setup_config=setup)
+        browser = TestClient(TestServer(app))
+        await browser.start_server()
+        self.addAsyncCleanup(browser.close)
+        status = "/configured-accounts/fixture/resource-input"
+        begin = "/configured-accounts/fixture/begin"
+        headers = {"Authorization": "Bearer owner-fixture"}
+        self.assertEqual((await default_browser.get("/default-accounts/fixture/resource-input", headers=headers)).status, 404)
+        self.assertEqual((await browser.get(status)).status, 403)
+        self.assertEqual((await browser.post(begin, json={"selection": "selected-resource"})).status, 403)
+        self.assertEqual(config_calls, [])
+        self.assertFalse(any(method == "central.resource_input" for method, _ in self.runner.calls))
+
+        metadata = await browser.get(status, headers=headers)
+        self.assertEqual(metadata.status, 200)
+        self.assertEqual(metadata.headers["Cache-Control"], "private, no-store")
+        self.assertEqual(await metadata.json(), {
+            "input": {"key": "resource_id", "label": "Resource identifier", "max_length": 36},
+        })
+        self.assertIn(("central.resource_input", {
+            "catalog_id": "fixture", "contract_sha256": CONTRACT, "recipient": self.owner.to_wire(),
+        }), self.runner.calls)
+        self.assertEqual((await browser.post(begin, json={"selection": "invalid"}, headers=headers)).status, 403)
+        response = await browser.post(begin, json={"selection": "selected-resource"}, headers=headers)
+        self.assertEqual(response.status, 200)
+        self.assertEqual(config_calls, [("owner", "fixture")])
+        create, = [params for method, params in self.runner.calls if method == "central.create"]
+        self.assertEqual(create["config"], {"resource_id": "selected-resource"})
+        self.assertEqual(create["recipient"], self.owner.to_wire())

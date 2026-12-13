@@ -34,12 +34,14 @@ type Config struct {
 	Executor           Executor
 	GmailQualification *QualificationAdmission
 	Qualifications     []QualificationAdmission
+	ResourceInputs     map[string]ResourceInput
 }
 
 type Server struct {
 	config         Config
 	gate           chan struct{}
 	qualifications map[string]qualificationTrial
+	resourceInputs map[string]ResourceInput
 	now            func() time.Time
 }
 
@@ -47,6 +49,11 @@ func NewServer(config Config) (*Server, error) {
 	if config.Auth == nil || config.Vault == nil || config.Registry == nil || config.Executor == nil {
 		return nil, errors.New("central service configuration is incomplete")
 	}
+	resourceInputs, err := prepareResourceInputs(config)
+	if err != nil {
+		return nil, err
+	}
+	config.ResourceInputs = nil
 	state, err := config.Vault.View()
 	if err != nil {
 		return nil, err
@@ -66,7 +73,7 @@ func NewServer(config Config) (*Server, error) {
 	// The prepared trials own their policy values and signed descriptors.
 	config.GmailQualification = nil
 	config.Qualifications = nil
-	return &Server{config: config, gate: make(chan struct{}, 1), qualifications: qualifications, now: time.Now}, nil
+	return &Server{config: config, gate: make(chan struct{}, 1), qualifications: qualifications, resourceInputs: resourceInputs, now: time.Now}, nil
 }
 
 // BuildDescriptors describes all compiled entries, but enables only explicit
@@ -211,6 +218,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	installation, err := s.config.Auth.AuthenticateInstallation(r, body)
 	if err != nil {
 		centralFail(w, 401, "invalid_installation_signature")
+		return
+	}
+	if r.URL.Path == resourceInputPath {
+		s.resourceInput(w, installation, body)
 		return
 	}
 	if r.URL.Path == "/v1/registry/qualification" {
@@ -481,6 +492,9 @@ func (s *Server) create(i auth.Installation, input CreateRequest) (Connection, e
 	}
 	if validate := connectors.PrivateQualificationConfigValidator(d.Item.Provider); validate != nil &&
 		(input.QualificationID == "" || !validate(input.Config)) {
+		return Connection{}, auth.ErrDenied
+	}
+	if resource, required := s.resourceInputs[input.CatalogID]; required && !resource.accepts(input.Config) {
 		return Connection{}, auth.ErrDenied
 	}
 	names := map[string]domain.Operation{}
