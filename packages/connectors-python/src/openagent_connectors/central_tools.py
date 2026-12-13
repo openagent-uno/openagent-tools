@@ -10,6 +10,8 @@ import re
 from typing import Any, Generic, TypeVar
 from uuid import uuid4
 
+from openagent_tool_protocol import ToolResult
+
 from .central import CentralConnection, CentralConnectorClient, CentralOperation, CentralRecipient, admitted_operations
 from .runner import ConnectorError
 
@@ -55,6 +57,29 @@ def _model_schema(signed_schema: dict[str, Any]) -> dict[str, Any]:
     if isinstance(required, list):
         schema["required"] = [name for name in required if name != "connection_id"]
     return schema
+
+
+def _accepts_argument_names(schema: Mapping[str, Any], arguments: Mapping[str, Any]) -> bool:
+    """Check explicit root fields while leaving full schema validation to Central."""
+    if schema.get("type") != "object":
+        return True
+    required = schema.get("required", [])
+    if isinstance(required, list) and any(
+        isinstance(name, str) and name != "connection_id" and name not in arguments
+        for name in required
+    ):
+        return False
+    properties = schema.get("properties", {})
+    if schema.get("additionalProperties") is False and not schema.get("patternProperties") and isinstance(properties, dict):
+        return arguments.keys() <= properties.keys()
+    return True
+
+
+def _read_error(code: str, *, message: str | None = None, status: str | None = None) -> dict[str, Any]:
+    details = {"error": code}
+    if status is not None:
+        details["status"] = status
+    return {**ToolResult.text(message or code, structured=details, is_error=True).to_wire(), **details}
 
 
 class CentralReadToolSource(Generic[Context, Definition]):
@@ -108,11 +133,13 @@ class CentralReadToolSource(Generic[Context, Definition]):
 
     async def call_tool(self, name: str, arguments: Mapping[str, Any], context: Context) -> Any:
         if "connection_id" in arguments:
-            return {"error": "invocation_not_admitted"}
+            return _read_error("invocation_not_admitted")
         try:
             bound = (await self._bindings(context)).get(name)
             if bound is None:
-                return {"error": "invocation_not_admitted"}
+                return _read_error("invocation_not_admitted")
+            if not _accepts_argument_names(bound.operation["inputSchema"], arguments):
+                return _read_error("invalid_arguments", message="Use the property names and required fields from the tool's input schema.")
             outcome = await self._client.invoke(
                 bound.recipient, bound.grant.connection, invocation_id=uuid4().hex,
                 operation=bound.operation["name"], arguments=arguments,
@@ -120,11 +147,11 @@ class CentralReadToolSource(Generic[Context, Definition]):
             # Consent, recipient and account selection can change during a read.
             current = (await self._bindings(context)).get(name)
             if current is None or current.recipient != bound.recipient:
-                return {"error": "invocation_not_admitted"}
+                return _read_error("invocation_not_admitted")
         except ConnectorError as exc:
-            return {"error": exc.code}
+            return _read_error(exc.code)
         except PermissionError:
-            return {"error": "invocation_not_admitted"}
+            return _read_error("invocation_not_admitted")
         if outcome["status"] != "succeeded" or not outcome["result_available"]:
-            return {"error": "connector_result_unavailable", "status": outcome["status"]}
+            return _read_error("connector_result_unavailable", status=outcome["status"])
         return outcome["result"].get("data")

@@ -286,7 +286,12 @@ only the read operations from the active, still-admitted grant. Tool names bind
 the selected connection revision and operation. The scope resolves again before
 execution and before publishing results. The model schema omits the host-owned
 `connection_id` and the client supplies the exact bound handle if an operation
-requires it. Hosts which need writes call the
+requires it. Missing required argument names and extra fields in a closed
+object are rejected before invocation. Central still validates the full
+arguments. A failed read returns a tool result with `isError: true` and a
+structured error. The top-level `error` and optional `status` remain for
+existing SDK callers. Successful results retain the provider data shape.
+Hosts which need writes call the
 management SDK from a separately authorized workflow with a trusted approval ID.
 
 `openagent_connectors.accounts.CentralAccountManager` supplies a read-only
