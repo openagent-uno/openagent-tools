@@ -83,7 +83,7 @@ func NewHTTPAdapterWithOptions(manifest Manifest, doer HTTPDoer, options Adapter
 	if err := manifest.validate(); err != nil {
 		return nil, err
 	}
-	if manifest.Provider == oauth.NotionAPIProvider || manifest.Provider == oauth.MiroAPIProvider {
+	if manifest.Provider == oauth.NotionAPIProvider || manifest.Provider == oauth.MiroAPIProvider || manifest.Provider == oauth.AsanaAPIProvider {
 		if client, ok := doer.(*http.Client); ok {
 			if client == nil {
 				return nil, errors.New("provider HTTP transport is required")
@@ -258,12 +258,15 @@ func (a *HTTPAdapter) Invoke(ctx context.Context, invocation domain.Invocation) 
 			}
 		}
 		var decoded any
-		if a.manifest.Provider == oauth.NotionAPIProvider || a.manifest.Provider == oauth.MiroAPIProvider {
+		if a.manifest.Provider == oauth.NotionAPIProvider || a.manifest.Provider == oauth.MiroAPIProvider || a.manifest.Provider == oauth.AsanaAPIProvider {
 			var selected map[string]string
-			if a.manifest.Provider == oauth.NotionAPIProvider {
+			switch a.manifest.Provider {
+			case oauth.NotionAPIProvider:
 				selected = projectNotionAPIPage(data, notionAPIPageID(invocation.Connection.Config))
-			} else {
+			case oauth.MiroAPIProvider:
 				selected = projectMiroAPIBoard(data, miroAPIBoardID(invocation.Connection.Config))
+			case oauth.AsanaAPIProvider:
+				selected = projectAsanaAPITask(data, asanaAPITaskGID(invocation.Connection.Config))
 			}
 			if selected == nil {
 				return domain.Result{}, &domain.ProviderError{
@@ -315,6 +318,8 @@ func (a *HTTPAdapter) buildPlan(invocation domain.Invocation) (requestPlan, erro
 		boundKey, boundID = "page_id", notionAPIPageID(invocation.Connection.Config)
 	case oauth.MiroAPIProvider:
 		boundKey, boundID = "board_id", miroAPIBoardID(invocation.Connection.Config)
+	case oauth.AsanaAPIProvider:
+		boundKey, boundID = "task_gid", asanaAPITaskGID(invocation.Connection.Config)
 	}
 	if boundKey != "" {
 		if boundID == "" || len(arguments) != 0 || !slices.Equal(invocation.Connection.Scopes, operation.RequiredScopes) {

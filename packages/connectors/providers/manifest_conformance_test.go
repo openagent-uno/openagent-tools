@@ -685,7 +685,7 @@ func TestFixedOriginsRejectInternalAndAmbiguousHosts(t *testing.T) {
 }
 
 func conformanceArguments(specification OperationManifest) json.RawMessage {
-	if specification.Name == "files.notion_api.pages.get" || specification.Name == "files.miro_api.boards.get" {
+	if specification.Name == "files.notion_api.pages.get" || specification.Name == "files.miro_api.boards.get" || specification.Name == "files.asana_api.tasks.get" {
 		return json.RawMessage(`{}`)
 	}
 	if strings.HasPrefix(specification.Name, "social.slack_import.") {
@@ -885,7 +885,7 @@ func testInvocation(t *testing.T, manifest Manifest, operation domain.Operation,
 	configuration := json.RawMessage(`{}`)
 	externalID := ""
 	var scopes []string
-	if manifest.Provider == "atlassian" || manifest.Provider == "slack_import" || manifest.Provider == oauth.MiroAPIProvider {
+	if manifest.Provider == "atlassian" || manifest.Provider == "slack_import" || manifest.Provider == oauth.MiroAPIProvider || manifest.Provider == oauth.AsanaAPIProvider {
 		scopes = append([]string(nil), operation.RequiredScopes...)
 	}
 	credentialValue := credential(t, manifest.CredentialHeader, manifest.CredentialScheme)
@@ -894,6 +894,8 @@ func testInvocation(t *testing.T, manifest Manifest, operation domain.Operation,
 		configuration = json.RawMessage(`{"shop_domain":"snow-globe.myshopify.com","theme_writes_enabled":true}`)
 	} else if manifest.Provider == oauth.NotionAPIProvider {
 		configuration = json.RawMessage(`{"page_id":"b55c9c91-384d-452b-81db-d1ef79372b75"}`)
+	} else if manifest.Provider == oauth.AsanaAPIProvider {
+		configuration = json.RawMessage(`{"task_gid":"3141592653589793"}`)
 	} else if manifest.Provider == oauth.MiroAPIProvider {
 		configuration = json.RawMessage(`{"board_id":"FixtureBoard_A="}`)
 	} else if manifest.Provider == "gmail" {

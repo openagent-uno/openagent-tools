@@ -823,6 +823,10 @@ func (e Engine) request(ctx context.Context, p Provider, shop string, fields url
 	if wire.RefreshToken == "" {
 		wire.RefreshToken = previous
 	}
+	if p.ID == AsanaAPIProvider && (wire.AccessToken == wire.RefreshToken ||
+		e.validateAsanaAccessToken(ctx, p, wire.AccessToken) != nil) {
+		return Token{}, failure("token", "asana_api_introspection")
+	}
 	if microsoftProvider(p.ID) {
 		verified, err := e.microsoftAccountIdentity(ctx, wire.AccessToken)
 		if err != nil || (shop != "" && verified != shop) {
@@ -855,6 +859,14 @@ func (e Engine) Revoke(ctx context.Context, p Provider, token, shop string) erro
 // RevokeGrant uses the provider's reviewed grant revocation contract.
 // Tokens must be bound to the configured application by the caller.
 func (e Engine) RevokeGrant(ctx context.Context, p Provider, token Token) error {
+	if p.ID == AsanaAPIProvider {
+		if !SupportsGrantRevocation(p) || token.AppID != p.AppID ||
+			!slices.Equal(token.Scopes, []string{AsanaAPITasksScope}) ||
+			!validAPIOnlyToken(token.RefreshToken) || token.RefreshToken == token.AccessToken {
+			return ErrAuthentication
+		}
+		return e.revoke(ctx, p, token.RefreshToken, "", "")
+	}
 	if p.ID == MiroAPIProvider {
 		if !SupportsGrantRevocation(p) || token.AppID != p.AppID ||
 			!slices.Equal(token.Scopes, []string{MiroAPIBoardsScope}) ||
@@ -918,7 +930,15 @@ func (e Engine) revoke(ctx context.Context, p Provider, token, shop, hint string
 	method, contentType := http.MethodPost, "application/x-www-form-urlencoded"
 	var body io.Reader = strings.NewReader(fields.Encode())
 	clientSecret := ""
-	if p.ID == MiroAPIProvider {
+	if p.ID == AsanaAPIProvider {
+		clientSecret, err := secret(p)
+		if err != nil {
+			return err
+		}
+		fields.Set("client_id", p.ClientID)
+		fields.Set("client_secret", clientSecret)
+		body = strings.NewReader(fields.Encode())
+	} else if p.ID == MiroAPIProvider {
 		clientSecret, err := secret(p)
 		if err != nil {
 			return err
@@ -966,7 +986,7 @@ func (e Engine) revoke(ctx context.Context, p Provider, token, shop, hint string
 	if client == nil {
 		client = &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	}
-	if p.TokenEndpointAuthMethod == PublicClientAuth || p.ID == NotionAPIProvider || p.ID == MiroAPIProvider {
+	if p.TokenEndpointAuthMethod == PublicClientAuth || p.ID == NotionAPIProvider || p.ID == MiroAPIProvider || p.ID == AsanaAPIProvider {
 		client = noRedirectOAuthClient(client)
 	}
 	res, err := client.Do(req)

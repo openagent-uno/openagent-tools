@@ -18,6 +18,12 @@ const (
 	ClickUpMCPProvider        = "clickup_mcp"
 	MondayMCPProvider         = "monday_mcp"
 	MondayAPIProvider         = "monday_api"
+	AsanaAPIProvider          = "asana_api"
+	AsanaAPITasksScope        = "tasks:read"
+	AsanaAPIAuthorize         = "https://app.asana.com/-/oauth_authorize"
+	AsanaAPIToken             = "https://app.asana.com/-/oauth_token"
+	AsanaAPIRevoke            = "https://app.asana.com/-/oauth_revoke"
+	asanaAPITokenInfo         = "https://app.asana.com/-/token_info"
 	AirtableMCPProvider       = "airtable_mcp"
 	AirtableMCPIssuer         = "https://airtable.com/oauth2/v1"
 	AirtableMCPResource       = "https://mcp.airtable.com"
@@ -95,6 +101,15 @@ func resourceOAuthClient(id string) (resourceClientProfile, bool) {
 			resource:         "https://mcp.clickup.com/mcp",
 			scope:            "read",
 			authMethod:       PublicClientAuth,
+		}, true
+	case AsanaAPIProvider:
+		return resourceClientProfile{
+			authorizationURL: AsanaAPIAuthorize,
+			tokenURL:         AsanaAPIToken,
+			revocationURL:    AsanaAPIRevoke,
+			scope:            AsanaAPITasksScope,
+			authMethod:       clientSecretPost,
+			refresh:          true,
 		}, true
 	case MondayAPIProvider:
 		return resourceClientProfile{
@@ -177,12 +192,16 @@ func (p Provider) IsMondayOAuth21App() bool {
 // RequiresPrivateQualification covers resource-bound clients and the
 // reviewed Monday apps that do not send an OAuth resource indicator.
 func (p Provider) RequiresPrivateQualification() bool {
-	return p.Resource != "" || p.IsMondayOAuth21App() || p.ID == NotionAPIProvider || p.ID == MiroAPIProvider
+	return p.Resource != "" || p.IsMondayOAuth21App() || p.ID == NotionAPIProvider || p.ID == MiroAPIProvider || p.ID == AsanaAPIProvider
 }
 
 // SupportsGrantRevocation requires explicit evidence at the revocation
 // endpoint. The exchange authentication method alone is insufficient.
 func SupportsGrantRevocation(p Provider) bool {
+	if p.ID == AsanaAPIProvider {
+		return p.RevocationURL == AsanaAPIRevoke && p.RevocationEndpointAuthMethod == clientSecretPost &&
+			validOAuthClient(p, p.Scopes) && p.AppID != "" && len(p.ClientID) <= 1024 && validAPIOnlyToken(p.ClientID)
+	}
 	if p.ID == MiroAPIProvider {
 		return validOAuthClient(p, p.Scopes) && p.AppID != "" && len(p.ClientID) <= 1024 && validAPIOnlyToken(p.ClientID)
 	}

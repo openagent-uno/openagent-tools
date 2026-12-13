@@ -552,7 +552,7 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 	provider := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v1/oauth/"), "/callback")
 	q := r.URL.Query()
 	switch provider {
-	case oauth.NotionAPIProvider, oauth.MiroAPIProvider:
+	case oauth.NotionAPIProvider, oauth.MiroAPIProvider, oauth.AsanaAPIProvider:
 		var err error
 		q, err = url.ParseQuery(r.URL.RawQuery)
 		if err != nil || len(q["state"]) != 1 ||

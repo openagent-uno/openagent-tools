@@ -546,6 +546,37 @@ returns `unsupported`. Provider acceptance requires a controlled account.
 · [Atlassian MCP domain policy](https://support.atlassian.com/security-and-access-policies/docs/available-atlassian-mcp-server-domains/)
 · [v2 getJiraIssue result evidence](https://github.com/atlassian/atlassian-mcp-server/issues/275).
 
+### Private Asana REST qualification
+
+Create a separate OAuth app for the Asana Platform API. In the developer
+console, leave Full permissions disabled and register only `tasks:read`.
+Use a controlled workspace and register
+`/v1/oauth/asana_api/callback` on the broker's HTTPS origin. Configure the
+profile as `asana_api` with the new app and client IDs, a server-held
+secret file, PKCE S256, and `client_secret_post` in both endpoint auth
+settings. Leave `resource` unset.
+
+The authorization URL is `https://app.asana.com/-/oauth_authorize`. Use
+`https://app.asana.com/-/oauth_token` for exchange and refresh, and
+`https://app.asana.com/-/oauth_revoke` for revocation. HTTPS egress uses
+`app.asana.com` only. The broker verifies every new access token at Asana's
+`/-/token_info` endpoint before storing it. The token must be active and
+identify the registered client with the single exact `tasks:read` scope.
+For explicit disconnect the broker sends the refresh token to Asana's
+documented revocation endpoint.
+
+Create a private `asana-api` qualification with the test task's exact
+decimal GID in `resource_id`. Pass that GID in
+`config: {"task_gid": "<gid>"}` and invoke `files.asana_api.tasks.get`
+with `{}`. The fixed GET requests `opt_fields=gid,name`, verifies the
+response GID, and returns those two fields. Complete a QA authorization
+and verify exact scopes, the expected task, refresh, provider disconnect
+and a fresh read denied after revocation before considering ordinary enrollment.
+
+[Asana OAuth, introspection and revocation](https://developers.asana.com/docs/oauth)
+· [OAuth scopes](https://developers.asana.com/docs/oauth-scopes)
+· [Get a task](https://developers.asana.com/reference/gettask).
+
 ### Private Miro REST qualification
 
 Create a distinct Developer app, configure the sole `boards:read` permission,

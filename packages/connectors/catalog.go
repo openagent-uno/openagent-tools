@@ -147,6 +147,11 @@ var catalogEntries = []CatalogEntry{
 		AgentTools: []string{"files.github.issues.create", "files.github.issues.update", "files.github.issue_comments.create"},
 	}},
 	{Item: Item{
+		ID: "asana-api", Name: "Asana Task", Description: "Read the identifier and name of one selected Asana task.",
+		Category: "Productivity", Auth: "oauth", Icon: "list-check", Capability: "files", Provider: oauth.AsanaAPIProvider,
+		ReadTools: []string{"files.asana_api.tasks.get"}, AgentTools: []string{},
+	}},
+	{Item: Item{
 		ID: "miro-api", Name: "Miro Board", Description: "Read the identifier and name of one selected Miro board.",
 		Category: "Productivity", Auth: "oauth", Icon: "layout", Capability: "files", Provider: oauth.MiroAPIProvider,
 		ReadTools: []string{"files.miro_api.boards.get"}, AgentTools: []string{},
@@ -299,6 +304,8 @@ func PrivateQualificationConfigValidator(provider string) func(json.RawMessage) 
 		return providers.ValidNotionAPIConfig
 	case oauth.MiroAPIProvider:
 		return providers.ValidMiroAPIConfig
+	case oauth.AsanaAPIProvider:
+		return providers.ValidAsanaAPIConfig
 	case oauth.MondayAPIProvider:
 		return providers.ValidMondayAPIConfig
 	default:

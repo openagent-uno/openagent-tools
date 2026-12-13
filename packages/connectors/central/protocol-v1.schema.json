@@ -638,6 +638,7 @@
         "google-sheets-mcp",
         "google-tasks-mcp",
         "linear-mcp",
+        "asana-api",
         "miro-api",
         "monday-api",
         "monday-mcp",
@@ -693,7 +694,7 @@
         },
         "resource_id": {
           "type": "string",
-          "description": "The exact board, page, or team/project reference admitted for a resource-bound trial."
+          "description": "The exact board, page, task, or team/project reference admitted for a resource-bound trial."
         }
       },
       "required": [
@@ -712,6 +713,19 @@
             },
             "resource_id": {
               "pattern": "^[1-9][0-9]{0,15}$"
+            }
+          },
+          "required": [
+            "resource_id"
+          ]
+        },
+        {
+          "properties": {
+            "catalog_id": {
+              "const": "asana-api"
+            },
+            "resource_id": {
+              "pattern": "^[1-9][0-9]{0,63}$"
             }
           },
           "required": [
@@ -762,6 +776,7 @@
             "catalog_id": {
               "not": {
                 "enum": [
+                  "asana-api",
                   "miro-api",
                   "monday-api",
                   "monday-mcp",
