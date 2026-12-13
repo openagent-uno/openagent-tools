@@ -131,10 +131,10 @@ func (r *Runtime) Tools(binding Binding) ([]domain.Operation, error) {
 	}
 	return tools, nil
 }
-func (r *Runtime) Invoke(ctx context.Context, call Call) (domain.Result, error) {
+func (r *Runtime) prepareInvocation(call Call) (domain.Invocation, error) {
 	tools, err := r.Tools(call.Binding)
 	if err != nil {
-		return domain.Result{}, err
+		return domain.Invocation{}, err
 	}
 	var selected *domain.Operation
 	for _, tool := range tools {
@@ -145,36 +145,45 @@ func (r *Runtime) Invoke(ctx context.Context, call Call) (domain.Result, error) 
 		}
 	}
 	if selected == nil {
-		return domain.Result{}, domain.ErrDenied
+		return domain.Invocation{}, domain.ErrDenied
 	}
 	item := r.entries[call.Binding.CatalogID]
 	_, credentialFree := r.adapters[item.Provider].(domain.CredentialFreeAdapter)
 	if item.Auth == "none" {
 		if !credentialFree || !call.Credential.IsNone() {
-			return domain.Result{}, domain.ErrDenied
+			return domain.Invocation{}, domain.ErrDenied
 		}
 	} else if call.Credential.IsNone() {
-		return domain.Result{}, domain.ErrDenied
+		return domain.Invocation{}, domain.ErrDenied
 	}
 	if call.InvocationID == "" || len(call.InvocationID) > 256 {
-		return domain.Result{}, domain.ErrInvalidArguments
+		return domain.Invocation{}, domain.ErrInvalidArguments
 	}
 	if len(call.Arguments) == 0 {
 		call.Arguments = json.RawMessage(`{}`)
 	}
 	var arguments map[string]json.RawMessage
 	if json.Unmarshal(call.Arguments, &arguments) != nil || arguments == nil {
-		return domain.Result{}, domain.ErrInvalidArguments
+		return domain.Invocation{}, domain.ErrInvalidArguments
 	}
 	if raw, exists := arguments["connection_id"]; exists {
 		var id string
 		if json.Unmarshal(raw, &id) != nil || id != call.Binding.Connection.ID {
-			return domain.Result{}, domain.ErrDenied
+			return domain.Invocation{}, domain.ErrDenied
 		}
+	}
+	return domain.Invocation{ID: call.InvocationID, Principal: call.Binding.Principal, Connection: call.Binding.Connection,
+		Credential: call.Credential, Operation: *selected, Arguments: call.Arguments, RequestedAt: time.Now().UTC(), Idempotency: call.IdempotencyKey}, nil
+}
+
+func (r *Runtime) Invoke(ctx context.Context, call Call) (domain.Result, error) {
+	inv, err := r.prepareInvocation(call)
+	if err != nil {
+		return domain.Result{}, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
-	result, err := r.adapters[call.Binding.Connection.Provider].Invoke(ctx, domain.Invocation{ID: call.InvocationID, Principal: call.Binding.Principal, Connection: call.Binding.Connection, Credential: call.Credential, Operation: *selected, Arguments: call.Arguments, RequestedAt: time.Now().UTC(), Idempotency: call.IdempotencyKey})
+	result, err := r.adapters[inv.Connection.Provider].Invoke(ctx, inv)
 	if err != nil {
 		if safe := calendarMailFailure(call.Binding.Connection.Provider, err); safe != nil {
 			return domain.Result{}, safe

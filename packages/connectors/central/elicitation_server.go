@@ -182,7 +182,7 @@ func (s *Server) pendingInvocation(i auth.Installation, record CredentialRecord,
 
 func (s *Server) decideElicitation(ctx context.Context, i auth.Installation, id, invocationID string, input DecideElicitationRequest) (InvocationResult, error) {
 	executor, ok := s.config.Executor.(ElicitationExecutor)
-	if !ok || !input.Decision.valid() {
+	if !ok || !input.Decision.Valid() {
 		return InvocationResult{}, auth.ErrDenied
 	}
 	record, err := s.record(i, id, input.Recipient)
@@ -191,7 +191,7 @@ func (s *Server) decideElicitation(ctx context.Context, i auth.Installation, id,
 	}
 	d, err := s.current(record)
 	if err != nil || record.Public.Status != "connected" || input.ContractSHA256 != record.Public.ContractSHA256 ||
-		input.GrantRevision != record.Public.GrantRevision {
+		input.GrantRevision != record.Public.GrantRevision || !executorSupportsElicitation(executor, d.Item.Provider) {
 		return InvocationResult{}, auth.ErrDenied
 	}
 	state, err := s.config.Vault.View()

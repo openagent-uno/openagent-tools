@@ -298,7 +298,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if action == "invocations" && len(parts) == 7 && parts[6] == "decision" && domain.ValidResourceID(parts[5]) {
 		var input DecideElicitationRequest
 		if !strict(body, &input) || !recipientValid(input.Recipient) || !validHash(input.ContractSHA256) ||
-			input.GrantRevision == 0 || !domain.ValidResourceID(input.ElicitationID) || !input.Decision.valid() {
+			input.GrantRevision == 0 || !domain.ValidResourceID(input.ElicitationID) || !input.Decision.Valid() {
 			centralFail(w, 400, "invalid_request")
 			return
 		}
@@ -770,7 +770,8 @@ func (s *Server) invoke(ctx context.Context, i auth.Installation, id string, inp
 	if input.Elicitation != "" {
 		var ok bool
 		interactive, ok = s.config.Executor.(ElicitationExecutor)
-		if !ok || input.Elicitation != ElicitationFormV1 || selected.Risk != domain.RiskRead ||
+		if !ok || !executorSupportsElicitation(interactive, d.Item.Provider) ||
+			input.Elicitation != ElicitationFormV1 || selected.Risk != domain.RiskRead ||
 			input.ApprovalID != "" || len(input.Arguments) > maxElicitationArguments {
 			return InvocationResult{}, auth.ErrDenied
 		}

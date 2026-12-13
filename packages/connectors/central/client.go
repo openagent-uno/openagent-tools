@@ -461,7 +461,7 @@ func elicitationResponseMatches(result InvocationResult, negotiation string) boo
 func (c *Client) DecideElicitation(ctx context.Context, id, invocationID string, request DecideElicitationRequest) (InvocationResult, error) {
 	if !domain.ValidResourceID(id) || !domain.ValidResourceID(invocationID) || !validRecipient(request.Recipient) ||
 		!validHash(request.ContractSHA256) || request.GrantRevision == 0 || !domain.ValidResourceID(request.ElicitationID) ||
-		!request.Decision.valid() {
+		!request.Decision.Valid() {
 		return InvocationResult{}, auth.ErrDenied
 	}
 	var result InvocationResult

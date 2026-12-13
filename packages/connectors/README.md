@@ -153,10 +153,15 @@ transport with the typed Sheets values, Tasks lists and tasks, and Calendar
 calendars and events reads, including scoped compilation and result projection.
 
 The [Central elicitation contract](central/README.md#interactive-invocation)
-provides recipient binding and durable single-use decisions for an explicitly
-installed interactive executor. Workspace adapters continue using self-mode
-until that executor implements their interactive path. Authenticated hosts
-render form text and collect the decision. [Google Workspace form elicitation](https://developers.google.com/workspace/guides/mcp-elicitation)
+provides recipient binding and durable single-use decisions. Its standard
+runtime supports Sheets, Tasks and Calendar when a host opts a typed read
+into `form-v1`. Ordinary invocations use self-mode. The provider continuation
+carries an expiry and a digest of the bound invocation. Resume recompiles the
+original typed arguments, verifies the digest and submits only the saved form
+state and an explicit one-time choice, decline or cancellation. The current
+server-authorized connection supplies the credentials and the adapter supplies
+the fixed Google endpoint. Authenticated hosts render form text and collect
+the decision. [Google Workspace form elicitation](https://developers.google.com/workspace/guides/mcp-elicitation)
 and [MCP multi-round-trip requests](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/mrtr)
 define the wire.
 
