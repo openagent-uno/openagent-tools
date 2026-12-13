@@ -26,6 +26,80 @@ REMOTE = importlib.util.module_from_spec(REMOTE_SPEC)
 REMOTE_SPEC.loader.exec_module(REMOTE)
 
 
+class ProtocolQualificationTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="connector-protocol-fixture-")
+        self.addCleanup(temporary.cleanup)
+        self.source = Path(temporary.name)
+        self.legacy = self.source / "legacy"
+        self.legacy.mkdir()
+        self.current = self.source / "current"
+        self.pyproject = self.source / "packages/connectors-python/pyproject.toml"
+        self.pyproject.parent.mkdir(parents=True)
+
+    def write_version(self, version):
+        self.pyproject.write_text(f'[project]\ndependencies = ["openagent-tool-protocol=={version}"]\n')
+
+    def test_sdk_pin_keeps_candidate_wheel_out_of_legacy_environment(self):
+        self.write_version("1.0.0b2")
+        body = b"fixture-sdk-wheel"
+        with patch.object(REMOTE, "fetch", return_value=body) as fetch, \
+             patch.object(REMOTE, "SDK_PROTOCOL_SHA", REMOTE.sha(body)):
+            path, metadata = REMOTE.sdk_protocol_wheel(self.source, self.legacy, self.current)
+        fetch.assert_called_once_with(REMOTE.SDK_PROTOCOL_URL, limit=1 << 20)
+        self.assertEqual(path.parent, self.current)
+        self.assertEqual(path.read_bytes(), body)
+        self.assertEqual(metadata["sha256"], REMOTE.sha(body))
+        self.assertEqual(list(self.legacy.iterdir()), [])
+
+    def test_legacy_pin_uses_verified_legacy_wheel(self):
+        self.write_version("1.0.0b1")
+        body = b"fixture-legacy-wheel"
+        expected = self.legacy / REMOTE.LEGACY_PROTOCOL
+        expected.write_bytes(body)
+        with patch.object(REMOTE, "fetch") as fetch, \
+             patch.object(REMOTE, "LEGACY_PROTOCOL_SHA", REMOTE.sha(body)):
+            path, _ = REMOTE.sdk_protocol_wheel(self.source, self.legacy, self.current)
+        fetch.assert_not_called()
+        self.assertEqual(path, expected)
+        self.assertFalse(self.current.exists())
+
+    def test_sdk_pin_refuses_unknown_or_substituted_wheel(self):
+        self.write_version("1.0.0b3")
+        with self.assertRaisesRegex(ValueError, "exactly reviewed"):
+            REMOTE.sdk_protocol_wheel(self.source, self.legacy, self.current)
+        self.write_version("1.0.0b2")
+        with patch.object(REMOTE, "fetch", return_value=b"substituted-wheel"):
+            with self.assertRaisesRegex(ValueError, "wheel digest differs"):
+                REMOTE.sdk_protocol_wheel(self.source, self.legacy, self.current)
+        self.assertFalse(self.current.exists())
+
+
+class SchemaAssetTests(unittest.TestCase):
+    def test_central_schema_asset_must_match_the_committed_bytes(self):
+        schema = b'{"title":"protocol fixture"}'
+        files = {
+            "packages/connectors/go.mod": b"toolchain go1.26.9\n",
+            "packages/connectors/catalog.go": b'const Version = "0.1.17"\n',
+            QUALIFIER.CENTRAL_SCHEMA_SOURCE: schema,
+        }
+        source = io.BytesIO()
+        with tarfile.open(fileobj=source, mode="w") as archive:
+            for name, body in files.items():
+                entry = tarfile.TarInfo(name)
+                entry.size = len(body)
+                archive.addfile(entry, io.BytesIO(body))
+        sources = {path: QUALIFIER.digest(body) for path, body in files.items()}
+        source_digest = QUALIFIER.digest(json.dumps(sources, sort_keys=True, separators=(",", ":")).encode())
+        manifest = {"source_commit": "1" * 40, "source_sha256": source_digest, "go_toolchain": "go1.26.9",
+                    "version": "0.1.17", "files": {QUALIFIER.CENTRAL_SCHEMA_ASSET: {"sha256": QUALIFIER.digest(schema)}}}
+        with patch.object(QUALIFIER.subprocess, "check_output", return_value=source.getvalue()):
+            QUALIFIER.verify_source(manifest)
+            manifest["files"][QUALIFIER.CENTRAL_SCHEMA_ASSET]["sha256"] = "0" * 64
+            with self.assertRaisesRegex(ValueError, "central schema differs"):
+                QUALIFIER.verify_source(manifest)
+
+
 class ReceiptBindingTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix="connector-receipt-fixture-")

@@ -27,3 +27,11 @@ binary manifest. The release builder labels its initial output
 `development-unqualified`. Release qualification must bind a native execution
 receipt and the final checksums to the reviewed source commit. Provider
 enrollment and consumer production rollout have their own acceptance tests.
+
+The manual qualification workflow accepts a reviewed full commit on `main`.
+It installs the candidate SDK with the exact `openagent-tool-protocol` b2 wheel
+in its SDK environment and retains the b1 wheel required by the published beta39
+host closure in the separate host environment. The staging receipt records the
+selected SDK wheel and digest. The workflow stages artifacts for review.
+Since SDK 0.1.13 the payload includes `central-v1.schema.json`. Qualification
+verifies its digest against the protocol schema at the immutable source commit.

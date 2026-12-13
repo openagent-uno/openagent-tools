@@ -19,6 +19,8 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 PLATFORMS = {"darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win32-arm64", "win32-x64"}
 STATUS = "contract-qualified-prerelease"
+CENTRAL_SCHEMA_ASSET = "central-v1.schema.json"
+CENTRAL_SCHEMA_SOURCE = "packages/connectors/central/protocol-v1.schema.json"
 
 
 def digest(data):
@@ -34,6 +36,10 @@ def read_receipt(path):
     data = Path(path).read_bytes()
     require(len(data) <= 1 << 20, "receipt exceeds bound")
     return json.loads(data), {"file": Path(path).name, "bytes": len(data), "sha256": digest(data)}
+
+
+def has_central_schema(version):
+    return tuple(map(int, version.split("."))) >= (0, 1, 13)
 
 
 def verify_source(manifest):
@@ -57,12 +63,18 @@ def verify_source(manifest):
     version = re.search(r'const Version = "(\d+\.\d+\.\d+)"', bodies["packages/connectors/catalog.go"])
     require(toolchain is not None and toolchain[1] == manifest["go_toolchain"], "source toolchain mismatch")
     require(version is not None and version[1] == manifest["version"], "source version mismatch")
+    if has_central_schema(manifest["version"]):
+        schema = manifest["files"].get(CENTRAL_SCHEMA_ASSET, {})
+        require(CENTRAL_SCHEMA_SOURCE in sources and schema.get("sha256") == sources[CENTRAL_SCHEMA_SOURCE],
+                "central schema differs from the immutable commit")
 
 
 def verify_payloads(directory, manifest):
     version = manifest["version"]
     expected = {f"openagent-connectors-{version}-{platform}.tar.gz" for platform in PLATFORMS}
     expected |= {f"openagent_connectors-{version}-py3-none-any.whl", "catalog.json"}
+    if has_central_schema(version):
+        expected.add(CENTRAL_SCHEMA_ASSET)
     require(set(manifest["files"]) == expected, "unexpected build payload list")
     binaries = 0
     for name, metadata in manifest["files"].items():

@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import tarfile
+import tomllib
 import urllib.request
 import urllib.parse
 
@@ -22,8 +23,11 @@ PUBLIC_BASELINES = (
     ("openagent-tools", "connectors-v0.1.3", "03684b84d9738ea7c14073a43110a4fc46744af6bd7ba3438c3059e682af127f"),
 )
 HOST_TOOLS_INDEX = "a0f85b84e6d98f525c466126df7a5de9437d9628127607517a94f1b61b1889e0"
-PROTOCOL = "openagent_tool_protocol-1.0.0b1-py3-none-any.whl"
-PROTOCOL_SHA = "3d4c266eb8e51552408c70448ad7c466a6cb8fa7263939412ce4069c8b73cef2"
+LEGACY_PROTOCOL = "openagent_tool_protocol-1.0.0b1-py3-none-any.whl"
+LEGACY_PROTOCOL_SHA = "3d4c266eb8e51552408c70448ad7c466a6cb8fa7263939412ce4069c8b73cef2"
+SDK_PROTOCOL = "openagent_tool_protocol-1.0.0b2-py3-none-any.whl"
+SDK_PROTOCOL_SHA = "1e0cbdc1007ddcf96aae9538983727841228b40ebb50f481a915d2020115ea6c"
+SDK_PROTOCOL_URL = "https://github.com/openagent-uno/openagent-tools/releases/download/v1.0.0-beta.10/" + SDK_PROTOCOL
 # Bind old artifacts to the exact original base identity set without copying
 # retired catalog entries back into maintained source. The digest covers sorted,
 # compact JSON strings and is independent of catalog order.
@@ -564,8 +568,29 @@ def public_closure(destination):
     receipts.append({"repository": "openagent", "tag": "v1.0.0b6",
                      "index_sha256": HOST_TOOLS_INDEX,
                      "files": {wheel["asset"]: {"sha256": sha(data), "bytes": len(data)}}})
-    assert sha((destination / PROTOCOL).read_bytes()) == PROTOCOL_SHA
+    assert sha((destination / LEGACY_PROTOCOL).read_bytes()) == LEGACY_PROTOCOL_SHA
     return receipts
+
+
+def sdk_protocol_wheel(source, legacy_wheelhouse, sdk_wheelhouse):
+    """Resolve the candidate's exact SDK dependency and preserve the legacy host closure."""
+    pyproject = source / "packages/connectors-python/pyproject.toml"
+    requirements = tomllib.loads(pyproject.read_text())["project"]["dependencies"]
+    pins = [value for value in requirements if value.startswith("openagent-tool-protocol==")]
+    if pins == ["openagent-tool-protocol==1.0.0b1"]:
+        path = legacy_wheelhouse / LEGACY_PROTOCOL
+        if sha(path.read_bytes()) != LEGACY_PROTOCOL_SHA:
+            raise ValueError("Legacy tool protocol wheel digest differs")
+        return path, {"file": path.name, "sha256": LEGACY_PROTOCOL_SHA, "source": "reviewed legacy closure"}
+    if pins != ["openagent-tool-protocol==1.0.0b2"]:
+        raise ValueError("Candidate lacks an exactly reviewed tool protocol dependency")
+    body = fetch(SDK_PROTOCOL_URL, limit=1 << 20)
+    if sha(body) != SDK_PROTOCOL_SHA:
+        raise ValueError("SDK tool protocol wheel digest differs")
+    sdk_wheelhouse.mkdir()
+    path = sdk_wheelhouse / SDK_PROTOCOL
+    path.write_bytes(body)
+    return path, {"file": path.name, "sha256": SDK_PROTOCOL_SHA, "source": SDK_PROTOCOL_URL}
 
 
 def auth_assets(source, bundles, output, evidence, commit, version, native_target):
@@ -690,13 +715,18 @@ def main():
               "catalog_cohort": cohort})
         wheelhouse = temporary / "public-wheelhouse"
         write(evidence / "public-closure.json", public_closure(wheelhouse))
+        protocol, protocol_receipt = sdk_protocol_wheel(source, wheelhouse, temporary / "sdk-wheelhouse")
+        write(evidence / "sdk-protocol.json", protocol_receipt)
         sdk_env, host_env = temporary / "sdk-env", temporary / "host-env"
         for destination in (sdk_env, host_env):
             run(["uv", "venv", "--python", "3.11", str(destination)], destination.name)
         sdk_python, host_python = sdk_env / "bin/python", host_env / "bin/python"
         wheel = bundles / f"openagent_connectors-{manifest['version']}-py3-none-any.whl"
-        run(["uv", "pip", "install", "--python", str(sdk_python), str(wheelhouse / PROTOCOL),
-             str(wheel), "mcp>=1,<2"], "sdk-install")
+        central_host_tests = source / "tests/test_central_connector_python.py"
+        central_http_tests = source / "tests/test_central_connector_http.py"
+        sdk_requirement = str(wheel) + ("[aiohttp]" if central_http_tests.is_file() else "")
+        run(["uv", "pip", "install", "--python", str(sdk_python), str(protocol),
+             sdk_requirement, "mcp>=1,<2"], "sdk-install")
         run(["uv", "pip", "check", "--python", str(sdk_python)], "sdk-check")
         run(["uv", "pip", "install", "--python", str(host_python), "--pre", "--find-links",
              str(wheelhouse), "openagent-framework==1.1.0b39"], "host-install")
@@ -719,6 +749,9 @@ def main():
         if sdk_version in {"0.1.7", "0.1.8", "0.1.9", "0.1.10", "0.1.11", "0.1.12"}:
             shutil.copyfile(source / "packages/connectors-python/tests/test_runner_provider_errors.py",
                             tests / "test_runner_provider_errors.py")
+        for candidate_test in (central_host_tests, central_http_tests):
+            if candidate_test.is_file():
+                shutil.copyfile(candidate_test, tests / candidate_test.name)
         run([str(sdk_python), "-I", "-m", "unittest", "discover", "-s", str(tests), "-v"], "privacy-tests", temporary)
         run([str(sdk_python), "-I", str(source / "scripts/verify_connectors_native.py"),
              "--bundle", str(temporary / "bundle"), "--source-commit", commit,
