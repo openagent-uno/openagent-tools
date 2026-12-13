@@ -169,6 +169,7 @@ The current source tests use synthetic OAuth exchanges only.
 | `miro_mcp` | `client_secret_basic` | `https://mcp.miro.com/` | `boards:read` |
 | `airtable_mcp` | `none` | `https://mcp.airtable.com/mcp` | `schema.bases:read` |
 | `atlassian_mcp` | `none` | `https://mcp.atlassian.com/v2/mcp` | `read:jira:agent-interface` |
+| `notion_mcp` | `none` | `https://mcp.notion.com/mcp` | `default` (private trial only) |
 
 Use the reviewed issuer endpoints and register the callback
 `/v1/oauth/<provider>/callback` on the broker's HTTPS origin. These profiles
@@ -193,9 +194,13 @@ still need authorized fixtures. [Airtable tools](https://airtable.com/developers
 Capture `tools/list` and one successful bounded read in a synthetic workspace
 before activating each connector. Anonymous discovery returns 401. Check the
 confirmed grant scope, the selected resource, the reported read-only tool
-annotation and central disconnection during qualification. Notion's hosted
-server publishes the broad `default` scope and offers write tools. Qualify a
-narrow OAuth grant before adding that profile.
+annotation and central disconnection during qualification.
+
+The [`notion-mcp` private trial](central/README.md#private-notion-mcp-qualification)
+binds one Notion page and projects its ID and title. The provider's `default`
+scope covers reads and writes within the consenting user's permissions. The
+public Central catalog keeps this profile unavailable.
+[Notion hosted tools](https://developers.notion.com/guides/mcp/mcp-supported-tools).
 
 The `atlassian-mcp` adapter uses the primary `getJiraIssue` tool on the v2
 endpoint. A trusted host binds one Jira cloud ID and one issue key when
@@ -205,7 +210,6 @@ requires a public OAuth client with PKCE and the exact Jira read scope.
 The registration and live grant are separate from the legacy Jira REST
 connector. Confirm the selected site, token scope and actual v2 tool result
 against a controlled issue before claiming provider qualification.
-[Notion hosted tools](https://developers.notion.com/guides/mcp/mcp-supported-tools)
 [Atlassian tool scopes](https://support.atlassian.com/atlassian-ai-gateway/docs/supported-tools/).
 
 ## Connectors supplied by a host

@@ -32,6 +32,7 @@ const gmailReadScope = "https://www.googleapis.com/auth/gmail.readonly"
 const gmailComposeScope = "https://www.googleapis.com/auth/gmail.compose"
 const driveMCPQualificationCatalogID = "google-drive-mcp"
 const atlassianMCPQualificationCatalogID = "atlassian-mcp"
+const notionMCPQualificationCatalogID = "notion-mcp"
 
 type qualificationProfile struct {
 	provider           string
@@ -65,6 +66,8 @@ var qualificationProfiles = map[string]qualificationProfile{
 	},
 	atlassianMCPQualificationCatalogID: readQualification(oauth.AtlassianMCPProvider, "atlassian", domain.Files,
 		[]string{oauth.AtlassianMCPReadScope}, "files.atlassian_mcp.issues.get"),
+	notionMCPQualificationCatalogID: readQualification(oauth.NotionMCPProvider, "notion", domain.Files,
+		[]string{oauth.NotionMCPScope}, "files.notion_mcp.pages.get"),
 	driveMCPQualificationCatalogID: readQualification(oauth.GoogleDriveMCPProvider, "google_drive", domain.Files,
 		[]string{oauth.GoogleDriveMCPReadOnlyScope},
 		"files.google_drive_mcp.search", "files.google_drive_mcp.files.get"),

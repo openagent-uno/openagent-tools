@@ -11,6 +11,10 @@ const (
 	MondayMCPResource     = "https://mcp.monday.com/mcp"
 	AtlassianMCPReadScope = "read:jira:agent-interface"
 	AtlassianMCPResource  = "https://mcp.atlassian.com/v2/mcp"
+	NotionMCPProvider     = "notion_mcp"
+	NotionMCPScope        = "default"
+	NotionMCPIssuer       = "https://mcp.notion.com"
+	NotionMCPResource     = NotionMCPIssuer + "/mcp"
 	PublicClientAuth      = "none"
 	clientSecretPost      = "client_secret_post"
 	clientSecretBasic     = "client_secret_basic"
@@ -76,6 +80,17 @@ func resourceOAuthClient(id string) (resourceClientProfile, bool) {
 			resource:         "https://mcp.miro.com/",
 			scope:            "boards:read",
 			authMethod:       clientSecretBasic,
+			refresh:          true,
+			requireScope:     true,
+		}, true
+	case NotionMCPProvider:
+		return resourceClientProfile{
+			authorizationURL: NotionMCPIssuer + "/authorize",
+			tokenURL:         NotionMCPIssuer + "/token",
+			revocationURL:    NotionMCPIssuer + "/token",
+			resource:         NotionMCPResource,
+			scope:            NotionMCPScope,
+			authMethod:       PublicClientAuth,
 			refresh:          true,
 			requireScope:     true,
 		}, true

@@ -74,13 +74,13 @@ func (r *Runtime) Operations(provider string) []domain.Operation {
 
 func NewRuntime(client providers.HTTPDoer) (*Runtime, error) {
 	if client == nil {
-		return NewRuntimeWithCatalog(Catalog(), providers.Catalog())
+		return NewRuntimeWithCatalog(compiledCatalog(), providers.Catalog())
 	}
 	adapters, err := providers.CatalogWithDoer(client)
 	if err != nil {
 		return nil, err
 	}
-	return NewRuntimeWithCatalog(Catalog(), adapters)
+	return NewRuntimeWithCatalog(compiledCatalog(), adapters)
 }
 
 type Binding struct {

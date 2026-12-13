@@ -127,6 +127,11 @@ var catalogEntries = []CatalogEntry{
 		AgentTools: []string{"files.github.issues.create", "files.github.issues.update", "files.github.issue_comments.create"},
 	}},
 	{Item: Item{
+		ID: "notion-mcp", Name: "Notion MCP", Description: "Read the title of a selected Notion page through the hosted Notion MCP server.",
+		Category: "Productivity", Auth: "oauth", Icon: "notion", Capability: "files", Provider: oauth.NotionMCPProvider,
+		ReadTools: []string{"files.notion_mcp.pages.get"}, AgentTools: []string{},
+	}},
+	{Item: Item{
 		ID: "notion", Name: "Notion", Description: "Search shared pages and data sources, read pages and blocks, and create or edit authorized content.",
 		Category: "Productivity", Auth: "oauth", Icon: "notion", Capability: "files", Provider: "notion",
 		ReadTools:  []string{"files.notion.search", "files.notion.pages.get", "files.notion.blocks.children.list", "files.notion.users.get", "files.notion.users.list"},
@@ -234,8 +239,32 @@ var catalogEntries = []CatalogEntry{
 	}, NativeKind: "custom_mcp"},
 }
 
-// Catalog returns a deep copy; hosts cannot mutate the shared authorization descriptor.
+// Catalog returns the public discovery projection as a deep copy.
 func Catalog() []CatalogEntry {
+	items := compiledCatalog()
+	for i := range items {
+		if PrivateQualificationConfigValidator(items[i].Provider) != nil {
+			items[i].Available = false
+			items[i].UnavailableReason = items[i].Name + " is available only through a private qualification."
+		}
+	}
+	return items
+}
+
+// PrivateQualificationConfigValidator identifies private pilot providers and
+// returns the validator for their host-bound resource configuration.
+func PrivateQualificationConfigValidator(provider string) func(json.RawMessage) bool {
+	switch provider {
+	case oauth.AtlassianMCPProvider:
+		return providers.ValidAtlassianMCPConfig
+	case oauth.NotionMCPProvider:
+		return providers.ValidNotionMCPConfig
+	default:
+		return nil
+	}
+}
+
+func compiledCatalog() []CatalogEntry {
 	data, _ := json.Marshal(catalogEntries)
 	var result []CatalogEntry
 	_ = json.Unmarshal(data, &result)

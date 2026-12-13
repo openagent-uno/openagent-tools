@@ -550,6 +550,11 @@ func renderProviderAuthorization(w http.ResponseWriter, provider, target string)
 func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 	provider := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v1/oauth/"), "/callback")
 	q := r.URL.Query()
+	if provider == oauth.NotionMCPProvider &&
+		(len(q["iss"]) != 1 || q.Get("iss") != oauth.NotionMCPIssuer || len(q["state"]) != 1) {
+		fail(w, 400, "invalid_oauth_issuer")
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var tx *Transaction

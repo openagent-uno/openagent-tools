@@ -18,7 +18,6 @@ import (
 	"github.com/openagent-uno/openagent-tools/packages/connectors/auth"
 	"github.com/openagent-uno/openagent-tools/packages/connectors/domain"
 	"github.com/openagent-uno/openagent-tools/packages/connectors/oauth"
-	"github.com/openagent-uno/openagent-tools/packages/connectors/providers"
 )
 
 // Executor is server-owned. Network requests cannot inject an adapter, URL,
@@ -110,9 +109,9 @@ func BuildDescriptors(runtime *connectors.Runtime, qualified map[string]bool, pr
 			item.Available = false
 			item.UnavailableReason = "Official OAuth is not configured on this service."
 		}
-		if item.Provider == oauth.AtlassianMCPProvider {
+		if connectors.PrivateQualificationConfigValidator(item.Provider) != nil {
 			item.Available = false
-			item.UnavailableReason = "Atlassian Rovo MCP is available only through a private qualification."
+			item.UnavailableReason = entry.UnavailableReason
 		}
 		if item.Provider == "shopify" {
 			item.Available = false
@@ -487,8 +486,8 @@ func (s *Server) create(i auth.Installation, input CreateRequest) (Connection, e
 	if !ok || !d.Item.Available || d.Item.Provider == "shopify" || input.ContractSHA256 != d.ContractSHA256 || !recipientValid(input.Recipient) || len(input.Operations) == 0 || len(input.Operations) > 256 || !safeConfig(input.Config) {
 		return Connection{}, auth.ErrDenied
 	}
-	if d.Item.Provider == oauth.AtlassianMCPProvider &&
-		(input.QualificationID == "" || !providers.ValidAtlassianMCPConfig(input.Config)) {
+	if validate := connectors.PrivateQualificationConfigValidator(d.Item.Provider); validate != nil &&
+		(input.QualificationID == "" || !validate(input.Config)) {
 		return Connection{}, auth.ErrDenied
 	}
 	names := map[string]domain.Operation{}
