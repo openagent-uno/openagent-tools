@@ -1,10 +1,13 @@
 # OpenAgent official connectors
 
-SDK 0.1.16 adds a shared host SMTP transport with MIME, attachment, TLS-pool and
-acceptance-identity contracts. Host adoption and live-provider qualification remain
-separate. The current source catalog contains 119 official entries plus Custom
-MCP. Published release inventories below describe their individual tags. A
-catalog entry does not create a provider connection.
+SDK 0.1.20 is a source candidate. It adds a typed monday.com board read,
+resource-bound OAuth profiles, and five private Google read trials alongside
+the existing Drive trial. Each trial binds one registered installation to one
+recipient and expires within 24 hours. The public catalog keeps the trial
+connectors unavailable while their rules are active. See [private Google
+read-only qualifications](central/README.md#private-google-read-only-qualifications).
+The source catalog contains 119 official entries plus Custom MCP. Host adoption,
+live provider tests and public activation each require their own verification.
 
 Shared Go module `github.com/openagent-uno/openagent-tools/packages/connectors`.
 The [published SDK/runner **0.1.12**](https://github.com/openagent-uno/openagent-tools/releases/tag/connectors-v0.1.12)

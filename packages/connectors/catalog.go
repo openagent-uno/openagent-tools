@@ -7,7 +7,7 @@ import (
 	"github.com/openagent-uno/openagent-tools/packages/connectors/providers"
 )
 
-const Version = "0.1.19"
+const Version = "0.1.20"
 
 type Item struct {
 	ID                string   `json:"id"`
