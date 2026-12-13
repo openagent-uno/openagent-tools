@@ -137,6 +137,27 @@ bounded result fixture. Then verify consent, an authorized issue read,
 refresh and disconnection before enabling the connector. The present
 OAuth fixtures use a synthetic client and intercept all HTTP traffic.
 
+## ClickUp MCP public OAuth preparation
+
+`clickup_mcp` has an independent public OAuth client and the callback
+`/v1/oauth/clickup_mcp/callback`. Configure `token_endpoint_auth_method`
+`none`, PKCE `S256`, the sole scope `read`, and resource
+`https://mcp.clickup.com/mcp`. Use the exact endpoints from [ClickUp's
+OAuth issuer metadata](https://mcp.clickup.com/.well-known/oauth-authorization-server)
+and [protected resource metadata](https://mcp.clickup.com/.well-known/oauth-protected-resource/mcp).
+The issuer advertises authorization-code consent. The fixture exercises an
+expiring access token. Renew access with fresh consent when necessary. The
+MCP registration and grant are separate from the existing ClickUp REST connector.
+[ClickUp MCP setup](https://developer.clickup.com/docs/connect-an-ai-assistant-to-clickups-mcp-server).
+
+ClickUp documents the `clickup_get_task` read and its request fields. The
+manual describes the result without a complete wire schema, and anonymous
+`tools/list` returned HTTP 401. Keep the MCP profile out of deployment
+configuration and the signed catalog until an authorized test workspace
+supplies the tool definition and a bounded successful response fixture.
+The current source tests use synthetic OAuth exchanges only.
+[ClickUp MCP tool reference](https://developer.clickup.com/docs/mcp-tools).
+
 ## Connectors supplied by a host
 
 Hosts publish domain tools through their own Custom MCP endpoint with explicit
