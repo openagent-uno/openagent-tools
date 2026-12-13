@@ -13,6 +13,7 @@ import (
 	"github.com/openagent-uno/openagent-tools/packages/connectors/auth"
 	"github.com/openagent-uno/openagent-tools/packages/connectors/domain"
 	"github.com/openagent-uno/openagent-tools/packages/connectors/oauth"
+	"github.com/openagent-uno/openagent-tools/packages/connectors/providers"
 )
 
 // QualificationAdmission is an operator-configured, temporary connector trial for
@@ -32,9 +33,19 @@ const gmailComposeScope = "https://www.googleapis.com/auth/gmail.compose"
 const driveMCPQualificationCatalogID = "google-drive-mcp"
 
 type qualificationProfile struct {
-	provider   string
-	scopes     []string
-	operations map[string]domain.Risk
+	provider           string
+	scopes             []string
+	operations         map[string]domain.Risk
+	readOnlyCapability domain.Capability
+	legacyProvider     string
+}
+
+func readQualification(provider, legacyProvider string, capability domain.Capability, scopes []string, operations ...string) qualificationProfile {
+	risks := make(map[string]domain.Risk, len(operations))
+	for _, name := range operations {
+		risks[name] = domain.RiskRead
+	}
+	return qualificationProfile{provider: provider, scopes: scopes, operations: risks, readOnlyCapability: capability, legacyProvider: legacyProvider}
 }
 
 var qualificationProfiles = map[string]qualificationProfile{
@@ -51,14 +62,24 @@ var qualificationProfiles = map[string]qualificationProfile{
 			"outreach.gmail.messages.send":   domain.RiskPublish,
 		},
 	},
-	driveMCPQualificationCatalogID: {
-		provider: oauth.GoogleDriveMCPProvider,
-		scopes:   []string{oauth.GoogleDriveMCPReadOnlyScope},
-		operations: map[string]domain.Risk{
-			"files.google_drive_mcp.search":    domain.RiskRead,
-			"files.google_drive_mcp.files.get": domain.RiskRead,
-		},
-	},
+	driveMCPQualificationCatalogID: readQualification(oauth.GoogleDriveMCPProvider, "google_drive", domain.Files,
+		[]string{oauth.GoogleDriveMCPReadOnlyScope},
+		"files.google_drive_mcp.search", "files.google_drive_mcp.files.get"),
+	"gmail-mcp": readQualification(oauth.GoogleGmailMCPProvider, "gmail", domain.Outreach,
+		[]string{oauth.GoogleGmailMCPReadOnlyScope},
+		"outreach.gmail_mcp.threads.search", "outreach.gmail_mcp.messages.get"),
+	"google-calendar-mcp": readQualification(oauth.GoogleCalendarMCPProvider, "google_calendar", domain.Files,
+		[]string{oauth.GoogleCalendarListScope, oauth.GoogleCalendarEventsReadOnlyScope},
+		"files.google_calendar_mcp.calendars.list", "files.google_calendar_mcp.events.list"),
+	"google-sheets-mcp": readQualification(oauth.GoogleSheetsMCPProvider, "", domain.Files,
+		[]string{oauth.GoogleSheetsMCPReadOnlyScope}, "files.google_sheets_mcp.values.get"),
+	"google-tasks-mcp": readQualification(oauth.GoogleTasksMCPProvider, "", domain.Files,
+		[]string{oauth.GoogleTasksMCPReadOnlyScope},
+		"files.google_tasks_mcp.task_lists.list", "files.google_tasks_mcp.tasks.list"),
+	"google-analytics": readQualification("google_analytics", "", domain.Ads,
+		[]string{providers.GoogleAnalyticsReadScope},
+		"ads.google_analytics.account_summaries.list", "ads.google_analytics.reports.run",
+		"ads.google_analytics.realtime.run", "ads.google_analytics.metadata.get"),
 }
 
 func qualificationSupported(catalogID string) bool {
@@ -86,8 +107,8 @@ func qualificationDescriptor(d Descriptor) bool {
 		len(d.Operations) != len(profile.operations) {
 		return false
 	}
-	driveMCP := d.Item.ID == driveMCPQualificationCatalogID
-	if driveMCP && (d.Item.Capability != string(domain.Files) || len(d.Item.AgentTools) != 0) {
+	readOnly := profile.readOnlyCapability != ""
+	if readOnly && (d.Item.Capability != string(profile.readOnlyCapability) || len(d.Item.AgentTools) != 0) {
 		return false
 	}
 	seen := map[string]bool{}
@@ -95,7 +116,7 @@ func qualificationDescriptor(d Descriptor) bool {
 		risk, ok := profile.operations[op.Name]
 		if !ok || seen[op.Name] || op.Risk != risk || op.Provider != profile.provider ||
 			op.Mode != domain.OperationTyped || op.InternalOnly ||
-			(driveMCP && !slices.Equal(profile.scopes, op.RequiredScopes)) {
+			(readOnly && !exactQualificationScopes(profile.scopes, op.RequiredScopes)) {
 			return false
 		}
 		seen[op.Name] = true
@@ -111,18 +132,34 @@ type qualificationTrial struct {
 func qualificationProviderAllowed(catalogID string, providers map[string]oauth.Provider) bool {
 	profile := qualificationProfiles[catalogID]
 	p := providers[profile.provider]
-	if p.ID != profile.provider || !p.PKCE || len(p.Scopes) != len(profile.scopes) {
+	if p.ID != profile.provider || !p.PKCE || !exactQualificationScopes(profile.scopes, p.Scopes) {
 		return false
 	}
-	for _, scope := range profile.scopes {
-		if !slices.Contains(p.Scopes, scope) {
+	if profile.readOnlyCapability == "" {
+		return true
+	}
+	legacy := providers[profile.legacyProvider]
+	if p.AppID == "" || p.ClientID == "" || (legacy.ID != "" && (p.AppID == legacy.AppID || p.ClientID == legacy.ClientID)) {
+		return false
+	}
+	// Workspace MCP already checks Google OAuth targets in the engine. Apply the
+	// same target boundary to Analytics here without changing its existing flow.
+	if catalogID == "google-analytics" {
+		return p.AuthorizationURL == "https://accounts.google.com/o/oauth2/v2/auth" &&
+			p.TokenURL == "https://oauth2.googleapis.com/token" &&
+			(p.RevocationURL == "" || p.RevocationURL == "https://oauth2.googleapis.com/revoke")
+	}
+	return true
+}
+
+func exactQualificationScopes(expected, actual []string) bool {
+	if len(expected) != len(actual) {
+		return false
+	}
+	for _, scope := range expected {
+		if !slices.Contains(actual, scope) {
 			return false
 		}
-	}
-	if catalogID == driveMCPQualificationCatalogID {
-		legacy := providers["google_drive"]
-		return p.AppID != "" && p.ClientID != "" &&
-			(legacy.ID == "" || p.AppID != legacy.AppID && p.ClientID != legacy.ClientID)
 	}
 	return true
 }
@@ -154,7 +191,7 @@ func prepareQualifications(gmail *QualificationAdmission, configured []Qualifica
 		if !ok || !qualificationDescriptor(d) || !qualificationProviderAllowed(rule.CatalogID, providers) {
 			return nil, auth.ErrDenied
 		}
-		if rule.CatalogID == driveMCPQualificationCatalogID && d.Item.Available {
+		if qualificationProfiles[rule.CatalogID].readOnlyCapability != "" && d.Item.Available {
 			return nil, auth.ErrDenied
 		}
 		d.Item.Available, d.Item.UnavailableReason = true, ""

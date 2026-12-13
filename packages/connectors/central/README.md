@@ -48,7 +48,7 @@ Register `google_drive_mcp` with its own OAuth application identity and
 `/v1/oauth/google_drive_mcp/callback` on the serving HTTPS origin. It
 uses Google's fixed authorization and token URLs, PKCE and the one
 scope `https://www.googleapis.com/auth/drive.metadata.readonly`. Qualify the
-`google-drive-mcp` catalog entry through the [private trial](#private-google-drive-mcp-qualification)
+`google-drive-mcp` catalog entry through a [private trial](#private-google-read-only-qualifications)
 before considering public enablement. Connections obtain fresh consent and bind to
 that entry's contract hash. The legacy `google-drive` entry and its
 connections retain their separate contract and grant. [Google's Workspace MCP configuration](https://developers.google.com/workspace/guides/configure-mcp-servers).
@@ -65,9 +65,9 @@ broker's HTTPS origin, and exactly one scope.
 | `google-tasks-mcp` | `google_tasks_mcp` | `/v1/oauth/google_tasks_mcp/callback` | `https://www.googleapis.com/auth/tasks.readonly` |
 
 Both profiles use Google's published OAuth endpoints, PKCE and fresh
-consent with a provider-specific grant. Add each catalog ID to
-`qualified_catalog_ids` after validating consent, a bounded authorized
-read and disconnection. [Google Workspace MCP configuration](https://developers.google.com/workspace/guides/configure-mcp-servers).
+consent with a provider-specific grant. Use a [private trial](#private-google-read-only-qualifications)
+to verify consent, a bounded read and disconnection before considering public
+enrollment. [Google Workspace MCP configuration](https://developers.google.com/workspace/guides/configure-mcp-servers).
 
 ### Google Calendar MCP enrollment
 
@@ -77,9 +77,10 @@ the Google OAuth client's AI-agent setting and configure exactly
 `https://www.googleapis.com/auth/calendar.calendarlist.readonly` and
 `https://www.googleapis.com/auth/calendar.events.readonly`. Both read
 operations require the complete profile. Existing Calendar REST connections
-retain their own provider ID, contract and OAuth grant. Verify consent,
-both self-mode reads and revocation before adding `google-calendar-mcp` to
-`qualified_catalog_ids`. [Google's Calendar MCP setup](https://developers.google.com/workspace/calendar/api/guides/configure-mcp-server).
+retain their own provider ID, contract and OAuth grant. Use a
+[private trial](#private-google-read-only-qualifications) to verify consent,
+both self-mode reads and revocation before considering public enrollment.
+[Google's Calendar MCP setup](https://developers.google.com/workspace/calendar/api/guides/configure-mcp-server).
 
 `NewRegistry(revision, keyID, privateKey, descriptors)` creates an immutable registry. `Snapshot(now)` signs a five-minute snapshot; `Lookup(id)` returns an independent descriptor copy. Replace the registry with a higher revision to publish changed descriptors. New signature timestamps may renew the same revision; descriptor content may not drift at that revision. Public operations cannot be raw, internal-only, or inconsistent with the declared provider/capability/tool set.
 
@@ -281,27 +282,63 @@ are synthetic; they neither qualify live Gmail nor complete Google's review
 or any required security assessment. Public activation remains a separate,
 reviewed decision after those gates.
 
-### Private Google Drive MCP qualification
+### Private Google read-only qualifications
 
-Add one object in the optional `qualifications` array with the same fields
-shown above, `catalog_id` set to `google-drive-mcp` and a unique rule ID.
-The broker allows one rule per supported catalog ID. A Drive rule can coexist
-with a legacy `gmail_qualification` rule. An active Drive trial requires its
-public descriptor to be unavailable, so leave Drive out of `qualified_catalog_ids`.
+Add a rule to the optional `qualifications` array using the fields in the
+[Gmail example](#private-gmail-qualification). Use one rule per catalog ID, a
+unique rule ID, one registered installation, one exact workspace and subject,
+and a UTC deadline at most 24 hours ahead. The public descriptor must remain
+unavailable while a read-only trial is active. Leave its ID out of
+`qualified_catalog_ids`. Multiple provider trials can run concurrently,
+including alongside a legacy `gmail_qualification` rule for `gmail`.
 
-Register the separate `google_drive_mcp` OAuth app with PKCE and exactly
-`https://www.googleapis.com/auth/drive.metadata.readonly`. The trial uses the two
-compiled typed read operations `files.google_drive_mcp.search` and
-`files.google_drive_mcp.files.get`. The provider scope grants read access
-according to the Google account's own permissions. Use a test account and
-a controlled test file to qualify a metadata read.
+Each trial requires a catalog descriptor with hosted OAuth, service custody
+and the exact set of typed read operations listed below. Scope names use the
+prefix `https://www.googleapis.com/auth/`.
 
-Call `client.QualificationCatalogFor(ctx, recipient, "google-drive-mcp")`.
-The signed request adds `catalog_id` to the existing recipient object wrapper.
-Use the returned qualification ID, exact contract hash and selected read
-operation in `Create`. Complete OAuth and check the read result through the
-normal Central Go client. Verify that an unrelated installation or recipient
-cannot discover or use the trial. Disconnect and remove the rule afterward.
-The broker's existing deadline and cleanup semantics apply to both connectors.
+| Catalog ID | Provider ID | OAuth scopes | Typed read operations |
+| --- | --- | --- | --- |
+| `google-drive-mcp` | `google_drive_mcp` | `drive.metadata.readonly` | `files.google_drive_mcp.search`, `files.google_drive_mcp.files.get` |
+| `gmail-mcp` | `gmail_mcp` | `gmail.readonly` | `outreach.gmail_mcp.threads.search`, `outreach.gmail_mcp.messages.get` |
+| `google-calendar-mcp` | `google_calendar_mcp` | `calendar.calendarlist.readonly`, `calendar.events.readonly` | `files.google_calendar_mcp.calendars.list`, `files.google_calendar_mcp.events.list` |
+| `google-sheets-mcp` | `google_sheets_mcp` | `spreadsheets.readonly` | `files.google_sheets_mcp.values.get` |
+| `google-tasks-mcp` | `google_tasks_mcp` | `tasks.readonly` | `files.google_tasks_mcp.task_lists.list`, `files.google_tasks_mcp.tasks.list` |
+| `google-analytics` | `google_analytics` | `analytics.readonly` | `ads.google_analytics.account_summaries.list`, `ads.google_analytics.reports.run`, `ads.google_analytics.realtime.run`, `ads.google_analytics.metadata.get` |
+
+Configure PKCE and the exact scopes for each provider. The corresponding
+callback on the serving HTTPS origin is `/v1/oauth/<provider_id>/callback`.
+Gmail MCP, Drive MCP and Calendar MCP must use both a different `app_id`
+and a different `client_id` from their corresponding legacy providers when
+those providers are configured. The same Google AI-agent OAuth client may
+serve distinct MCP profiles if its registration permits their callbacks. Each
+profile still has its own provider ID, scope check and grant binding. Analytics
+uses REST with Google's fixed authorization endpoint
+`https://accounts.google.com/o/oauth2/v2/auth` and token endpoint
+`https://oauth2.googleapis.com/token`. Its optional revocation endpoint is
+`https://oauth2.googleapis.com/revoke`.
+
+Call `client.QualificationCatalogFor(ctx, recipient, catalogID)`. The
+installation-signed request adds `catalog_id` to the recipient wrapper.
+The response signs one descriptor and the complete admission rule. Its
+lifetime is at most five minutes and is capped by the rule deadline. The
+Go client keeps revision and content checks separate from the public catalog
+and from other installations, rule IDs and recipients. Use the signed
+qualification ID, exact contract hash and selected read operations in
+`Create`. Complete fresh OAuth and check a bounded read through the normal
+Central Go client. Verify that a different installation or recipient cannot
+discover or use the trial. The same rule checks apply to pending consent,
+credential acceptance, refresh, execution and outcome reads.
+
+After the trial, disconnect its handle and remove the rule. Disconnect
+removes usable service-held token material for that handle. Verify revocation
+at the provider separately when the QA plan requires it. A handle can still
+be disconnected by its owner after the rule expires or is removed.
+
+#### Private Google Drive MCP qualification
+
+For Drive, call `client.QualificationCatalogFor(ctx, recipient, "google-drive-mcp")`
+using the [private trial rules above](#private-google-read-only-qualifications).
+Use a test account and a controlled file for the metadata read. Google
+authorizes access according to the account's own permissions.
 
 See the [21 October per-provider activation gates](../../../docs/central-oauth-activation-2026-10-21.md) before enabling an OAuth descriptor. Existing broker configuration and legacy lifecycle receipts do not qualify the new central custody and execution path.
