@@ -19,6 +19,8 @@ const (
 	workspaceMCPMaxResponse = 1 << 20
 )
 
+var errWorkspaceMCPData = errors.New("invalid Workspace MCP tool result")
+
 // A session belongs to one invocation and credential. No discovery, resource
 // loading, redirects or server-initiated requests are needed for fixed reads.
 type workspaceMCPClient struct {
@@ -188,4 +190,35 @@ func (c *workspaceMCPClient) invoke(ctx context.Context, id, tool string, args m
 		return nil, err
 	}
 	return c.call(ctx, "tools/call", id+":call", map[string]any{"name": tool, "arguments": args})
+}
+
+// Workspace MCP tool data arrives as structured content or one JSON text block.
+// A structured response can also contain text for legacy clients. Never expose
+// that text or accept another content type, including provider interactions.
+func workspaceMCPData(result map[string]any) (any, error) {
+	for key, value := range result {
+		if key != "content" && key != "structuredContent" && !(key == "isError" && value == false) {
+			return nil, errWorkspaceMCPData
+		}
+	}
+	value, structured := result["structuredContent"]
+	raw, present := result["content"]
+	if !present && structured {
+		return value, nil
+	}
+	blocks, ok := raw.([]any)
+	if !ok || !structured && len(blocks) != 1 {
+		return nil, errWorkspaceMCPData
+	}
+	for _, rawBlock := range blocks {
+		block, ok := rawBlock.(map[string]any)
+		body, text := block["text"].(string)
+		if !ok || block["type"] != "text" || !text {
+			return nil, errWorkspaceMCPData
+		}
+		if !structured {
+			return decodeUniqueMCPJSON([]byte(body), workspaceMCPMaxResponse)
+		}
+	}
+	return value, nil
 }

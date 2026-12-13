@@ -224,27 +224,9 @@ func projectDriveMCPFile(value any) (driveMCPFile, error) {
 }
 
 func driveMCPData(result map[string]any, call driveMCPCall) (any, error) {
-	for key, value := range result {
-		if key != "content" && key != "structuredContent" && !(key == "isError" && value == false) {
-			return nil, errDriveMCPResult
-		}
-	}
-	value, structured := result["structuredContent"]
-	if !structured {
-		content, ok := result["content"].([]any)
-		if !ok || len(content) != 1 {
-			return nil, errDriveMCPResult
-		}
-		block, ok := content[0].(map[string]any)
-		text, textOK := block["text"].(string)
-		if !ok || block["type"] != "text" || !textOK {
-			return nil, errDriveMCPResult
-		}
-		var err error
-		value, err = decodeUniqueMCPJSON([]byte(text), workspaceMCPMaxResponse)
-		if err != nil {
-			return nil, errDriveMCPResult
-		}
+	value, err := workspaceMCPData(result)
+	if err != nil {
+		return nil, errDriveMCPResult
 	}
 	if call.fileID != "" {
 		file, err := projectDriveMCPFile(value)
