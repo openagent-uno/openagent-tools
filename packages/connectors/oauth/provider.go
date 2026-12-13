@@ -719,6 +719,9 @@ func (e Engine) request(ctx context.Context, p Provider, shop string, fields url
 		(previous == "" && (wire.Scope == "" || wire.RefreshToken == ""))) {
 		return Token{}, failure("token", "workspace_mcp_grant")
 	}
+	if p.ID == MondayAPIProvider && (wire.RefreshToken == "" || wire.RefreshToken == previous || wire.RefreshToken == wire.AccessToken) {
+		return Token{}, failure("token", "monday_api_refresh")
+	}
 	if profile, reviewed := resourceOAuthClient(p.ID); reviewed {
 		if !strings.EqualFold(wire.TokenType, "bearer") || wire.ExpiresIn <= 0 ||
 			(wire.Scope != "" && wire.Scope != profile.scope) || (previous == "" && profile.requireScope && wire.Scope == "") {
@@ -833,11 +836,11 @@ func (e Engine) Revoke(ctx context.Context, p Provider, token, shop string) erro
 // RevokeGrant uses the provider's reviewed grant revocation contract.
 // Tokens must be bound to the configured application by the caller.
 func (e Engine) RevokeGrant(ctx context.Context, p Provider, token Token) error {
-	if p.IsMondayStaticApp() {
+	if p.IsMondayOAuth21App() {
 		if !SupportsGrantRevocation(p) {
 			return ErrAuthentication
 		}
-		return e.RevokeMondayStaticGrant(ctx, p, token)
+		return e.revokeMondayOAuth21Grant(ctx, p, token)
 	}
 	if !SupportsGrantRevocation(p) || token.AppID != p.AppID || !validAPIOnlyToken(token.AccessToken) ||
 		(token.RefreshToken != "" && !validAPIOnlyToken(token.RefreshToken)) {
@@ -860,7 +863,7 @@ func (e Engine) RevokeGrant(ctx context.Context, p Provider, token Token) error 
 }
 
 func (e Engine) revoke(ctx context.Context, p Provider, token, shop, hint string) error {
-	if p.IsMondayStaticApp() || !validOAuthClient(p, p.Scopes) || p.RevocationURL == "" || token == "" || len(token) > 65536 || strings.ContainsAny(token, "\r\n\x00") {
+	if p.IsMondayOAuth21App() || !validOAuthClient(p, p.Scopes) || p.RevocationURL == "" || token == "" || len(token) > 65536 || strings.ContainsAny(token, "\r\n\x00") {
 		return ErrAuthentication
 	}
 	u, err := e.target(p, p.RevocationURL, shop)

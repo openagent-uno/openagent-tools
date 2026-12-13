@@ -252,7 +252,7 @@ func (f *qualificationFixture) approveProviderWithCallback(t *testing.T, c Conne
 		t.Fatal("OAuth endpoint received an unexpected resource parameter")
 	}
 	callbackQuery := url.Values{"state": {link.Query().Get("state")}, "code": {"fixture-code"}}
-	if provider.IsMondayStaticApp() {
+	if provider.IsMondayOAuth21App() {
 		callbackQuery.Set("status", "success")
 		callbackQuery.Set("iss", oauth.MondayStaticIssuer)
 	}

@@ -113,6 +113,11 @@ var catalogEntries = []CatalogEntry{
 		ReadTools: []string{"files.google_tasks_mcp.task_lists.list", "files.google_tasks_mcp.tasks.list"}, AgentTools: []string{},
 	}},
 	{Item: Item{
+		ID: "monday-api", Name: "monday.com Board", Description: "Read the name and identifier of one selected monday.com board.",
+		Category: "Productivity", Auth: "oauth", Icon: "layout", Capability: "files", Provider: oauth.MondayAPIProvider,
+		ReadTools: []string{"files.monday_api.boards.get"}, AgentTools: []string{},
+	}},
+	{Item: Item{
 		ID: "monday-mcp", Name: "monday.com MCP", Description: "Read metadata for a specific board through the official monday.com MCP server with separate read-only consent.",
 		Category: "Productivity", Auth: "oauth", Icon: "layout", Capability: "files", Provider: oauth.MondayMCPProvider,
 		ReadTools: []string{"files.monday_mcp.boards.get"}, AgentTools: []string{},
@@ -280,6 +285,8 @@ func PrivateQualificationConfigValidator(provider string) func(json.RawMessage) 
 		return providers.ValidLinearMCPConfig
 	case oauth.NotionMCPProvider:
 		return providers.ValidNotionMCPConfig
+	case oauth.MondayAPIProvider:
+		return providers.ValidMondayAPIConfig
 	default:
 		return nil
 	}

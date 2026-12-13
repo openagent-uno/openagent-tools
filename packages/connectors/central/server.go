@@ -484,7 +484,8 @@ func (s *Server) create(i auth.Installation, input CreateRequest) (Connection, e
 	var trial qualificationTrial
 	if input.QualificationID != "" {
 		trial = s.qualifications[input.CatalogID]
-		if trial.admission.ID != input.QualificationID || !trial.admits(i.ID, input.Recipient, s.now()) || !trial.admission.permitsConfig(input.Config) {
+		if trial.admission.ID != input.QualificationID || !trial.admits(i.ID, input.Recipient, s.now()) ||
+			!trial.admission.permitsConfig(input.Config) {
 			return Connection{}, auth.ErrDenied
 		}
 		d, ok = trial.registry.Lookup(input.CatalogID)

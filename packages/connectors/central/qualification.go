@@ -39,6 +39,7 @@ const atlassianMCPQualificationCatalogID = "atlassian-mcp"
 const notionMCPQualificationCatalogID = "notion-mcp"
 const linearMCPQualificationCatalogID = "linear-mcp"
 const mondayMCPQualificationCatalogID = "monday-mcp"
+const mondayAPIQualificationCatalogID = "monday-api"
 const mondayMCPQualificationOperation = "files.monday_mcp.boards.get"
 
 type qualificationProfile struct {
@@ -95,6 +96,8 @@ var qualificationProfiles = map[string]qualificationProfile{
 		"files.google_tasks_mcp.task_lists.list", "files.google_tasks_mcp.tasks.list"),
 	linearMCPQualificationCatalogID: readQualification(oauth.LinearMCPProvider, "", domain.Files,
 		[]string{oauth.LinearMCPReadScope}, "files.linear_mcp.issues.get"),
+	mondayAPIQualificationCatalogID: readQualification(oauth.MondayAPIProvider, oauth.MondayMCPProvider, domain.Files,
+		[]string{oauth.MondayBoardsReadScope}, "files.monday_api.boards.get"),
 	mondayMCPQualificationCatalogID: readQualification(oauth.MondayMCPProvider, "monday", domain.Files,
 		[]string{oauth.MondayMCPReadScope}, mondayMCPQualificationOperation),
 	"google-analytics": readQualification("google_analytics", "", domain.Ads,
@@ -119,7 +122,7 @@ func (q QualificationAdmission) validResource() bool {
 	if q.CatalogID == vercelMCPQualificationCatalogID {
 		return providers.ValidVercelMCPProjectRef(q.ResourceID)
 	}
-	if q.CatalogID != mondayMCPQualificationCatalogID {
+	if q.CatalogID != mondayMCPQualificationCatalogID && q.CatalogID != mondayAPIQualificationCatalogID {
 		return q.ResourceID == ""
 	}
 	id, err := strconv.ParseInt(q.ResourceID, 10, 64)
@@ -127,22 +130,32 @@ func (q QualificationAdmission) validResource() bool {
 	return err == nil && id >= 1 && id <= 9_007_199_254_740_991 && strconv.FormatInt(id, 10) == q.ResourceID
 }
 
-func (q QualificationAdmission) permitsConfig(raw json.RawMessage) bool {
-	if q.CatalogID != vercelMCPQualificationCatalogID {
+func (q QualificationAdmission) permitsConfig(config json.RawMessage) bool {
+	var key string
+	switch q.CatalogID {
+	case mondayAPIQualificationCatalogID:
+		key = "board_id"
+	case vercelMCPQualificationCatalogID:
+		key = "project_ref"
+	default:
 		return true
 	}
-	var config map[string]string
-	return q.validResource() && strict(raw, &config) && len(config) == 1 && config["project_ref"] == q.ResourceID
+	var values map[string]string
+	return q.validResource() && strict(config, &values) && len(values) == 1 && values[key] == q.ResourceID
 }
 
 func (q QualificationAdmission) permitsArguments(raw json.RawMessage) bool {
-	if q.CatalogID != mondayMCPQualificationCatalogID {
+	var args map[string]json.RawMessage
+	switch q.CatalogID {
+	case mondayAPIQualificationCatalogID, vercelMCPQualificationCatalogID:
+		return strict(raw, &args) && args != nil && len(args) == 0
+	case mondayMCPQualificationCatalogID:
+		// Match exact decimal JSON against the signed resource. This also rejects
+		// a string, another identifier, a duplicate key, or an extra argument.
+		return q.validResource() && strict(raw, &args) && len(args) == 1 && string(args["board_id"]) == q.ResourceID
+	default:
 		return true
 	}
-	var args map[string]json.RawMessage
-	// Match exact decimal JSON against the signed resource. This also rejects
-	// a string, another identifier, a duplicate key, or an extra argument.
-	return q.validResource() && strict(raw, &args) && len(args) == 1 && string(args["board_id"]) == q.ResourceID
 }
 
 func qualificationHash(q QualificationAdmission) string {
@@ -193,6 +206,9 @@ func qualificationProviderAllowed(catalogID string, providers map[string]oauth.P
 	legacy := providers[profile.legacyProvider]
 	if p.AppID == "" || p.ClientID == "" || (legacy.ID != "" && (p.AppID == legacy.AppID || p.ClientID == legacy.ClientID)) {
 		return false
+	}
+	if catalogID == mondayAPIQualificationCatalogID {
+		return oauth.SupportsGrantRevocation(p) && (oauth.Engine{}).ValidateConfiguration(p) == nil
 	}
 	// Workspace MCP already checks Google OAuth targets in the engine. Apply the
 	// same target boundary to Analytics here without changing its existing flow.

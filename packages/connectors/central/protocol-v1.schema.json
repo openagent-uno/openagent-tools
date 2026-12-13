@@ -638,6 +638,7 @@
         "google-sheets-mcp",
         "google-tasks-mcp",
         "linear-mcp",
+        "monday-api",
         "monday-mcp",
         "notion-mcp",
         "vercel-mcp"
@@ -705,7 +706,7 @@
         {
           "properties": {
             "catalog_id": {
-              "const": "monday-mcp"
+              "enum": ["monday-api", "monday-mcp"]
             },
             "resource_id": {
               "pattern": "^[1-9][0-9]{0,15}$"
@@ -733,6 +734,7 @@
             "catalog_id": {
               "not": {
                 "enum": [
+                  "monday-api",
                   "monday-mcp",
                   "vercel-mcp"
                 ]

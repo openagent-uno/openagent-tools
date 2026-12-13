@@ -634,6 +634,36 @@ issue before qualifying the projection. Disconnect the broker handle and
 verify revocation separately in the Linear account.
 [Managing authorized applications](https://linear.app/docs/security-and-access).
 
+### Private monday.com Platform API qualification
+
+Register a separate monday.com Developer Center OAuth 2.1 app with the
+sole scope `boards:read` and callback `/v1/oauth/monday_api/callback` on
+the broker's HTTPS origin. Configure the provider as `monday_api` with
+PKCE S256, a server-held secret file, and `client_secret_post`. Use
+`https://auth.monday.com/oauth2/authorize` for authorization and
+`https://auth.monday.com/oauth_ms/oauth/token` for token exchange and
+refresh. Set the revocation URL to
+`https://auth.monday.com/oauth_ms/oauth/revoke` and the revocation endpoint
+authentication method to `client_secret_post`. Leave `resource` and
+`mcp_app_mode` unset. Keep the client and app IDs separate from the MCP app.
+The issuer callback checks state, status and issuer. Initial grants need to
+report the exact read scope. Refresh must rotate the refresh token.
+
+Use a private qualification with `catalog_id: "monday-api"` and
+`resource_id` set to the exact decimal ID of the test board. After
+`QualificationCatalogFor`, create the binding with that same identifier
+in `config: {"board_id": "<decimal board ID>"}`. Invoke
+`files.monday_api.boards.get` with `{}`. Its fixed GraphQL query uses API
+version `2026-10` and returns only the matching board's ID and name.
+Allow HTTPS transport to `auth.monday.com` and `api.monday.com`. Keep
+ordinary enrollment disabled while qualifying real consent, read access,
+and revocation on a controlled board. Account administrators can install
+a distributed app in the selected monday.com accounts.
+
+[OAuth 2.1](https://developer.monday.com/apps/docs/oauth-2-1)
+· [Boards API](https://developer.monday.com/api-reference/reference/boards)
+· [App distribution](https://developer.monday.com/apps/docs/install-and-share-your-apps)
+
 ### Private monday.com MCP qualification
 
 Use a `qualifications` row (or the embedding service's equivalent) for

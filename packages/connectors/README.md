@@ -6,12 +6,16 @@ private profiles for Airtable, Atlassian Rovo and Notion, and refresh-token
 revocation for static monday.com clients. Linear MCP stays unavailable by
 default and keeps the existing Linear token connector intact. See the [Central
 enrollment and qualification contracts](central/README.md).
-The source catalog contains 123 official entries plus Custom MCP. Host adoption,
+The source catalog contains 124 official entries plus Custom MCP. Host adoption,
 live provider tests and public activation each require their own verification.
 
 SDK 0.1.22 adds opt-in Airtable MCP table and field metadata
 for one selected base with the existing signed resource-input protocol.
 See the [Airtable MCP enrollment contract](central/README.md#airtable-mcp-enrollment).
+
+The monday.com Platform API candidate uses a dedicated OAuth 2.1 app and a
+private board admission. See the [monday.com Platform API qualification
+contract](central/README.md#private-mondaycom-platform-api-qualification).
 
 Shared Go module `github.com/openagent-uno/openagent-tools/packages/connectors`.
 The [published SDK/runner **0.1.12**](https://github.com/openagent-uno/openagent-tools/releases/tag/connectors-v0.1.12)

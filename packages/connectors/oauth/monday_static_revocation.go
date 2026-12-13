@@ -13,15 +13,26 @@ import (
 // SupportsMondayStaticGrantRevocation reports whether the operator explicitly
 // configured the documented endpoint for the reviewed static app profile.
 func SupportsMondayStaticGrantRevocation(p Provider) bool {
-	return p.IsMondayStaticApp() && p.RevocationURL == MondayStaticRevocationURL && p.AppID != "" &&
+	return p.IsMondayStaticApp() && supportsMondayOAuth21GrantRevocation(p)
+}
+
+func supportsMondayOAuth21GrantRevocation(p Provider) bool {
+	return p.IsMondayOAuth21App() && p.RevocationURL == MondayStaticRevocationURL && p.AppID != "" &&
 		len(p.ClientID) <= 1024 && validAPIOnlyToken(p.ClientID) && validOAuthClient(p, p.Scopes)
 }
 
 // RevokeMondayStaticGrant requests whole-authorization revocation with the
 // refresh token of a grant already authenticated by the caller.
 func (e Engine) RevokeMondayStaticGrant(ctx context.Context, p Provider, grant Token) error {
-	if ctx == nil || !SupportsMondayStaticGrantRevocation(p) || grant.AppID != p.AppID ||
-		!slices.Equal(grant.Scopes, []string{MondayMCPReadScope}) ||
+	if !p.IsMondayStaticApp() {
+		return ErrAuthentication
+	}
+	return e.revokeMondayOAuth21Grant(ctx, p, grant)
+}
+
+func (e Engine) revokeMondayOAuth21Grant(ctx context.Context, p Provider, grant Token) error {
+	if ctx == nil || !supportsMondayOAuth21GrantRevocation(p) || grant.AppID != p.AppID ||
+		!slices.Equal(grant.Scopes, []string{MondayBoardsReadScope}) ||
 		!validAPIOnlyToken(grant.RefreshToken) || grant.RefreshToken == grant.AccessToken {
 		return ErrAuthentication
 	}

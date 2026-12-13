@@ -17,13 +17,15 @@ const (
 	LinearMCPReadScope        = "read"
 	ClickUpMCPProvider        = "clickup_mcp"
 	MondayMCPProvider         = "monday_mcp"
+	MondayAPIProvider         = "monday_api"
 	AirtableMCPProvider       = "airtable_mcp"
 	AirtableMCPIssuer         = "https://airtable.com/oauth2/v1"
 	AirtableMCPResource       = "https://mcp.airtable.com"
 	AirtableMCPReadScope      = "schema.bases:read"
 	MiroMCPProvider           = "miro_mcp"
 	AtlassianMCPProvider      = "atlassian_mcp"
-	MondayMCPReadScope        = "boards:read"
+	MondayBoardsReadScope     = "boards:read"
+	MondayMCPReadScope        = MondayBoardsReadScope
 	MondayMCPResource         = "https://mcp.monday.com/mcp"
 	MondayStaticAppMode       = "static"
 	MondayStaticIssuer        = "https://auth.monday.com"
@@ -84,6 +86,16 @@ func resourceOAuthClient(id string) (resourceClientProfile, bool) {
 			resource:         "https://mcp.clickup.com/mcp",
 			scope:            "read",
 			authMethod:       PublicClientAuth,
+		}, true
+	case MondayAPIProvider:
+		return resourceClientProfile{
+			authorizationURL: MondayStaticIssuer + "/oauth2/authorize",
+			tokenURL:         MondayStaticIssuer + "/oauth_ms/oauth/token",
+			revocationURL:    MondayStaticRevocationURL,
+			scope:            MondayBoardsReadScope,
+			authMethod:       clientSecretPost,
+			refresh:          true,
+			requireScope:     true,
 		}, true
 	case MondayMCPProvider:
 		return resourceClientProfile{
@@ -147,17 +159,23 @@ func (p Provider) IsMondayStaticApp() bool {
 	return p.ID == MondayMCPProvider && p.MCPAppMode == MondayStaticAppMode
 }
 
-// RequiresPrivateQualification protects both resource-bound clients and the
-// explicitly reviewed Monday static app, whose OAuth requests omit the resource.
+// IsMondayOAuth21App identifies the Developer Center profiles with the
+// documented issuer callback and whole-grant revocation contract.
+func (p Provider) IsMondayOAuth21App() bool {
+	return p.ID == MondayAPIProvider || p.IsMondayStaticApp()
+}
+
+// RequiresPrivateQualification covers resource-bound clients and the
+// reviewed Monday apps that do not send an OAuth resource indicator.
 func (p Provider) RequiresPrivateQualification() bool {
-	return p.Resource != "" || p.IsMondayStaticApp()
+	return p.Resource != "" || p.IsMondayOAuth21App()
 }
 
 // SupportsGrantRevocation requires explicit evidence at the revocation
 // endpoint. The exchange authentication method alone is insufficient.
 func SupportsGrantRevocation(p Provider) bool {
-	if p.IsMondayStaticApp() {
-		return p.RevocationEndpointAuthMethod == clientSecretPost && SupportsMondayStaticGrantRevocation(p)
+	if p.IsMondayOAuth21App() {
+		return p.RevocationEndpointAuthMethod == clientSecretPost && supportsMondayOAuth21GrantRevocation(p)
 	}
 	profile, reviewed := resourceOAuthClient(p.ID)
 	return reviewed && profile.revocationURL != "" && profile.revocationAuth == PublicClientAuth &&

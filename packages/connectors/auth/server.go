@@ -597,7 +597,7 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 		fail(w, 403, "authorization_unavailable")
 		return
 	}
-	if s.Providers[provider].IsMondayStaticApp() && !validMondayStaticCallback(r.URL.RawQuery) {
+	if s.Providers[provider].IsMondayOAuth21App() && !validMondayStaticCallback(r.URL.RawQuery) {
 		fail(w, 400, "invalid_oauth_state")
 		return
 	}
@@ -946,7 +946,7 @@ func (s *Server) revoke(w http.ResponseWriter, r *http.Request, installation Ins
 		fail(w, 403, "invalid_token_binding")
 		return
 	}
-	if p.IsMondayStaticApp() || p.RevocationURL == "" {
+	if p.IsMondayOAuth21App() || p.RevocationURL == "" {
 		fail(w, 502, "provider_revocation_failed")
 		return
 	}
