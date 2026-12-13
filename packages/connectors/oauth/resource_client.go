@@ -17,6 +17,7 @@ const (
 	MondayMCPResource     = "https://mcp.monday.com/mcp"
 	MondayStaticAppMode   = "static"
 	MondayStaticIssuer    = "https://auth.monday.com"
+	MondayStaticRevocationURL = MondayStaticIssuer + "/oauth_ms/oauth/revoke"
 	AtlassianMCPReadScope = "read:jira:agent-interface"
 	AtlassianMCPResource  = "https://mcp.atlassian.com/v2/mcp"
 	NotionMCPProvider     = "notion_mcp"
@@ -146,6 +147,7 @@ func validOAuthClient(p Provider, scopes []string) bool {
 			return false
 		}
 		profile.resource = ""
+		profile.revocationURL = MondayStaticRevocationURL
 	}
 	if !reviewed {
 		return p.TokenEndpointAuthMethod == "" && p.Resource == ""

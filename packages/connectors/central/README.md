@@ -597,6 +597,16 @@ and continues to require and send its exact resource. The two profiles do not
 fall back to each other. [Custom MCP OAuth](https://developer.monday.com/api-reference/docs/control-mcp-access-with-oauth-app)
 · [OAuth 2.1](https://developer.monday.com/apps/docs/oauth-2-1)
 
+To opt into whole-authorization revocation for the static app, pin
+`revocation_url: "https://auth.monday.com/oauth_ms/oauth/revoke"`. The OAuth
+primitive `Engine.RevokeMondayStaticGrant` accepts an already authenticated
+grant snapshot from its owner, requires its bound refresh token and sends
+one JSON request with `token_type_hint: "refresh_token"` and the app's client
+credentials. It accepts the documented success acknowledgement; this endpoint
+also acknowledges tokens that are already revoked or unknown. A missing refresh
+token or failed response does not cause a fallback request with the access
+token. This configuration is unavailable for DCR. [monday.com revocation](https://developer.monday.com/apps/docs/oauth-2-1)
+
 Use `QualificationCatalogFor` with the authenticated recipient, then
 `Create` on the signed contract with the qualification ID and the single
 `files.monday_mcp.boards.get` operation. Invocation takes the existing

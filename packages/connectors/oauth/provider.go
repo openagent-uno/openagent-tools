@@ -854,7 +854,7 @@ func (e Engine) RevokeGrant(ctx context.Context, p Provider, token Token) error 
 }
 
 func (e Engine) revoke(ctx context.Context, p Provider, token, shop, hint string) error {
-	if !validOAuthClient(p, p.Scopes) || p.RevocationURL == "" || token == "" || len(token) > 65536 || strings.ContainsAny(token, "\r\n\x00") {
+	if p.IsMondayStaticApp() || !validOAuthClient(p, p.Scopes) || p.RevocationURL == "" || token == "" || len(token) > 65536 || strings.ContainsAny(token, "\r\n\x00") {
 		return ErrAuthentication
 	}
 	u, err := e.target(p, p.RevocationURL, shop)

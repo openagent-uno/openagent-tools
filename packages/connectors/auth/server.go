@@ -937,7 +937,7 @@ func (s *Server) revoke(w http.ResponseWriter, r *http.Request, installation Ins
 		fail(w, 403, "invalid_token_binding")
 		return
 	}
-	if p.RevocationURL == "" {
+	if p.IsMondayStaticApp() || p.RevocationURL == "" {
 		fail(w, 502, "provider_revocation_failed")
 		return
 	}
