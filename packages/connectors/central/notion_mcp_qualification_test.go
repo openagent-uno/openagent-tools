@@ -29,15 +29,17 @@ func TestNotionMCPQualificationReadsOnlyTheConfiguredPage(t *testing.T) {
 		return oauth.Provider{
 			ID: oauth.NotionMCPProvider, AppID: "fixture-notion-mcp-app", ClientID: "fixture-notion-mcp-client",
 			AuthorizationURL: "https://mcp.notion.com/authorize", TokenURL: "https://mcp.notion.com/token",
-			RedirectURI: base + "/v1/oauth/notion_mcp/callback",
-			Resource:    oauth.NotionMCPResource, Scopes: []string{oauth.NotionMCPScope},
+			RevocationURL: "https://mcp.notion.com/token",
+			RedirectURI:   base + "/v1/oauth/notion_mcp/callback",
+			Resource:      oauth.NotionMCPResource, Scopes: []string{oauth.NotionMCPScope},
 			PKCE: true, TokenEndpointAuthMethod: oauth.PublicClientAuth,
 		}
 	})
 	provider := fixture.config.Auth.Providers[oauth.NotionMCPProvider]
-	var exchanges, wireCalls, pageReads atomic.Int32
+	var exchanges, authCalls, wireCalls, pageReads atomic.Int32
 	var mismatched atomic.Bool
 	fixture.config.Auth.Engine.Client = &http.Client{Transport: qualificationRoundTrip(func(req *http.Request) (*http.Response, error) {
+		authCalls.Add(1)
 		if req.Method != http.MethodPost || req.URL.String() != provider.TokenURL || req.ParseForm() != nil ||
 			req.Form.Get("client_id") != provider.ClientID || req.Form.Get("grant_type") != "authorization_code" ||
 			req.Form.Get("code") != "fixture-code" || req.Form.Get("code_verifier") == "" ||
@@ -174,8 +176,8 @@ func TestNotionMCPQualificationReadsOnlyTheConfiguredPage(t *testing.T) {
 	if _, err := fixture.client.Invoke(ctx, connection.ID, requestRead); err == nil || pageReads.Load() != 2 {
 		t.Fatal("expired qualification reached provider")
 	}
-	disconnected, err := fixture.client.Disconnect(ctx, connection.ID, rule.Recipient)
-	if err != nil || disconnected.Status != "disconnected" {
-		t.Fatalf("closed private handle could not be cleaned up: %v", err)
+	disconnected, err := fixture.client.DisconnectProvider(ctx, connection.ID, rule.Recipient)
+	if err != nil || disconnected.Connection.Status != "disconnected" || disconnected.ProviderRevocation != RevocationUnsupported || authCalls.Load() != 1 {
+		t.Fatalf("closed private handle failed local cleanup or attempted unsupported revocation: %v", err)
 	}
 }

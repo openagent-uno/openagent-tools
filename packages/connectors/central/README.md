@@ -93,12 +93,54 @@ Execution routes use the existing installation signature headers, covering the m
 | `POST /v1/execution/connections/{id}/complete` | Same recipient wrapper; completes an authorized OAuth transaction into service custody |
 | `POST /v1/execution/connections/{id}/refresh` | Same recipient wrapper; refreshes service-held credentials where supported |
 | `POST /v1/execution/connections/{id}/disconnect` | Same recipient wrapper; disables this central handle and removes its usable token material; does not claim provider-global grant revocation |
+| `POST /v1/execution/connections/{id}/disconnect-provider` | Same recipient wrapper; explicitly requests provider revocation during local disconnection and returns `DisconnectResult` |
 | `POST /v1/execution/connections/{id}/invoke` | `InvokeRequest`: recipient, contract hash, grant revision, invocation ID, operation, argument object, trusted host approval ID when required |
 | `POST /v1/execution/connections/{id}/invocations/{invocation_id}` | Same recipient wrapper; reads durable invocation status |
 
 The host constructs the recipient from its authenticated principal and enforces its own tenant/project/session/audience ACLs before every management or invocation action. It must not take recipient, contract, grant revision or approval fields from model arguments. Installation signatures identify the host installation; they are not proof of arbitrary cross-host user authority. Connection handles cannot be used by another installation or recipient.
 
 `Connection` carries protocol, opaque ID, catalog ID, contract hash, recipient, admitted operations, grant revision, status and an optional authorization URL. It never carries provider access/refresh tokens. Status is `pending`, `connected`, `disconnected`, `failed` or `revoked`.
+
+### Explicit OAuth revocation
+
+Use `DisconnectProvider` in Go or `disconnect_provider` in Python when the
+user requests provider revocation. The provider may also invalidate related
+tokens. A successful API response contains the disconnected handle and a
+separate `provider_revocation` status.
+
+- `confirmed` means the pinned endpoint acknowledged each submitted token.
+- `failed` means a provider acknowledgement or a durable outcome could not be
+  obtained. The handle is locally disconnected even when the outcome is unknown.
+- `unsupported` means the broker lacks an admitted provider revoke contract.
+- `unavailable` means the broker has no remaining OAuth credentials for the
+  request. A prior local-only disconnect discards them.
+
+The broker disables the handle and clears token custody before provider IO.
+An in-memory copy is available for one bounded attempt. The broker fences the
+bound token family and submits the refresh token first when present, followed
+by the access token. Retries read the recorded outcome without repeating the
+provider call. A crash or interrupted response can leave `failed`. Verify
+propagation across provider data planes with an approved provider qualification.
+
+The Rovo profile from Atlassian's protected-resource metadata pins
+`https://auth.atlassian.com/oauth/revoke`. The issuer currently advertises
+that URL and omits `revocation_endpoint_auth_methods_supported`. OAuth server
+metadata defines `client_secret_basic` when that field is omitted. The token
+endpoint's `none` method applies to the token exchange. Leave
+`revocation_endpoint_auth_method` unset until the provider confirms the public
+revocation method for the registered client. After that independent admission,
+`none` enables the fixed RFC 7009 public-client wire for this profile. The
+broker sends no client secret or bearer header and follows no redirects.
+[Atlassian authorization server metadata](https://auth.atlassian.com/VCeDsk8ZHncYF1g234fKtc4lNipbBhu3/.well-known/oauth-authorization-server) ·
+[OAuth metadata](https://www.rfc-editor.org/rfc/rfc8414.html#section-2) ·
+[OAuth token revocation](https://www.rfc-editor.org/rfc/rfc7009.html#section-2)
+
+Notion MCP advertises `https://mcp.notion.com/token` for revocation and also
+omits the revocation authentication methods. A Notion MCP release needs a
+reviewed profile and explicit public-method admission to use this path.
+Notion's REST endpoint serves a separate confidential OAuth registration.
+[Notion MCP authorization server metadata](https://mcp.notion.com/.well-known/oauth-authorization-server) ·
+[Notion REST revoke reference](https://developers.notion.com/reference/revoke-token)
 
 An invocation reports `running`, `succeeded`, `failed` or `outcome_unknown`. A first successful response can contain `result` with `result_available: true`. Replays and status reads contain only outcome metadata, with `result_available: false`; the service does not persist provider content to make results replayable. The host must handle missing result content explicitly. The same invocation ID cannot admit a changed request, and mutations are never blindly retried after a lost response. Repeated submission is not a way to retrieve content again.
 
@@ -366,9 +408,9 @@ and projects only the key and summary. This trial requires a known Jira
 cloud ID supplied by the host.
 
 Qualification verifies OAuth, one controlled read, expiry and cleanup.
-The public descriptor remains unavailable. The prior revocation and cleanup
-semantics apply. Source tests use a synthetic provider and do not establish
-live OAuth or provider-result compatibility.
+The public descriptor remains unavailable. With the issuer's current
+revocation metadata, `DisconnectProvider` cleans up the Central handle and
+returns `unsupported`. Provider acceptance requires a controlled account.
 [Atlassian MCP tool scope](https://support.atlassian.com/atlassian-ai-gateway/docs/supported-tools/)
 · [Atlassian MCP domain policy](https://support.atlassian.com/security-and-access-policies/docs/available-atlassian-mcp-server-domains/)
 · [v2 getJiraIssue result evidence](https://github.com/atlassian/atlassian-mcp-server/issues/275).
@@ -399,11 +441,11 @@ host supplies `{"page_id":"<Notion page UUID>"}` in the signed
 The adapter calls the hosted `notion-fetch` tool for the bound page ID and
 checks the returned page identifier and type. It discards the page content
 from the provider response and projects only the ID and title. Keep the
-provider grant in the central vault. After the test,
-disconnect the broker handle and verify provider revocation separately with
-the address in the MCP issuer metadata. The tests use synthetic OAuth and
-MCP replies. Verify the actual scope, page response and revocation in the
-test workspace before claiming live qualification.
+provider grant in the central vault. After the test, disconnect the broker
+handle. `DisconnectProvider` returns `unsupported` while the public revoke
+authentication method is unconfirmed. Verify scope, page response and
+provider-side cleanup in the controlled workspace before claiming live
+qualification.
 [Notion fetch tools](https://developers.notion.com/guides/mcp/tools-search-reference#fetch-notion-content).
 
 See the [21 October per-provider activation gates](../../../docs/central-oauth-activation-2026-10-21.md) before enabling an OAuth descriptor. Existing broker configuration and legacy lifecycle receipts do not qualify the new central custody and execution path.

@@ -132,6 +132,7 @@ func (s *Server) CentralTransaction(installation Installation, id, recipient str
 func sameCentralProvider(a, b oauth.Provider) bool {
 	return a.ID == b.ID && a.AppID == b.AppID && a.ClientID == b.ClientID && a.SecretFile == b.SecretFile &&
 		a.AuthorizationURL == b.AuthorizationURL && a.TokenURL == b.TokenURL && a.RevocationURL == b.RevocationURL &&
+		a.RevocationEndpointAuthMethod == b.RevocationEndpointAuthMethod &&
 		a.RedirectURI == b.RedirectURI && a.PKCE == b.PKCE && a.TokenEndpointAuthMethod == b.TokenEndpointAuthMethod &&
 		a.Resource == b.Resource && sameScopes(a.Scopes, b.Scopes)
 }
@@ -288,4 +289,45 @@ func (s *Server) RefreshCentral(ctx context.Context, installation Installation, 
 		return oauth.Token{}, err
 	}
 	return refreshed, nil
+}
+
+// RevokeCentralGrant accepts the in-process snapshot from an authenticated,
+// already disconnected Central handle. It fences the associated OAuth grant
+// before the provider call. The boolean reports whether the wire is configured.
+func (s *Server) RevokeCentralGrant(ctx context.Context, installation Installation, provider string, token oauth.Token) (bool, error) {
+	p, configured := s.Providers[provider]
+	if !configured || p.ID != provider || !oauth.SupportsGrantRevocation(p) {
+		return false, nil
+	}
+	if ctx == nil || token.AccessToken == "" || token.AppID != p.AppID || !scopeSubset(token.Scopes, p.Scopes) {
+		return true, ErrDenied
+	}
+	if err := s.Store.update(func(state *State) error {
+		if !s.centralInstallation(*state, installation) || !s.admittedProviderInstallation(provider, installation.ID) {
+			return ErrDenied
+		}
+		binding, ok := state.TokenBindings[s.tokenHash(p.AppID, provider, token.AccessToken)]
+		if !ok || binding.GrantID == "" || binding.Installation != installation.ID || binding.Provider != provider ||
+			binding.AppID != token.AppID || binding.ExternalID != token.ExternalID || !sameScopes(binding.Scopes, token.Scopes) {
+			return ErrDenied
+		}
+		if token.RefreshToken != "" {
+			refresh, exists := state.TokenBindings[s.tokenHash(p.AppID, provider, token.RefreshToken)]
+			if !exists || !sameGrant(refresh, binding) || !sameScopes(refresh.Scopes, token.Scopes) {
+				return ErrDenied
+			}
+		}
+		for hash, candidate := range state.TokenBindings {
+			if sameGrant(candidate, binding) {
+				candidate.Revoked = true
+				state.TokenBindings[hash] = candidate
+			}
+		}
+		return nil
+	}); err != nil {
+		return true, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	return true, s.Engine.RevokeGrant(ctx, p, token)
 }

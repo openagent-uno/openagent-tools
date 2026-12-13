@@ -70,8 +70,8 @@ func mustRuntimeToken(t *testing.T) domain.Credential {
 
 func TestCandidateCatalogPreservesKeylessAndCustomMCPContracts(t *testing.T) {
 	items := Catalog()
-	if len(items) != 121 {
-		t.Fatal("candidate catalog must contain 120 official entries and Custom MCP")
+	if len(items) != 122 {
+		t.Fatal("candidate catalog must contain 121 official entries and Custom MCP")
 	}
 	for _, test := range []struct{ id, provider, first, second string }{
 		{"parallel-search", "parallel_search", "files.parallel.search", "files.parallel.fetch"},
@@ -101,5 +101,20 @@ func TestCandidateCatalogPreservesKeylessAndCustomMCPContracts(t *testing.T) {
 	custom, ok := Lookup("custom-mcp")
 	if !ok || custom.NativeKind != "custom_mcp" || custom.Auth != "custom_mcp" {
 		t.Fatal("Custom MCP identity changed")
+	}
+}
+
+func TestPrivateMCPPilotsAreUnavailableInPublicDiscovery(t *testing.T) {
+	for _, id := range []string{"atlassian-mcp", "notion-mcp"} {
+		item, ok := Lookup(id)
+		if !ok || item.Available || item.UnavailableReason == "" {
+			t.Fatalf("private pilot appears publicly available: %s", id)
+		}
+	}
+	for _, id := range []string{"atlassian", "notion"} {
+		item, ok := Lookup(id)
+		if !ok || !item.Available {
+			t.Fatalf("existing connector became unavailable: %s", id)
+		}
 	}
 }

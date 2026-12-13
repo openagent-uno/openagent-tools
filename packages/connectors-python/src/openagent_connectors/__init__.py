@@ -4,6 +4,7 @@ from .central import (
     CentralConnection,
     CentralConnectorClient,
     CentralDescriptor,
+    CentralDisconnectResult,
     CentralInvocation,
     CentralOperation,
     CentralRecipient,
@@ -14,7 +15,7 @@ from .central_tools import CentralReadToolSource, CentralToolConnection, Central
 from .runner import ConnectorRunner, ConnectorError
 
 __all__ = [
-    "CentralCatalog", "CentralConnection", "CentralConnectorClient", "CentralDescriptor",
+    "CentralCatalog", "CentralConnection", "CentralConnectorClient", "CentralDescriptor", "CentralDisconnectResult",
     "CentralInvocation", "CentralOperation", "CentralRecipient", "CentralReadToolSource",
     "CentralToolConnection", "CentralToolScope", "ConnectorRunner", "ConnectorError",
     "admitted_operations", "reconcile_connection",

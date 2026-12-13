@@ -27,15 +27,17 @@ func TestAtlassianMCPQualificationReadsOnlyTheConfiguredIssue(t *testing.T) {
 		return oauth.Provider{
 			ID: oauth.AtlassianMCPProvider, AppID: "fixture-rovo-app", ClientID: "fixture-rovo-client",
 			AuthorizationURL: "https://auth.atlassian.com/authorize", TokenURL: "https://auth.atlassian.com/oauth/token",
-			RedirectURI: base + "/v1/oauth/atlassian_mcp/callback",
-			Resource:    oauth.AtlassianMCPResource, Scopes: []string{oauth.AtlassianMCPReadScope},
+			RevocationURL: "https://auth.atlassian.com/oauth/revoke",
+			RedirectURI:   base + "/v1/oauth/atlassian_mcp/callback",
+			Resource:      oauth.AtlassianMCPResource, Scopes: []string{oauth.AtlassianMCPReadScope},
 			PKCE: true, TokenEndpointAuthMethod: oauth.PublicClientAuth,
 		}
 	})
 	provider := fixture.config.Auth.Providers[oauth.AtlassianMCPProvider]
-	var exchanges, wireCalls, issueReads atomic.Int32
+	var exchanges, authCalls, wireCalls, issueReads atomic.Int32
 	var mismatched atomic.Bool
 	fixture.config.Auth.Engine.Client = &http.Client{Transport: qualificationRoundTrip(func(req *http.Request) (*http.Response, error) {
+		authCalls.Add(1)
 		if req.Method != http.MethodPost || req.URL.String() != provider.TokenURL || req.ParseForm() != nil ||
 			req.Form.Get("client_id") != provider.ClientID || req.Form.Get("grant_type") != "authorization_code" ||
 			req.Form.Get("code") != "fixture-code" || req.Form.Get("code_verifier") == "" ||
@@ -158,8 +160,8 @@ func TestAtlassianMCPQualificationReadsOnlyTheConfiguredIssue(t *testing.T) {
 	if _, err := fixture.client.Invoke(ctx, connection.ID, requestRead); err == nil || issueReads.Load() != 2 {
 		t.Fatal("expired qualification reached provider")
 	}
-	disconnected, err := fixture.client.Disconnect(ctx, connection.ID, rule.Recipient)
-	if err != nil || disconnected.Status != "disconnected" {
-		t.Fatalf("closed private handle could not be cleaned up: %v", err)
+	disconnected, err := fixture.client.DisconnectProvider(ctx, connection.ID, rule.Recipient)
+	if err != nil || disconnected.Connection.Status != "disconnected" || disconnected.ProviderRevocation != RevocationUnsupported || authCalls.Load() != 1 {
+		t.Fatalf("closed private handle failed local cleanup or attempted unsupported revocation: %v", err)
 	}
 }

@@ -362,6 +362,35 @@ func TestCentralOAuthHTTPToVaultRuntimeRefreshRestartDisconnect(t *testing.T) {
 	f.assertPrivate(t)
 }
 
+func TestCentralExplicitDisconnectReportsUnsupportedAndPurgesTokens(t *testing.T) {
+	f := newCentralOAuthFixture(t, false)
+	c := f.connect(t)
+	if _, err := f.client.DisconnectProvider(t.Context(), c.ID, Recipient{"workspace", "someone-else"}); err == nil {
+		t.Fatal("an unrelated recipient disconnected an owned connection")
+	}
+	result, err := f.client.DisconnectProvider(t.Context(), c.ID, f.recipient)
+	if err != nil || result.ProviderRevocation != RevocationUnsupported || result.Connection.Status != "disconnected" ||
+		result.Connection.GrantRevision != c.GrantRevision+1 {
+		t.Fatalf("unexpected disconnect result: %v", err)
+	}
+	again, err := f.client.DisconnectProvider(t.Context(), c.ID, f.recipient)
+	if err != nil || again.ProviderRevocation != RevocationUnsupported || again.Connection.GrantRevision != result.Connection.GrantRevision {
+		t.Fatal("disconnect outcome or revision changed on retry")
+	}
+	state, err := f.vault.View()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if token := state.Connections[c.ID].Token; token.AccessToken != "" || token.RefreshToken != "" || state.Connections[c.ID].Binding.Enabled {
+		t.Fatal("disconnection retained an executable credential")
+	}
+	if _, err := f.client.Invoke(t.Context(), c.ID, InvokeRequest{Recipient: f.recipient, ContractSHA256: c.ContractSHA256,
+		GrantRevision: c.GrantRevision, InvocationID: "after-revocation", Operation: c.Operations[0], Arguments: json.RawMessage(`{}`)}); err == nil {
+		t.Fatal("disconnection still allows invocation")
+	}
+	f.assertPrivate(t)
+}
+
 func TestCentralOAuthPartialConsentNarrowsAdvertisedOperations(t *testing.T) {
 	f := newCentralOAuthFixture(t, true)
 	c := f.connect(t)

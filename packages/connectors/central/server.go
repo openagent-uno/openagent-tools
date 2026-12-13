@@ -363,7 +363,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		centralJSON(w, 200, record.Public)
 		return
 	}
-	if action != "complete" && action != "refresh" && action != "disconnect" {
+	if action != "complete" && action != "refresh" && action != "disconnect" && action != "disconnect-provider" {
 		centralFail(w, 404, "not_found")
 		return
 	}
@@ -382,22 +382,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		record, err = s.complete(r.Context(), installation, record)
 	case "refresh":
 		record, err = s.refresh(r.Context(), installation, record)
-	case "disconnect":
-		err = s.config.Auth.WithCentralInstallation(installation, func() error {
-			return s.config.Vault.Update(func(state *VaultState) error {
-				current := state.Connections[id]
-				current.Public.Status = "disconnected"
-				current.Public.AuthorizationURL = ""
-				current.Public.GrantRevision++
-				current.Binding.Enabled = false
-				current.Token = oauth.Token{}
-				current.TransactionID = ""
-				delete(state.Extensions, manualTokenKey(id))
-				state.Connections[id] = current
-				record = current
-				return nil
-			})
-		})
+	case "disconnect", "disconnect-provider":
+		withProvider := action == "disconnect-provider"
+		result, disconnectErr := s.disconnect(r.Context(), installation, record, withProvider)
+		err = disconnectErr
+		if err == nil && withProvider {
+			centralJSON(w, 200, result)
+			return
+		}
+		record.Public = result.Connection
 	}
 	if err != nil {
 		centralFail(w, 409, "connection_not_ready")

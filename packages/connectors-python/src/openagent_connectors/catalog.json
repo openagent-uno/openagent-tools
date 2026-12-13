@@ -332,7 +332,8 @@
         "files.notion_mcp.pages.get"
       ],
       "agentTools": [],
-      "available": true
+      "available": false,
+      "unavailableReason": "Notion MCP is available only through a private qualification."
     },
     {
       "id": "notion",
@@ -370,7 +371,8 @@
         "files.atlassian_mcp.issues.get"
       ],
       "agentTools": [],
-      "available": true
+      "available": false,
+      "unavailableReason": "Atlassian Rovo MCP is available only through a private qualification."
     },
     {
       "id": "atlassian",

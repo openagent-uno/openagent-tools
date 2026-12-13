@@ -100,7 +100,7 @@ func DispatchRunner(ctx context.Context, client *Client, method string, raw json
 			return nil, auth.ErrDenied
 		}
 		return client.Invocation(ctx, params.ConnectionID, params.InvocationID, params.Recipient)
-	case "central.status", "central.complete", "central.refresh", "central.disconnect":
+	case "central.status", "central.complete", "central.refresh", "central.disconnect", "central.disconnect_provider":
 		var params struct {
 			ConnectionID string    `json:"connection_id"`
 			Recipient    Recipient `json:"recipient"`
@@ -115,6 +115,8 @@ func DispatchRunner(ctx context.Context, client *Client, method string, raw json
 			return client.Complete(ctx, params.ConnectionID, params.Recipient)
 		case "central.refresh":
 			return client.Refresh(ctx, params.ConnectionID, params.Recipient)
+		case "central.disconnect_provider":
+			return client.DisconnectProvider(ctx, params.ConnectionID, params.Recipient)
 		default:
 			return client.Disconnect(ctx, params.ConnectionID, params.Recipient)
 		}

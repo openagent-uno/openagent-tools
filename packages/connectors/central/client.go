@@ -337,6 +337,27 @@ func (c *Client) Disconnect(ctx context.Context, id string, r Recipient) (Connec
 	return c.connectionAction(ctx, id, r, "disconnect")
 }
 
+// DisconnectProvider explicitly requests provider-side revocation in addition
+// to local disconnection. The provider's grant policy can affect related tokens.
+func (c *Client) DisconnectProvider(ctx context.Context, id string, recipient Recipient) (DisconnectResult, error) {
+	if !domain.ValidResourceID(id) || !validRecipient(recipient) {
+		return DisconnectResult{}, auth.ErrDenied
+	}
+	request := struct {
+		Recipient Recipient `json:"recipient"`
+	}{recipient}
+	var result DisconnectResult
+	err := c.call(ctx, http.MethodPost, "/v1/execution/connections/"+url.PathEscape(id)+"/disconnect-provider", request, &result, true)
+	if err != nil {
+		return DisconnectResult{}, err
+	}
+	if validateConnection(result.Connection, recipient, id, c.Origin, c.AllowLoopback) != nil || result.Connection.Status != "disconnected" ||
+		result.Connection.GrantRevision < 1 || result.Connection.AuthorizationURL != "" || !result.ProviderRevocation.valid() {
+		return DisconnectResult{}, ErrInvalidResponse
+	}
+	return result, nil
+}
+
 func validateInvocation(result InvocationResult, id string) error {
 	if result.InvocationID != id || (result.Status != "pending" && result.Status != "running" && result.Status != "succeeded" && result.Status != "failed" && result.Status != "outcome_unknown") {
 		return ErrInvalidResponse
