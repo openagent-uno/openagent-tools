@@ -66,6 +66,8 @@ jobs:
       - name: Install bounded build frontend
         run: python -m pip install uv==0.10.4
       - name: Build and qualify without publication
+        env:
+          CONNECTOR_GITHUB_METADATA_TOKEN: ${{ github.token }}
         run: nice -n 10 python executor/scripts/qualify_connectors_remote.py --source payload --output staging
       - name: Preserve staging and evidence
         if: always()

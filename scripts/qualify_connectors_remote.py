@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import tarfile
 import tomllib
+import urllib.error
 import urllib.request
 import urllib.parse
 
@@ -517,8 +518,17 @@ def calendar_mail_native_metadata(executable):
     return {"source": "acquired native runner tools metadata", "real_provider_grants": 0, "provider_calls": 0, "contracts": receipt}
 
 
-def fetch(url, limit=16 << 20):
+def fetch(url, limit=16 << 20, *, release_metadata_token=None):
     request = urllib.request.Request(url, headers={"User-Agent": "openagent-connector-qualification"})
+    if release_metadata_token:
+        allowed = {
+            f"https://api.github.com/repos/openagent-uno/{repository}/releases/tags/{tag}"
+            for repository, tag, _ in PUBLIC_BASELINES
+        }
+        if url not in allowed:
+            raise ValueError("Authenticated release metadata target is not pinned")
+        # Redirected requests (including public artifact downloads) never receive the token.
+        request.add_unredirected_header("Authorization", "Bearer " + release_metadata_token)
     with urllib.request.urlopen(request, timeout=60) as response:
         value = response.read(limit + 1)
     if len(value) > limit:
@@ -526,13 +536,21 @@ def fetch(url, limit=16 << 20):
     return value
 
 
-def public_closure(destination):
+def public_closure(destination, metadata_token=None):
     """Keep the published beta39/Core22 host separate from the candidate SDK."""
     destination.mkdir()
     receipts = []
     for repository, tag, pinned_manifest in PUBLIC_BASELINES:
         base = f"https://api.github.com/repos/openagent-uno/{repository}/releases/tags/{tag}"
-        release = json.loads(fetch(base))
+        try:
+            release_data = fetch(base, release_metadata_token=metadata_token)
+        except urllib.error.HTTPError as error:
+            # A repository-scoped installation token might not cover a public sibling.
+            if not metadata_token or error.code not in (401, 403, 404):
+                raise
+            error.close()
+            release_data = fetch(base)
+        release = json.loads(release_data)
         assert not release["draft"]
         assets = {item["name"]: item for item in release["assets"]}
         manifest_data = fetch(assets["manifest.json"]["browser_download_url"])
@@ -645,6 +663,8 @@ def auth_assets(source, bundles, output, evidence, commit, version, native_targe
 
 
 def main():
+    # Keep the read token out of payload subprocesses and evidence.
+    metadata_token = os.environ.pop("CONNECTOR_GITHUB_METADATA_TOKEN", None)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
@@ -725,7 +745,7 @@ def main():
               "dirty_snapshot": False, "archives": sorted(lock["platforms"]), "verified_binaries": 12,
               "catalog_cohort": cohort})
         wheelhouse = temporary / "public-wheelhouse"
-        write(evidence / "public-closure.json", public_closure(wheelhouse))
+        write(evidence / "public-closure.json", public_closure(wheelhouse, metadata_token))
         protocol, protocol_receipt = sdk_protocol_wheel(source, wheelhouse, temporary / "sdk-wheelhouse")
         write(evidence / "sdk-protocol.json", protocol_receipt)
         sdk_env, host_env = temporary / "sdk-env", temporary / "host-env"

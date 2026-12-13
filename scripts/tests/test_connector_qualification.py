@@ -11,6 +11,7 @@ from pathlib import Path
 import tarfile
 import tempfile
 import unittest
+from urllib.request import HTTPRedirectHandler
 from unittest.mock import patch
 
 
@@ -24,6 +25,25 @@ REMOTE_SPEC = importlib.util.spec_from_file_location(
 )
 REMOTE = importlib.util.module_from_spec(REMOTE_SPEC)
 REMOTE_SPEC.loader.exec_module(REMOTE)
+
+
+class PublicClosureTransportTests(unittest.TestCase):
+    def test_fetch_carries_token_only_to_pinned_github_metadata(self):
+        repo, tag, _ = REMOTE.PUBLIC_BASELINES[0]
+        metadata = f"https://api.github.com/repos/openagent-uno/{repo}/releases/tags/{tag}"
+        asset = f"https://github.com/openagent-uno/{repo}/releases/download/{tag}/manifest.json"
+
+        with patch.object(REMOTE.urllib.request, "urlopen", side_effect=[io.BytesIO(b"{}"), io.BytesIO(b"{}")]) as open_url:
+            self.assertEqual(REMOTE.fetch(metadata, release_metadata_token="fixture-token"), b"{}")
+            request = open_url.call_args.args[0]
+            self.assertEqual(request.get_header("Authorization"), "Bearer fixture-token")
+            redirected = HTTPRedirectHandler().redirect_request(request, None, 302, "", {}, asset)
+            self.assertFalse(redirected.has_header("Authorization"))
+            self.assertEqual(REMOTE.fetch(asset), b"{}")
+            self.assertFalse(open_url.call_args.args[0].has_header("Authorization"))
+            with self.assertRaises(ValueError):
+                REMOTE.fetch(asset, release_metadata_token="fixture-token")
+            self.assertEqual(open_url.call_count, 2)
 
 
 class ProtocolQualificationTests(unittest.TestCase):
