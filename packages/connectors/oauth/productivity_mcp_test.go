@@ -19,7 +19,7 @@ func TestResourceBoundProductivityMCPClientProfiles(t *testing.T) {
 		id, method, authorize, token, resource, scope string
 		refresh                                       bool
 	}{
-		{AirtableMCPProvider, "none", "https://airtable.com/oauth2/v1/authorize", "https://airtable.com/oauth2/v1/token", "https://mcp.airtable.com/mcp", "schema.bases:read", true},
+		{AirtableMCPProvider, "none", "https://airtable.com/oauth2/v1/authorize", "https://airtable.com/oauth2/v1/token", "https://mcp.airtable.com", "schema.bases:read", true},
 		{MondayMCPProvider, "client_secret_post", "https://auth.monday.com/oauth2/authorize", "https://auth.monday.com/oauth_ms/oauth/token", "https://mcp.monday.com/mcp", "boards:read", true},
 		{MiroMCPProvider, "client_secret_basic", "https://mcp.miro.com/authorize", "https://mcp.miro.com/token", "https://mcp.miro.com/", "boards:read", true},
 		{AtlassianMCPProvider, "none", "https://auth.atlassian.com/authorize", "https://auth.atlassian.com/oauth/token", "https://mcp.atlassian.com/v2/mcp", "read:jira:agent-interface", false},

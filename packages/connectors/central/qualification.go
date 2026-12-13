@@ -31,6 +31,7 @@ type QualificationAdmission struct {
 const gmailReadScope = "https://www.googleapis.com/auth/gmail.readonly"
 const gmailComposeScope = "https://www.googleapis.com/auth/gmail.compose"
 const driveMCPQualificationCatalogID = "google-drive-mcp"
+const airtableMCPQualificationCatalogID = "airtable-mcp"
 const atlassianMCPQualificationCatalogID = "atlassian-mcp"
 const notionMCPQualificationCatalogID = "notion-mcp"
 
@@ -64,6 +65,8 @@ var qualificationProfiles = map[string]qualificationProfile{
 			"outreach.gmail.messages.send":   domain.RiskPublish,
 		},
 	},
+	airtableMCPQualificationCatalogID: readQualification(oauth.AirtableMCPProvider, "airtable", domain.Files,
+		[]string{oauth.AirtableMCPReadScope}, "files.airtable_mcp.tables.list"),
 	atlassianMCPQualificationCatalogID: readQualification(oauth.AtlassianMCPProvider, "atlassian", domain.Files,
 		[]string{oauth.AtlassianMCPReadScope}, "files.atlassian_mcp.issues.get"),
 	notionMCPQualificationCatalogID: readQualification(oauth.NotionMCPProvider, "notion", domain.Files,

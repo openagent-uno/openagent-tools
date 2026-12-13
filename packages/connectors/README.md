@@ -169,7 +169,7 @@ The current source tests use synthetic OAuth exchanges only.
 | --- | --- | --- | --- |
 | `monday_mcp` | `client_secret_post` | `https://mcp.monday.com/mcp` | `boards:read` |
 | `miro_mcp` | `client_secret_basic` | `https://mcp.miro.com/` | `boards:read` |
-| `airtable_mcp` | `none` | `https://mcp.airtable.com/mcp` | `schema.bases:read` |
+| `airtable_mcp` | `none` | `https://mcp.airtable.com` | `schema.bases:read` (private trial) |
 | `atlassian_mcp` | `none` | `https://mcp.atlassian.com/v2/mcp` | `read:jira:agent-interface` |
 | `notion_mcp` | `none` | `https://mcp.notion.com/mcp` | `default` (private trial only) |
 
@@ -188,10 +188,16 @@ that board's name, groups and column definitions. The fixture follows the
 and [first-party result shape](https://github.com/mondaycom/mcp/blob/0c15708699306be0fc38bf6edaf461869c0135f3/packages/agent-toolkit/src/core/tools/platform-api-tools/get-board-info/helpers.ts).
 The central catalog keeps the entry unavailable until qualification.
 
-Airtable and Miro are OAuth preparations. Their public references identify
-`list_bases` and `space_list_boards` as reads. The exact MCP response shapes
-still need authorized fixtures. [Airtable tools](https://airtable.com/developers/agents/mcp/tools)
-[Miro tools](https://developers.miro.com/docs/miro-mcp-tools).
+The [`airtable-mcp` private trial](central/README.md#private-airtable-mcp-qualification)
+binds one base and calls `list_tables_for_base` on the fixed `/mcp` endpoint.
+The adapter projects table IDs, names, primary field IDs, and field IDs,
+names and types. The captured tool declaration describes this response.
+The provider's data response still requires a controlled read before wider
+enrollment. [Airtable tools](https://airtable.com/developers/agents/mcp/tools).
+
+Miro remains an OAuth preparation. Its public reference identifies
+`space_list_boards` as a read. The exact MCP response shape needs an
+authorized fixture. [Miro tools](https://developers.miro.com/docs/miro-mcp-tools).
 
 Capture `tools/list` and one successful bounded read in a synthetic workspace
 before activating each connector. Anonymous discovery returns 401. Check the

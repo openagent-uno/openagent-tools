@@ -288,6 +288,22 @@
       "available": true
     },
     {
+      "id": "airtable-mcp",
+      "name": "Airtable MCP",
+      "description": "Read table and field metadata for one selected Airtable base through the official MCP server.",
+      "category": "Productivity",
+      "auth": "oauth",
+      "icon": "table",
+      "capability": "files",
+      "provider": "airtable_mcp",
+      "readTools": [
+        "files.airtable_mcp.tables.list"
+      ],
+      "agentTools": [],
+      "available": false,
+      "unavailableReason": "Airtable MCP is available only through a private qualification."
+    },
+    {
       "id": "linear-mcp",
       "name": "Linear MCP",
       "description": "Read the title of one selected Linear issue through the hosted read-only MCP server.",

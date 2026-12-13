@@ -118,6 +118,11 @@ var catalogEntries = []CatalogEntry{
 		ReadTools: []string{"files.monday_mcp.boards.get"}, AgentTools: []string{},
 	}},
 	{Item: Item{
+		ID: "airtable-mcp", Name: "Airtable MCP", Description: "Read table and field metadata for one selected Airtable base through the official MCP server.",
+		Category: "Productivity", Auth: "oauth", Icon: "table", Capability: "files", Provider: oauth.AirtableMCPProvider,
+		ReadTools: []string{"files.airtable_mcp.tables.list"}, AgentTools: []string{},
+	}},
+	{Item: Item{
 		ID: "linear-mcp", Name: "Linear MCP", Description: "Read the title of one selected Linear issue through the hosted read-only MCP server.",
 		Category: "Productivity", Auth: "oauth", Icon: "layout", Capability: "files", Provider: oauth.LinearMCPProvider,
 		ReadTools: []string{"files.linear_mcp.issues.get"}, AgentTools: []string{},
@@ -260,6 +265,8 @@ func Catalog() []CatalogEntry {
 // returns the validator for their host-bound resource configuration.
 func PrivateQualificationConfigValidator(provider string) func(json.RawMessage) bool {
 	switch provider {
+	case oauth.AirtableMCPProvider:
+		return providers.ValidAirtableMCPConfig
 	case oauth.AtlassianMCPProvider:
 		return providers.ValidAtlassianMCPConfig
 	case oauth.LinearMCPProvider:

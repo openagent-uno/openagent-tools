@@ -383,6 +383,35 @@ using the [private trial rules above](#private-google-read-only-qualifications).
 Use a test account and a controlled file for the metadata read. Google
 authorizes access according to the account's own permissions.
 
+### Private Airtable MCP qualification
+
+Configure `airtable-mcp` for one registered installation, one exact recipient
+and a rule expiring within 24 hours. The `airtable_mcp` profile uses a public
+OAuth client with PKCE S256 and the exact `schema.bases:read` scope. The OAuth
+resource is `https://mcp.airtable.com`. The MCP transport uses
+`https://mcp.airtable.com/mcp`. Register `/v1/oauth/airtable_mcp/callback` on the
+broker's HTTPS origin. The callback requires a single transaction state and
+checks any supplied issuer against `https://airtable.com/oauth2/v1`.
+[Protected resource metadata](https://mcp.airtable.com/.well-known/oauth-protected-resource/mcp)
+· [Airtable OAuth reference](https://airtable.com/developers/web/api/oauth-reference).
+
+Select the intended base in the OAuth grant. The host supplies its exact
+`base_id` in the signed `CreateRequest.Config`, using an Airtable `app` ID.
+Use `QualificationCatalogFor` and the signed descriptor to connect the admitted
+recipient. Invoke `files.airtable_mcp.tables.list` with `{}`. The adapter sends
+one `list_tables_for_base` call with the trusted base ID as `baseId`. Its
+projection contains table IDs, table names, primary field IDs and field IDs,
+names and types. The response schema contains no base ID. The broker enforces
+the target through the bound outgoing call, while consent determines the
+provider grant's overall base access. [Airtable MCP tools](https://airtable.com/developers/agents/mcp/tools)
+· [Airtable resource consent](https://support.airtable.com/articles/6811769763-Third-party-integrations-via-OAuth-overview).
+
+Public discovery lists the private connector as unavailable. Qualification
+currently covers the captured tool declaration and synthetic calls. Verify an
+actual bounded read and provider cleanup in the controlled base before wider
+enrollment. `DisconnectProvider` returns `unsupported` for the remote step
+and disconnects the Central handle.
+
 ### Private Atlassian Rovo MCP qualification
 
 Use a `qualifications` rule for `atlassian-mcp` with one registered

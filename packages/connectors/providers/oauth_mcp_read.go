@@ -34,6 +34,7 @@ type workspaceMCPReadCall struct {
 
 type oauthMCPReadAdapter struct {
 	provider, scope, endpoint, path string
+	initialProtocol                 string
 	doer                            HTTPDoer
 	tools                           []workspaceMCPReadTool
 }
@@ -140,6 +141,9 @@ func (a *oauthMCPReadAdapter) Invoke(ctx context.Context, inv domain.Invocation)
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	client := newWorkspaceMCPClient(a.endpoint, a.doer, inv.Credential)
+	if a.initialProtocol != "" {
+		client.protocol = a.initialProtocol
+	}
 	result, err := client.invoke(ctx, inv.ID, tool.remote, call.args)
 	if err != nil {
 		return domain.Result{}, err

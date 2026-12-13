@@ -551,6 +551,14 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 	provider := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v1/oauth/"), "/callback")
 	q := r.URL.Query()
 	switch provider {
+	case oauth.AirtableMCPProvider:
+		var err error
+		q, err = url.ParseQuery(r.URL.RawQuery)
+		if err != nil || len(q["state"]) != 1 || (q.Has("iss") && !validOAuthCallbackIssuer(q, oauth.AirtableMCPIssuer)) ||
+			(q.Get("error") == "" && len(q["code"]) != 1) {
+			fail(w, 400, "invalid_oauth_state")
+			return
+		}
 	case oauth.NotionMCPProvider:
 		if !validOAuthCallbackIssuer(q, oauth.NotionMCPIssuer) {
 			fail(w, 400, "invalid_oauth_issuer")

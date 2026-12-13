@@ -70,8 +70,8 @@ func mustRuntimeToken(t *testing.T) domain.Credential {
 
 func TestCandidateCatalogPreservesKeylessAndCustomMCPContracts(t *testing.T) {
 	items := Catalog()
-	if len(items) != 123 {
-		t.Fatalf("expected 122 official entries and Custom MCP, got %d total entries", len(items))
+	if len(items) != 124 {
+		t.Fatalf("expected 123 official entries and Custom MCP, got %d total entries", len(items))
 	}
 	for _, test := range []struct{ id, provider, first, second string }{
 		{"parallel-search", "parallel_search", "files.parallel.search", "files.parallel.fetch"},
@@ -105,13 +105,13 @@ func TestCandidateCatalogPreservesKeylessAndCustomMCPContracts(t *testing.T) {
 }
 
 func TestPrivateMCPPilotsAreUnavailableInPublicDiscovery(t *testing.T) {
-	for _, id := range []string{"atlassian-mcp", "linear-mcp", "notion-mcp"} {
+	for _, id := range []string{"airtable-mcp", "atlassian-mcp", "linear-mcp", "notion-mcp"} {
 		item, ok := Lookup(id)
 		if !ok || item.Available || item.UnavailableReason == "" {
 			t.Fatalf("private pilot appears publicly available: %s", id)
 		}
 	}
-	for _, id := range []string{"atlassian", "linear", "notion"} {
+	for _, id := range []string{"airtable", "atlassian", "linear", "notion"} {
 		item, ok := Lookup(id)
 		if !ok || !item.Available {
 			t.Fatalf("existing connector became unavailable: %s", id)

@@ -628,6 +628,7 @@
     },
     "QualificationCatalogID": {
       "enum": [
+        "airtable-mcp",
         "atlassian-mcp",
         "gmail",
         "gmail-mcp",

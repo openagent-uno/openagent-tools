@@ -8,6 +8,9 @@ const (
 	ClickUpMCPProvider    = "clickup_mcp"
 	MondayMCPProvider     = "monday_mcp"
 	AirtableMCPProvider   = "airtable_mcp"
+	AirtableMCPIssuer     = "https://airtable.com/oauth2/v1"
+	AirtableMCPResource   = "https://mcp.airtable.com"
+	AirtableMCPReadScope  = "schema.bases:read"
 	MiroMCPProvider       = "miro_mcp"
 	AtlassianMCPProvider  = "atlassian_mcp"
 	MondayMCPReadScope    = "boards:read"
@@ -69,10 +72,10 @@ func resourceOAuthClient(id string) (resourceClientProfile, bool) {
 		}, true
 	case AirtableMCPProvider:
 		return resourceClientProfile{
-			authorizationURL: "https://airtable.com/oauth2/v1/authorize",
-			tokenURL:         "https://airtable.com/oauth2/v1/token",
-			resource:         "https://mcp.airtable.com/mcp",
-			scope:            "schema.bases:read",
+			authorizationURL: AirtableMCPIssuer + "/authorize",
+			tokenURL:         AirtableMCPIssuer + "/token",
+			resource:         AirtableMCPResource,
+			scope:            AirtableMCPReadScope,
 			authMethod:       PublicClientAuth,
 			refresh:          true,
 			requireScope:     true,
