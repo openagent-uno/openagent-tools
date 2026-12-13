@@ -446,6 +446,9 @@ func (e Engine) shopIdentity(ctx context.Context, p Provider, shop, access strin
 	return id, nil
 }
 func (e Engine) Refresh(ctx context.Context, p Provider, refresh, shop string, scopes []string) (Token, error) {
+	if profile, public := publicOAuthClient(p.ID); public && !profile.refresh {
+		return Token{}, ErrAuthentication
+	}
 	if strictOAuthProvider(p.ID) && !validAPIOnlyToken(refresh) {
 		return Token{}, ErrAuthentication
 	}
@@ -709,9 +712,14 @@ func (e Engine) request(ctx context.Context, p Provider, shop string, fields url
 		(previous == "" && (wire.Scope == "" || wire.RefreshToken == ""))) {
 		return Token{}, failure("token", "workspace_mcp_grant")
 	}
-	if p.TokenEndpointAuthMethod == PublicClientAuth && (!strings.EqualFold(wire.TokenType, "bearer") || wire.ExpiresIn <= 0 ||
-		(previous == "" && wire.RefreshToken == "") || (wire.Scope != "" && wire.Scope != scopes[0])) {
-		return Token{}, failure("token", "public_client_grant")
+	if profile, public := publicOAuthClient(p.ID); public {
+		if !strings.EqualFold(wire.TokenType, "bearer") || wire.ExpiresIn <= 0 || (wire.Scope != "" && wire.Scope != profile.scope) {
+			return Token{}, failure("token", "public_client_grant")
+		}
+		if profile.refresh && previous == "" && wire.RefreshToken == "" ||
+			!profile.refresh && (wire.RefreshToken != "" || wire.RefreshExpiresIn != 0) {
+			return Token{}, failure("token", "public_client_refresh")
+		}
 	}
 	granted := append([]string{}, scopes...)
 	if wire.Scope != "" {
