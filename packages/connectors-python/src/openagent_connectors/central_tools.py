@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from copy import deepcopy
 from dataclasses import dataclass
 from hashlib import sha256
 import json
@@ -43,6 +44,17 @@ def _tool_name(connection: CentralConnection, operation: str) -> str:
     suffix = sha256(binding.encode()).hexdigest()[:24]
     prefix = re.sub(r"[^A-Za-z0-9_-]", "_", operation)[:39]
     return f"{prefix}_{suffix}"
+
+
+def _model_schema(signed_schema: dict[str, Any]) -> dict[str, Any]:
+    schema = deepcopy(signed_schema)
+    properties = schema.get("properties")
+    if isinstance(properties, dict):
+        properties.pop("connection_id", None)
+    required = schema.get("required")
+    if isinstance(required, list):
+        schema["required"] = [name for name in required if name != "connection_id"]
+    return schema
 
 
 class CentralReadToolSource(Generic[Context, Definition]):
@@ -91,10 +103,12 @@ class CentralReadToolSource(Generic[Context, Definition]):
             if bound.grant.label:
                 label = json.dumps(bound.grant.label[:128], ensure_ascii=True)
                 description += f" User-provided account label {label}."
-            definitions.append(self._definition_factory(name, description, bound.operation["inputSchema"]))
+            definitions.append(self._definition_factory(name, description, _model_schema(bound.operation["inputSchema"])))
         return tuple(definitions)
 
     async def call_tool(self, name: str, arguments: Mapping[str, Any], context: Context) -> Any:
+        if "connection_id" in arguments:
+            return {"error": "invocation_not_admitted"}
         try:
             bound = (await self._bindings(context)).get(name)
             if bound is None:

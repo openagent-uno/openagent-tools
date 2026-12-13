@@ -21,7 +21,8 @@ CONTRACT = "a" * 64
 
 
 def operation(name, risk):
-    return {"name": name, "risk": risk, "description": name, "inputSchema": {"type": "object"}}
+    schema = {"type": "object", "properties": {"connection_id": {"type": "string"}}, "required": ["connection_id"]}
+    return {"name": name, "risk": risk, "description": name, "inputSchema": schema}
 
 
 def catalog(revision=2):
@@ -92,14 +93,16 @@ class CentralConnectorTests(unittest.IsolatedAsyncioTestCase):
             await self.client.invoke(self.other, grant, invocation_id="read", operation=READ, arguments={})
         with self.assertRaisesRegex(ConnectorError, "approval_required"):
             await self.client.invoke(self.owner, grant, invocation_id="write", operation=WRITE, arguments={})
+        with self.assertRaisesRegex(ConnectorError, "invocation_not_admitted"):
+            await self.client.invoke(self.owner, grant, invocation_id="read", operation=READ,
+                                     arguments={"connection_id": "untrusted"})
         self.assertFalse(any(method == "central.invoke" for method, _ in self.runner.calls))
-        result = await self.client.invoke(self.owner, grant, invocation_id="read", operation=READ,
-                                          arguments={"connection_id": "untrusted"})
+        result = await self.client.invoke(self.owner, grant, invocation_id="read", operation=READ, arguments={})
         self.assertTrue(result["result_available"])
         _, sent = self.runner.calls[-1]
         self.assertEqual(sent["connection_id"], grant["id"])
         self.assertEqual(sent["request"]["recipient"], self.owner.to_wire())
-        self.assertEqual(sent["request"]["arguments"], {"connection_id": "untrusted"})
+        self.assertEqual(sent["request"]["arguments"], {"connection_id": grant["id"]})
 
     async def test_read_source_filters_writes_rebinds_owner_and_fences_revocation(self):
         grants = [CentralToolConnection(connection(self.owner), "First"),
@@ -116,7 +119,11 @@ class CentralConnectorTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(definitions[0][0], definitions[1][0])
         name = definitions[0][0]
         self.assertNotIn("account-one", name)
+        self.assertNotIn("connection_id", definitions[0][2]["properties"])
+        self.assertNotIn("connection_id", definitions[0][2]["required"])
         self.assertEqual(await source.call_tool(name, {}, self.other), {"error": "invocation_not_admitted"})
+        self.assertEqual(await source.call_tool(name, {"connection_id": "account-one"}, self.owner),
+                         {"error": "invocation_not_admitted"})
         self.assertEqual(await source.call_tool(name, {}, self.owner), {"items": [1]})
         self.runner.on_invoke = lambda: grants.pop(0)
         self.assertEqual(await source.call_tool(name, {}, self.owner), {"error": "invocation_not_admitted"})

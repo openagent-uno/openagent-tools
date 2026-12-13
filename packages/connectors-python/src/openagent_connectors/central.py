@@ -219,16 +219,21 @@ class CentralConnectorClient:
         connection = deepcopy(connection)
         if connection["recipient"] != recipient.to_wire():
             raise ConnectorError("invalid_recipient")
+        provider_arguments = dict(arguments)
+        if "connection_id" in provider_arguments:
+            raise ConnectorError("invocation_not_admitted")
         allowed = {op["name"]: op for op in admitted_operations(await self.catalog(), connection)}
         selected = allowed.get(operation)
         if selected is None:
             raise ConnectorError("invocation_not_admitted")
         if selected["risk"] != "read" and not approval_id:
             raise ConnectorError("approval_required")
+        if "connection_id" in selected["inputSchema"].get("required", ()):
+            provider_arguments["connection_id"] = connection["id"]
         request: dict[str, Any] = {
             "recipient": recipient.to_wire(), "contract_sha256": connection["contract_sha256"],
             "grant_revision": connection["grant_revision"], "invocation_id": invocation_id,
-            "operation": operation, "arguments": dict(arguments),
+            "operation": operation, "arguments": provider_arguments,
         }
         if approval_id is not None:
             request["approval_id"] = approval_id

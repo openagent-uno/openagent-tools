@@ -149,7 +149,9 @@ returns a `CentralToolScope` containing the authenticated recipient and current
 It can return `None` when no connector access is authorized. The source exposes
 only the read operations from the active, still-admitted grant. Tool names bind
 the selected connection revision and operation. The scope resolves again before
-execution and before publishing results. Hosts which need writes call the
+execution and before publishing results. The model schema omits the host-owned
+`connection_id` and the client supplies the exact bound handle if an operation
+requires it. Hosts which need writes call the
 management SDK from a separately authorized workflow with a trusted approval ID.
 
 `openagent_connectors.accounts.CentralAccountManager` supplies a read-only
