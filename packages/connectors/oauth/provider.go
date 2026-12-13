@@ -34,7 +34,7 @@ func microsoftProvider(id string) bool {
 	return id == "outlook_mail" || id == "outlook_calendar" || id == "onedrive" || id == "sharepoint"
 }
 func apiOnlyWorkspaceProvider(id string) bool {
-	return id == "google_calendar" || id == GoogleDriveMCPProvider || microsoftProvider(id)
+	return id == "google_calendar" || googleWorkspaceMCPReadScope(id) != "" || microsoftProvider(id)
 }
 
 // Only Microsoft Graph's documented resource-prefix form and exact short names
@@ -679,9 +679,9 @@ func (e Engine) request(ctx context.Context, p Provider, shop string, fields url
 			return Token{}, failure("token", "scope_missing")
 		}
 	}
-	if p.ID == GoogleDriveMCPProvider && (!strings.EqualFold(wire.TokenType, "bearer") || wire.ExpiresIn <= 0 ||
+	if googleWorkspaceMCPReadScope(p.ID) != "" && (!strings.EqualFold(wire.TokenType, "bearer") || wire.ExpiresIn <= 0 ||
 		(previous == "" && (wire.Scope == "" || wire.RefreshToken == ""))) {
-		return Token{}, failure("token", "drive_mcp_grant")
+		return Token{}, failure("token", "workspace_mcp_grant")
 	}
 	granted := append([]string{}, scopes...)
 	if wire.Scope != "" {
@@ -843,9 +843,8 @@ func (e Engine) Revoke(ctx context.Context, p Provider, token, shop string) erro
 // These branches implement the documented confidential flow only. Enabling
 // Slack PKCE requires app-side configuration and is deliberately not guessed.
 func validWorkspaceProtocol(p Provider, scopes []string) bool {
-	if p.ID == GoogleDriveMCPProvider {
-		return p.PKCE && len(p.Scopes) == 1 && p.Scopes[0] == GoogleDriveMCPReadOnlyScope &&
-			len(scopes) == 1 && scopes[0] == GoogleDriveMCPReadOnlyScope
+	if scope := googleWorkspaceMCPReadScope(p.ID); scope != "" {
+		return p.PKCE && len(p.Scopes) == 1 && p.Scopes[0] == scope && len(scopes) == 1 && scopes[0] == scope
 	}
 	if p.ID == "google_calendar" {
 		return p.PKCE && len(scopes) > 0 && approvedScopes(Provider{Scopes: []string{GoogleCalendarListScope, GoogleCalendarEventsScope}}, scopes)

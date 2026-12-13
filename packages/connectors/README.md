@@ -2,7 +2,7 @@
 
 SDK 0.1.16 adds a shared host SMTP transport with MIME, attachment, TLS-pool and
 acceptance-identity contracts. Host adoption and live-provider qualification remain
-separate. The current source catalog contains 113 official entries plus Custom
+separate. The current source catalog contains 116 official entries plus Custom
 MCP. Published release inventories below describe their individual tags. A
 catalog entry does not create a provider connection.
 
@@ -69,6 +69,28 @@ qualification. An own-app host can opt in through a separately registered
 loopback callback. The source tests cover synthetic OAuth and MCP
 fixtures. Live user consent and execution against the selected Google
 project remain qualification steps.
+
+## Google Sheets and Tasks MCP read-only adapters
+
+`google-sheets-mcp` reads a caller-selected A1 or R1C1 range with
+`get_values` on Google's official Sheets self-mode MCP endpoint. The
+adapter returns the canonical range and up to 10,000 scalar cells.
+[Google Sheets MCP tool and scope](https://developers.google.com/workspace/sheets/api/reference/mcp/tools_list/get_values).
+
+`google-tasks-mcp` uses `list_task_lists` and `list_tasks` on Google's
+official Tasks self-mode MCP endpoint. Listing open tasks requires an MCP
+task-list ID or `~default`. Keep any `nextPageToken` tied to the same list
+and page size. The provider reports `hasMoreItems` for the task-list
+listing, whose input has no cursor.
+[Google Tasks MCP tools and IDs](https://developers.google.com/workspace/tasks/reference/mcp).
+
+The central broker uses independent provider and grant records with the
+exact read-only scopes described in [central enrollment](central/README.md).
+The same fixed Workspace MCP transport limits requests and responses,
+rejects redirects and interactive forms, and forwards only the declared
+typed tool calls. Anonymous tool discovery and fixture tests characterize
+the initial contract. Live user consent and authorized provider reads are
+separate qualification steps.
 
 ## Connectors supplied by a host
 

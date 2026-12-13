@@ -43,9 +43,18 @@ func driveMCPInvocation(t *testing.T, adapter *GoogleDriveMCPAdapter, operation,
 
 func driveMCPFixture(t *testing.T, status *int, tool func(req map[string]any) (string, string)) *GoogleDriveMCPAdapter {
 	t.Helper()
+	adapter, err := NewGoogleDriveMCPAdapter(workspaceMCPFixtureTransport(t, status, GoogleDriveMCPEndpoint, tool))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return adapter
+}
+
+func workspaceMCPFixtureTransport(t *testing.T, status *int, endpoint string, tool func(req map[string]any) (string, string)) *http.Client {
+	t.Helper()
 	transport := driveMCPTestTransport(func(request *http.Request) (*http.Response, error) {
 		(*status)++
-		if request.URL.String() != GoogleDriveMCPEndpoint || request.Method != http.MethodPost ||
+		if request.URL.String() != endpoint || request.Method != http.MethodPost ||
 			request.Header.Get("Authorization") != "Bearer fixture-bearer" {
 			t.Fatal("unexpected request binding")
 		}
@@ -81,11 +90,7 @@ func driveMCPFixture(t *testing.T, status *int, tool func(req map[string]any) (s
 		headers.Set("Content-Type", contentType)
 		return &http.Response{StatusCode: code, Header: headers, Request: request, Body: io.NopCloser(strings.NewReader(body))}, nil
 	})
-	adapter, err := NewGoogleDriveMCPAdapter(&http.Client{Transport: transport})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return adapter
+	return &http.Client{Transport: transport}
 }
 
 func TestGoogleDriveMCPProjectsBoundedMetadata(t *testing.T) {

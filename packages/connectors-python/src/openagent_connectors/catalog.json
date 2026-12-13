@@ -226,6 +226,37 @@
       "available": true
     },
     {
+      "id": "google-sheets-mcp",
+      "name": "Google Sheets MCP",
+      "description": "Read cell values from a specific spreadsheet range through the official Google Workspace MCP server with separate read-only consent.",
+      "category": "Productivity",
+      "auth": "oauth",
+      "icon": "file-text",
+      "capability": "files",
+      "provider": "google_sheets_mcp",
+      "readTools": [
+        "files.google_sheets_mcp.values.get"
+      ],
+      "agentTools": [],
+      "available": true
+    },
+    {
+      "id": "google-tasks-mcp",
+      "name": "Google Tasks MCP",
+      "description": "Read task lists and their open tasks through the official Google Workspace MCP server with separate read-only consent.",
+      "category": "Productivity",
+      "auth": "oauth",
+      "icon": "check-square",
+      "capability": "files",
+      "provider": "google_tasks_mcp",
+      "readTools": [
+        "files.google_tasks_mcp.task_lists.list",
+        "files.google_tasks_mcp.tasks.list"
+      ],
+      "agentTools": [],
+      "available": true
+    },
+    {
       "id": "github",
       "name": "GitHub",
       "description": "Browse repositories, issues and pull requests.",

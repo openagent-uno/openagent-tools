@@ -53,6 +53,22 @@ scope `https://www.googleapis.com/auth/drive.readonly`. Qualify the
 that entry's contract hash. The legacy `google-drive` entry and its
 connections retain their separate contract and grant. [Google's Workspace MCP configuration](https://developers.google.com/workspace/guides/configure-mcp-servers).
 
+### Google Sheets and Tasks MCP enrollment
+
+Use a Google OAuth web client marked for AI-agent use. Configure each
+connector with an explicit provider ID, corresponding callback on the
+broker's HTTPS origin, and exactly one scope.
+
+| Catalog ID | Provider ID | Callback path | Scope |
+| --- | --- | --- | --- |
+| `google-sheets-mcp` | `google_sheets_mcp` | `/v1/oauth/google_sheets_mcp/callback` | `https://www.googleapis.com/auth/spreadsheets.readonly` |
+| `google-tasks-mcp` | `google_tasks_mcp` | `/v1/oauth/google_tasks_mcp/callback` | `https://www.googleapis.com/auth/tasks.readonly` |
+
+Both profiles use Google's published OAuth endpoints, PKCE and fresh
+consent with a provider-specific grant. Add each catalog ID to
+`qualified_catalog_ids` after validating consent, a bounded authorized
+read and disconnection. [Google Workspace MCP configuration](https://developers.google.com/workspace/guides/configure-mcp-servers).
+
 `NewRegistry(revision, keyID, privateKey, descriptors)` creates an immutable registry. `Snapshot(now)` signs a five-minute snapshot; `Lookup(id)` returns an independent descriptor copy. Replace the registry with a higher revision to publish changed descriptors. New signature timestamps may renew the same revision; descriptor content may not drift at that revision. Public operations cannot be raw, internal-only, or inconsistent with the declared provider/capability/tool set.
 
 Execution routes use the existing installation signature headers, covering the method, path/query, body digest, timestamp and nonce:
