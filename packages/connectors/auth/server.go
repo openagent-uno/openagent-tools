@@ -550,10 +550,17 @@ func renderProviderAuthorization(w http.ResponseWriter, provider, target string)
 func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 	provider := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v1/oauth/"), "/callback")
 	q := r.URL.Query()
-	if provider == oauth.NotionMCPProvider &&
-		(len(q["iss"]) != 1 || q.Get("iss") != oauth.NotionMCPIssuer || len(q["state"]) != 1) {
-		fail(w, 400, "invalid_oauth_issuer")
-		return
+	switch provider {
+	case oauth.NotionMCPProvider:
+		if !validOAuthCallbackIssuer(q, oauth.NotionMCPIssuer) {
+			fail(w, 400, "invalid_oauth_issuer")
+			return
+		}
+	case oauth.LinearMCPProvider:
+		if !validOAuthCallbackIssuer(q, oauth.LinearMCPIssuer) || q.Get("error") == "" && len(q["code"]) != 1 {
+			fail(w, 400, "invalid_oauth_state")
+			return
+		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -588,6 +595,10 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = io.WriteString(w, `<!doctype html><meta charset="utf-8"><title>OpenAgent connector</title><h1>Authorization received</h1><p>Return to your application. You can close this window.</p>`)
+}
+
+func validOAuthCallbackIssuer(query url.Values, issuer string) bool {
+	return len(query["iss"]) == 1 && query.Get("iss") == issuer && len(query["state"]) == 1
 }
 func (s *Server) transaction(w http.ResponseWriter, installation Installation, id string) {
 	s.mu.Lock()

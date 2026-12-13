@@ -1401,21 +1401,15 @@ func CatalogWithDoer(doer HTTPDoer, configured ...CatalogOptions) ([]domain.Adap
 		}
 		adapters = append(adapters, adapter)
 	}
-	mondayMCP, err := newMondayMCPAdapter(doer)
-	if err != nil {
-		return nil, err
+	for _, newAdapter := range []func(HTTPDoer) (*oauthMCPReadAdapter, error){
+		newMondayMCPAdapter, newAtlassianMCPAdapter, newNotionMCPAdapter, newLinearMCPAdapter,
+	} {
+		adapter, err := newAdapter(doer)
+		if err != nil {
+			return nil, err
+		}
+		adapters = append(adapters, adapter)
 	}
-	adapters = append(adapters, mondayMCP)
-	atlassianMCP, err := newAtlassianMCPAdapter(doer)
-	if err != nil {
-		return nil, err
-	}
-	adapters = append(adapters, atlassianMCP)
-	notionMCP, err := newNotionMCPAdapter(doer)
-	if err != nil {
-		return nil, err
-	}
-	adapters = append(adapters, notionMCP)
 	for _, provider := range []string{"outlook_mail", "outlook_calendar"} {
 		adapter, err := NewMicrosoftGraphAdapter(provider, doer)
 		if err != nil {

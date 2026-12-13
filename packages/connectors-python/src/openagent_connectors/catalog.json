@@ -288,6 +288,22 @@
       "available": true
     },
     {
+      "id": "linear-mcp",
+      "name": "Linear MCP",
+      "description": "Read the title of one selected Linear issue through the hosted read-only MCP server.",
+      "category": "Productivity",
+      "auth": "oauth",
+      "icon": "layout",
+      "capability": "files",
+      "provider": "linear_mcp",
+      "readTools": [
+        "files.linear_mcp.issues.get"
+      ],
+      "agentTools": [],
+      "available": false,
+      "unavailableReason": "Linear MCP is available only through a private qualification."
+    },
+    {
       "id": "github",
       "name": "GitHub",
       "description": "Browse repositories, issues and pull requests.",

@@ -118,6 +118,11 @@ var catalogEntries = []CatalogEntry{
 		ReadTools: []string{"files.monday_mcp.boards.get"}, AgentTools: []string{},
 	}},
 	{Item: Item{
+		ID: "linear-mcp", Name: "Linear MCP", Description: "Read the title of one selected Linear issue through the hosted read-only MCP server.",
+		Category: "Productivity", Auth: "oauth", Icon: "layout", Capability: "files", Provider: oauth.LinearMCPProvider,
+		ReadTools: []string{"files.linear_mcp.issues.get"}, AgentTools: []string{},
+	}},
+	{Item: Item{
 		ID: "github", Name: "GitHub", Description: "Browse repositories, issues and pull requests.",
 		Category: "Developer", Auth: "oauth", Icon: "github", Capability: "files", Provider: "github",
 		ReadTools: []string{"files.github.user.get", "files.github.repositories.list", "files.github.repositories.user.list", "files.github.repositories.get",
@@ -257,6 +262,8 @@ func PrivateQualificationConfigValidator(provider string) func(json.RawMessage) 
 	switch provider {
 	case oauth.AtlassianMCPProvider:
 		return providers.ValidAtlassianMCPConfig
+	case oauth.LinearMCPProvider:
+		return providers.ValidLinearMCPConfig
 	case oauth.NotionMCPProvider:
 		return providers.ValidNotionMCPConfig
 	default:

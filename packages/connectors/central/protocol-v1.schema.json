@@ -636,6 +636,7 @@
         "google-drive-mcp",
         "google-sheets-mcp",
         "google-tasks-mcp",
+        "linear-mcp",
         "notion-mcp"
       ]
     },

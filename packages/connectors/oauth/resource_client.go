@@ -2,6 +2,9 @@ package oauth
 
 const (
 	LinearMCPProvider     = "linear_mcp"
+	LinearMCPIssuer       = "https://mcp.linear.app"
+	LinearMCPResource     = LinearMCPIssuer + "/mcp/readonly"
+	LinearMCPReadScope    = "read"
 	ClickUpMCPProvider    = "clickup_mcp"
 	MondayMCPProvider     = "monday_mcp"
 	AirtableMCPProvider   = "airtable_mcp"
@@ -38,11 +41,11 @@ func resourceOAuthClient(id string) (resourceClientProfile, bool) {
 	switch id {
 	case LinearMCPProvider:
 		return resourceClientProfile{
-			authorizationURL: "https://mcp.linear.app/authorize",
-			tokenURL:         "https://mcp.linear.app/token",
-			revocationURL:    "https://mcp.linear.app/token",
-			resource:         "https://mcp.linear.app/mcp/readonly",
-			scope:            "read",
+			authorizationURL: LinearMCPIssuer + "/authorize",
+			tokenURL:         LinearMCPIssuer + "/token",
+			revocationURL:    LinearMCPIssuer + "/token",
+			resource:         LinearMCPResource,
+			scope:            LinearMCPReadScope,
 			authMethod:       PublicClientAuth,
 			refresh:          true,
 		}, true
