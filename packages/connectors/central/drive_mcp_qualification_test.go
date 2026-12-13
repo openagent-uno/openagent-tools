@@ -47,7 +47,7 @@ func TestDriveMCPQualificationPrivateReadLifecycle(t *testing.T) {
 		}
 		exchanges.Add(1)
 		return &http.Response{StatusCode: http.StatusOK, Request: req, Header: http.Header{"Content-Type": {"application/json"}},
-			Body: io.NopCloser(strings.NewReader(`{"access_token":"CENTRAL-ACCESS-1","refresh_token":"CENTRAL-REFRESH-1","token_type":"Bearer","expires_in":3600,"scope":"https://www.googleapis.com/auth/drive.readonly"}`))}, nil
+			Body: io.NopCloser(strings.NewReader(`{"access_token":"CENTRAL-ACCESS-1","refresh_token":"CENTRAL-REFRESH-1","token_type":"Bearer","expires_in":3600,"scope":"https://www.googleapis.com/auth/drive.metadata.readonly"}`))}, nil
 	})}
 	runtime, err := connectors.NewRuntime(&http.Client{Transport: qualificationRoundTrip(func(req *http.Request) (*http.Response, error) {
 		if req.URL.String() != providers.GoogleDriveMCPEndpoint || req.Method != http.MethodPost ||

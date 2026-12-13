@@ -47,7 +47,7 @@ The default signed snapshot retains token entries with setup unavailable for old
 Register `google_drive_mcp` with its own OAuth application identity and
 `/v1/oauth/google_drive_mcp/callback` on the serving HTTPS origin. It
 uses Google's fixed authorization and token URLs, PKCE and the one
-scope `https://www.googleapis.com/auth/drive.readonly`. Qualify the
+scope `https://www.googleapis.com/auth/drive.metadata.readonly`. Qualify the
 `google-drive-mcp` catalog entry through the [private trial](#private-google-drive-mcp-qualification)
 before considering public enablement. Connections obtain fresh consent and bind to
 that entry's contract hash. The legacy `google-drive` entry and its
@@ -290,7 +290,7 @@ with a legacy `gmail_qualification` rule. An active Drive trial requires its
 public descriptor to be unavailable, so leave Drive out of `qualified_catalog_ids`.
 
 Register the separate `google_drive_mcp` OAuth app with PKCE and exactly
-`https://www.googleapis.com/auth/drive.readonly`. The trial uses the two
+`https://www.googleapis.com/auth/drive.metadata.readonly`. The trial uses the two
 compiled typed read operations `files.google_drive_mcp.search` and
 `files.google_drive_mcp.files.get`. The provider scope grants read access
 according to the Google account's own permissions. Use a test account and

@@ -60,7 +60,7 @@ toolsets](https://developers.google.com/workspace/drive/api/reference/mcp).
 Use a separate OAuth application identity for provider `google_drive_mcp`
 and enable the OAuth client's AI-agent setting in the Google project with
 the Drive API and Drive MCP service enabled. The connector requests only
-`https://www.googleapis.com/auth/drive.readonly` and uses OAuth code
+`https://www.googleapis.com/auth/drive.metadata.readonly` and uses OAuth code
 exchange with PKCE and user consent. Existing `google-drive` connections
 keep their original operation and grant contracts. [Google Drive setup](https://developers.google.com/workspace/drive/api/guides/configure-mcp-server).
 

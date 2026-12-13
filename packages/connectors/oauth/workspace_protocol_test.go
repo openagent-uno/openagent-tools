@@ -35,7 +35,7 @@ func workspaceProtocolFixture(t *testing.T, id string, handler http.HandlerFunc)
 
 func TestGoogleWorkspaceMCPRequiresExactReadOnlyOAuth(t *testing.T) {
 	t.Run("Drive", func(t *testing.T) {
-		testGoogleWorkspaceMCPOAuth(t, GoogleDriveMCPProvider, GoogleDriveMCPReadOnlyScope, "https://www.googleapis.com/auth/drive")
+		testGoogleWorkspaceMCPOAuth(t, GoogleDriveMCPProvider, GoogleDriveMCPReadOnlyScope, "https://www.googleapis.com/auth/drive.readonly")
 	})
 	t.Run("Gmail", func(t *testing.T) {
 		testGoogleWorkspaceMCPOAuth(t, GoogleGmailMCPProvider, GoogleGmailMCPReadOnlyScope, "https://www.googleapis.com/auth/gmail.modify")
