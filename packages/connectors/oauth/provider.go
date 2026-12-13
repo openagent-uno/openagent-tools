@@ -446,7 +446,7 @@ func (e Engine) shopIdentity(ctx context.Context, p Provider, shop, access strin
 	return id, nil
 }
 func (e Engine) Refresh(ctx context.Context, p Provider, refresh, shop string, scopes []string) (Token, error) {
-	if profile, public := publicOAuthClient(p.ID); public && !profile.refresh {
+	if profile, reviewed := resourceOAuthClient(p.ID); reviewed && !profile.refresh {
 		return Token{}, ErrAuthentication
 	}
 	if strictOAuthProvider(p.ID) && !validAPIOnlyToken(refresh) {
@@ -537,7 +537,7 @@ func (e Engine) request(ctx context.Context, p Provider, shop string, fields url
 		fields.Set("client_secret", s)
 	}
 	fields.Set("client_id", p.ClientID)
-	if p.ID == "notion" {
+	if p.ID == "notion" || p.TokenEndpointAuthMethod == clientSecretBasic {
 		fields.Del("client_id")
 		fields.Del("client_secret")
 	}
@@ -564,6 +564,8 @@ func (e Engine) request(ctx context.Context, p Provider, shop string, fields url
 	if p.ID == "notion" {
 		req.SetBasicAuth(p.ClientID, s)
 		req.Header.Set("Notion-Version", "2026-03-11")
+	} else if p.TokenEndpointAuthMethod == clientSecretBasic {
+		req.SetBasicAuth(url.QueryEscape(p.ClientID), url.QueryEscape(s))
 	}
 	client := e.Client
 	if client == nil {
@@ -712,13 +714,14 @@ func (e Engine) request(ctx context.Context, p Provider, shop string, fields url
 		(previous == "" && (wire.Scope == "" || wire.RefreshToken == ""))) {
 		return Token{}, failure("token", "workspace_mcp_grant")
 	}
-	if profile, public := publicOAuthClient(p.ID); public {
-		if !strings.EqualFold(wire.TokenType, "bearer") || wire.ExpiresIn <= 0 || (wire.Scope != "" && wire.Scope != profile.scope) {
-			return Token{}, failure("token", "public_client_grant")
+	if profile, reviewed := resourceOAuthClient(p.ID); reviewed {
+		if !strings.EqualFold(wire.TokenType, "bearer") || wire.ExpiresIn <= 0 ||
+			(wire.Scope != "" && wire.Scope != profile.scope) || (previous == "" && profile.requireScope && wire.Scope == "") {
+			return Token{}, failure("token", "resource_client_grant")
 		}
 		if profile.refresh && previous == "" && wire.RefreshToken == "" ||
 			!profile.refresh && (wire.RefreshToken != "" || wire.RefreshExpiresIn != 0) {
-			return Token{}, failure("token", "public_client_refresh")
+			return Token{}, failure("token", "resource_client_refresh")
 		}
 	}
 	granted := append([]string{}, scopes...)

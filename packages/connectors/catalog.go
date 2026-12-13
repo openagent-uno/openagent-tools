@@ -113,6 +113,11 @@ var catalogEntries = []CatalogEntry{
 		ReadTools: []string{"files.google_tasks_mcp.task_lists.list", "files.google_tasks_mcp.tasks.list"}, AgentTools: []string{},
 	}},
 	{Item: Item{
+		ID: "monday-mcp", Name: "monday.com MCP", Description: "Read metadata for a specific board through the official monday.com MCP server with separate read-only consent.",
+		Category: "Productivity", Auth: "oauth", Icon: "layout", Capability: "files", Provider: oauth.MondayMCPProvider,
+		ReadTools: []string{"files.monday_mcp.boards.get"}, AgentTools: []string{},
+	}},
+	{Item: Item{
 		ID: "github", Name: "GitHub", Description: "Browse repositories, issues and pull requests.",
 		Category: "Developer", Auth: "oauth", Icon: "github", Capability: "files", Provider: "github",
 		ReadTools: []string{"files.github.user.get", "files.github.repositories.list", "files.github.repositories.user.list", "files.github.repositories.get",

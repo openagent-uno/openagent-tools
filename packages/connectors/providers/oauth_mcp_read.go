@@ -19,7 +19,7 @@ const (
 	googleTasksMCPTasks     = "files.google_tasks_mcp.tasks.list"
 )
 
-var errWorkspaceMCPReadResult = errors.New("invalid Workspace MCP read result")
+var errWorkspaceMCPReadResult = errors.New("invalid MCP read result")
 
 type workspaceMCPReadTool struct {
 	operation domain.Operation
@@ -32,17 +32,17 @@ type workspaceMCPReadCall struct {
 	project func(any) (any, error)
 }
 
-type googleWorkspaceMCPReadAdapter struct {
-	provider, scope, endpoint string
-	doer                      HTTPDoer
-	tools                     []workspaceMCPReadTool
+type oauthMCPReadAdapter struct {
+	provider, scope, endpoint, path string
+	doer                            HTTPDoer
+	tools                           []workspaceMCPReadTool
 }
 
-func newGoogleWorkspaceMCPReadAdapter(provider string, doer HTTPDoer) (*googleWorkspaceMCPReadAdapter, error) {
+func newGoogleWorkspaceMCPReadAdapter(provider string, doer HTTPDoer) (*oauthMCPReadAdapter, error) {
 	if doer == nil {
 		return nil, errors.New("Google Workspace MCP transport is required")
 	}
-	a := &googleWorkspaceMCPReadAdapter{provider: provider, doer: doer}
+	a := &oauthMCPReadAdapter{provider: provider, path: "/mcp/v1self", doer: doer}
 	switch provider {
 	case oauth.GoogleSheetsMCPProvider:
 		a.scope, a.endpoint = oauth.GoogleSheetsMCPReadOnlyScope, googleSheetsMCPEndpoint
@@ -56,10 +56,10 @@ func newGoogleWorkspaceMCPReadAdapter(provider string, doer HTTPDoer) (*googleWo
 	return a, nil
 }
 
-func (a *googleWorkspaceMCPReadAdapter) Provider() string            { return a.provider }
-func (*googleWorkspaceMCPReadAdapter) Capability() domain.Capability { return domain.Files }
+func (a *oauthMCPReadAdapter) Provider() string            { return a.provider }
+func (*oauthMCPReadAdapter) Capability() domain.Capability { return domain.Files }
 
-func (a *googleWorkspaceMCPReadAdapter) Operations() []domain.Operation {
+func (a *oauthMCPReadAdapter) Operations() []domain.Operation {
 	operations := make([]domain.Operation, 0, len(a.tools))
 	for _, tool := range a.tools {
 		operation := tool.operation
@@ -70,7 +70,7 @@ func (a *googleWorkspaceMCPReadAdapter) Operations() []domain.Operation {
 	return operations
 }
 
-func (a *googleWorkspaceMCPReadAdapter) tool(name, remote, description string, required []string, properties map[string]any, compile func(map[string]any) (workspaceMCPReadCall, error)) workspaceMCPReadTool {
+func (a *oauthMCPReadAdapter) tool(name, remote, description string, required []string, properties map[string]any, compile func(map[string]any) (workspaceMCPReadCall, error)) workspaceMCPReadTool {
 	properties["connection_id"] = map[string]any{"type": "string"}
 	properties["provider"] = map[string]any{"type": "string", "enum": []string{a.provider}}
 	schema := map[string]any{"type": "object", "additionalProperties": false, "properties": properties}
@@ -82,11 +82,11 @@ func (a *googleWorkspaceMCPReadAdapter) tool(name, remote, description string, r
 		Name: name, Description: description, Provider: a.provider, Capability: domain.Files,
 		Risk: domain.RiskRead, Mode: domain.OperationTyped, InputSchema: data,
 		RequiredScopes: []string{a.scope}, Retry: domain.RetryPolicy{MaxAttempts: 1},
-		Preview: domain.ActionPreview{Method: http.MethodPost, Path: "/mcp/v1self#tools/call:" + remote, Summary: description},
+		Preview: domain.ActionPreview{Method: http.MethodPost, Path: a.path + "#tools/call:" + remote, Summary: description},
 	}}
 }
 
-func (a *googleWorkspaceMCPReadAdapter) compile(inv domain.Invocation) (workspaceMCPReadTool, workspaceMCPReadCall, error) {
+func (a *oauthMCPReadAdapter) compile(inv domain.Invocation) (workspaceMCPReadTool, workspaceMCPReadCall, error) {
 	scopes := inv.Connection.Scopes
 	if inv.Connection.Provider != a.provider || inv.Operation.Provider != a.provider ||
 		inv.Operation.Capability != domain.Files || inv.Operation.Mode != domain.OperationTyped ||
@@ -116,18 +116,26 @@ func (a *googleWorkspaceMCPReadAdapter) compile(inv domain.Invocation) (workspac
 	return workspaceMCPReadTool{}, workspaceMCPReadCall{}, domain.ErrUnsupported
 }
 
-func (a *googleWorkspaceMCPReadAdapter) Preview(inv domain.Invocation) (domain.ActionPreview, error) {
+func (a *oauthMCPReadAdapter) Preview(inv domain.Invocation) (domain.ActionPreview, error) {
 	tool, _, err := a.compile(inv)
 	return tool.operation.Preview, err
 }
 
-func (a *googleWorkspaceMCPReadAdapter) Invoke(ctx context.Context, inv domain.Invocation) (domain.Result, error) {
+func (a *oauthMCPReadAdapter) Invoke(ctx context.Context, inv domain.Invocation) (domain.Result, error) {
 	tool, call, err := a.compile(inv)
 	if err != nil {
 		return domain.Result{}, err
 	}
 	if !domain.ValidResourceID(inv.ID) {
 		return domain.Result{}, domain.ErrInvalidArguments
+	}
+	if err := inv.Credential.WithSecret(time.Now(), func(kind domain.CredentialKind, _ []byte) error {
+		if kind != domain.CredentialOAuth2Bearer {
+			return domain.ErrDenied
+		}
+		return nil
+	}); err != nil {
+		return domain.Result{}, &domain.ProviderError{Kind: "credential_error", Attempts: 1}
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()

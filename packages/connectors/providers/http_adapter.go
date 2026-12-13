@@ -1401,6 +1401,11 @@ func CatalogWithDoer(doer HTTPDoer, configured ...CatalogOptions) ([]domain.Adap
 		}
 		adapters = append(adapters, adapter)
 	}
+	mondayMCP, err := newMondayMCPAdapter(doer)
+	if err != nil {
+		return nil, err
+	}
+	adapters = append(adapters, mondayMCP)
 	for _, provider := range []string{"outlook_mail", "outlook_calendar"} {
 		adapter, err := NewMicrosoftGraphAdapter(provider, doer)
 		if err != nil {
