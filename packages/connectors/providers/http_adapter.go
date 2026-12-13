@@ -1383,6 +1383,11 @@ func CatalogWithDoer(doer HTTPDoer, configured ...CatalogOptions) ([]domain.Adap
 		return nil, err
 	}
 	adapters = append(adapters, driveMCP)
+	gmailMCP, err := NewGoogleGmailMCPAdapter(doer)
+	if err != nil {
+		return nil, err
+	}
+	adapters = append(adapters, gmailMCP)
 	for _, provider := range []string{"outlook_mail", "outlook_calendar"} {
 		adapter, err := NewMicrosoftGraphAdapter(provider, doer)
 		if err != nil {

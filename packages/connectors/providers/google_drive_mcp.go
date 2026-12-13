@@ -126,7 +126,7 @@ func (a *GoogleDriveMCPAdapter) compile(inv domain.Invocation) (driveMCPCall, er
 				call.pageSize = size
 			case "page_token":
 				token, ok := value.(string)
-				if !ok || !validDriveMCPPageToken(token) {
+				if !ok || !validWorkspaceMCPPageToken(token) {
 					return driveMCPCall{}, domain.ErrInvalidArguments
 				}
 				call.args["pageToken"] = token
@@ -139,11 +139,6 @@ func (a *GoogleDriveMCPAdapter) compile(inv domain.Invocation) (driveMCPCall, er
 		return driveMCPCall{}, domain.ErrUnsupported
 	}
 	return call, nil
-}
-
-func validDriveMCPPageToken(token string) bool {
-	return len(token) > 0 && len(token) <= 4096 &&
-		!strings.ContainsFunc(token, func(r rune) bool { return r < 0x21 || r > 0x7e })
 }
 
 func (a *GoogleDriveMCPAdapter) Preview(inv domain.Invocation) (domain.ActionPreview, error) {
@@ -166,15 +161,7 @@ func (a *GoogleDriveMCPAdapter) Invoke(ctx context.Context, inv domain.Invocatio
 	if !domain.ValidResourceID(inv.ID) {
 		return domain.Result{}, domain.ErrInvalidArguments
 	}
-	err = inv.Credential.WithSecret(time.Now(), func(kind domain.CredentialKind, _ []byte) error {
-		if kind != domain.CredentialOAuth2Bearer {
-			return domain.ErrDenied
-		}
-		return nil
-	})
-	if err != nil {
-		return domain.Result{}, &domain.ProviderError{Kind: "credential_error", Attempts: 1}
-	}
+
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	client := newWorkspaceMCPClient(GoogleDriveMCPEndpoint, a.doer, inv.Credential)
@@ -224,27 +211,9 @@ func projectDriveMCPFile(value any) (driveMCPFile, error) {
 }
 
 func driveMCPData(result map[string]any, call driveMCPCall) (any, error) {
-	for key, value := range result {
-		if key != "content" && key != "structuredContent" && !(key == "isError" && value == false) {
-			return nil, errDriveMCPResult
-		}
-	}
-	value, structured := result["structuredContent"]
-	if !structured {
-		content, ok := result["content"].([]any)
-		if !ok || len(content) != 1 {
-			return nil, errDriveMCPResult
-		}
-		block, ok := content[0].(map[string]any)
-		text, textOK := block["text"].(string)
-		if !ok || block["type"] != "text" || !textOK {
-			return nil, errDriveMCPResult
-		}
-		var err error
-		value, err = decodeUniqueMCPJSON([]byte(text), workspaceMCPMaxResponse)
-		if err != nil {
-			return nil, errDriveMCPResult
-		}
+	value, err := workspaceMCPStructuredResult(result)
+	if err != nil {
+		return nil, errDriveMCPResult
 	}
 	if call.fileID != "" {
 		file, err := projectDriveMCPFile(value)
@@ -253,10 +222,7 @@ func driveMCPData(result map[string]any, call driveMCPCall) (any, error) {
 		}
 		return file, nil
 	}
-	page, ok := value.(map[string]any)
-	if !ok {
-		return nil, errDriveMCPResult
-	}
+	page := value
 	files := []driveMCPFile{}
 	out := map[string]any{}
 	for key, field := range page {
@@ -275,7 +241,7 @@ func driveMCPData(result map[string]any, call driveMCPCall) (any, error) {
 			}
 		case "nextPageToken":
 			token, ok := field.(string)
-			if !ok || (token != "" && !validDriveMCPPageToken(token)) {
+			if !ok || (token != "" && !validWorkspaceMCPPageToken(token)) {
 				return nil, errDriveMCPResult
 			}
 			if token != "" {

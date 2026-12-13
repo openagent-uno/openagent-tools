@@ -2,6 +2,7 @@ package connectors
 
 import (
 	"encoding/json"
+
 	"github.com/openagent-uno/openagent-tools/packages/connectors/oauth"
 	"github.com/openagent-uno/openagent-tools/packages/connectors/providers"
 )
@@ -128,6 +129,11 @@ var catalogEntries = []CatalogEntry{
 		Category: "Communication", Auth: "oauth", Icon: "mail", Capability: "outreach", Provider: "gmail",
 		ReadTools:  []string{"outreach.gmail.messages.list", "outreach.gmail.messages.get", "outreach.gmail.threads.get", "outreach.gmail.attachments.get"},
 		AgentTools: []string{"outreach.gmail.drafts.create", "outreach.gmail.drafts.send", "outreach.gmail.messages.send"},
+	}},
+	{Item: Item{
+		ID: "gmail-mcp", Name: "Gmail MCP", Description: "Search threads and read plain-text email with separate read-only consent through the official Gmail MCP server.",
+		Category: "Communication", Auth: "oauth", Icon: "mail", Capability: "outreach", Provider: oauth.GoogleGmailMCPProvider,
+		ReadTools: []string{"outreach.gmail_mcp.threads.search", "outreach.gmail_mcp.messages.get"}, AgentTools: []string{},
 	}},
 	{Item: Item{
 		ID: "postiz", Name: "Postiz", Description: "Read social channels and analytics, and prepare or schedule social posts.",

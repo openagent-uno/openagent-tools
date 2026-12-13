@@ -70,7 +70,7 @@ func mustRuntimeToken(t *testing.T) domain.Credential {
 
 func TestCandidateCatalogPreservesKeylessAndCustomMCPContracts(t *testing.T) {
 	items := Catalog()
-	if len(items) != 115 {
+	if len(items) != 116 {
 		t.Fatal("candidate catalog must contain 114 official entries and Custom MCP")
 	}
 	for _, test := range []struct{ id, provider, first, second string }{

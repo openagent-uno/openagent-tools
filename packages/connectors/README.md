@@ -46,7 +46,7 @@ Version 0.1.2 adds a durable fence for the calling installation/provider/app gra
 
 Version 0.1.3 is a Postiz protocol correction: its registered app determines the callback, authorization/token requests omit `redirect_uri`, and the confidential code exchange uses JSON. The [official Postiz OAuth contract](https://docs.postiz.com/oauth) returns non-expiring access tokens; refresh is not applicable, and account holders revoke access through Postiz Approved Apps. The historical test incorrectly modeled Postiz as an expiring PKCE/form provider. Dedicated fixtures now verify exact request fields/content type, callback omission, sanitized failures and no retry/redirect of code exchange. Catalog IDs, tools, scopes and product credentials are unchanged. That protocol qualification did not establish a user grant. The existing Postiz registration is now recorded as staged and disabled, with credential rotation required before activation; see the [metadata-only registration](../../deploy/connector-auth/registrations/postiz.json). Public common enrollment remains closed. Version 0.1.2 artifacts and existing host pins remain immutable until consumers explicitly adopt a qualified 0.1.3 release.
 
-## Google Drive MCP read-only adapter
+## Google Workspace MCP read-only adapters
 
 The separate `google-drive-mcp` entry exposes title search and metadata by
 file ID. It calls `search_files` and `get_file_metadata` at the official
@@ -69,6 +69,14 @@ qualification. An own-app host can opt in through a separately registered
 loopback callback. The source tests cover synthetic OAuth and MCP
 fixtures. Live user consent and execution against the selected Google
 project remain qualification steps.
+
+
+`gmail-mcp` is the official Gmail MCP read-only connector. It uses its own
+`gmail_mcp` OAuth registration and exact `gmail.readonly` scope. Its operations
+search thread summaries and read plain-text messages by ID on
+`https://gmailmcp.googleapis.com/mcp/v1self`. A result bound to another
+message ID is rejected. HTML, MIME and attachments never enter the result
+projection. [Gmail MCP server](https://developers.google.com/workspace/gmail/api/guides/configure-mcp-server).
 
 ## Connectors supplied by a host
 

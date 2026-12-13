@@ -170,6 +170,14 @@ func workspaceMCPResult(body []byte, contentType, id string) (map[string]any, er
 }
 
 func (c *workspaceMCPClient) invoke(ctx context.Context, id, tool string, args map[string]any) (map[string]any, error) {
+	if err := c.credential.WithSecret(time.Now(), func(kind domain.CredentialKind, _ []byte) error {
+		if kind != domain.CredentialOAuth2Bearer {
+			return domain.ErrDenied
+		}
+		return nil
+	}); err != nil {
+		return nil, c.failure("credential_error")
+	}
 	init, err := c.call(ctx, "initialize", id+":initialize", map[string]any{
 		"protocolVersion": c.protocol, "capabilities": map[string]any{},
 		"clientInfo": map[string]string{"name": "OpenAgent", "version": "1"},
@@ -188,4 +196,38 @@ func (c *workspaceMCPClient) invoke(ctx context.Context, id, tool string, args m
 		return nil, err
 	}
 	return c.call(ctx, "tools/call", id+":call", map[string]any{"name": tool, "arguments": args})
+}
+
+func validWorkspaceMCPPageToken(token string) bool {
+	return len(token) > 0 && len(token) <= 4096 &&
+		!strings.ContainsFunc(token, func(r rune) bool { return r < 0x21 || r > 0x7e })
+}
+
+func workspaceMCPStructuredResult(result map[string]any) (map[string]any, error) {
+	invalid := errors.New("unexpected MCP tool output")
+	for key, value := range result {
+		if key != "content" && key != "structuredContent" && !(key == "isError" && value == false) {
+			return nil, invalid
+		}
+	}
+	if value, present := result["structuredContent"]; present {
+		if object, ok := value.(map[string]any); ok {
+			return object, nil
+		}
+		return nil, invalid
+	}
+	content, ok := result["content"].([]any)
+	if !ok || len(content) != 1 {
+		return nil, invalid
+	}
+	block, ok := content[0].(map[string]any)
+	text, textOK := block["text"].(string)
+	if !ok || block["type"] != "text" || !textOK {
+		return nil, invalid
+	}
+	value, err := decodeUniqueMCPJSON([]byte(text), workspaceMCPMaxResponse)
+	if object, ok := value.(map[string]any); err == nil && ok {
+		return object, nil
+	}
+	return nil, invalid
 }

@@ -33,9 +33,19 @@ func workspaceProtocolFixture(t *testing.T, id string, handler http.HandlerFunc)
 	return p, Engine{AllowLoopback: true}, s
 }
 
-func TestGoogleDriveMCPRequiresExactReadOnlyOAuth(t *testing.T) {
+func TestGoogleWorkspaceMCPRequiresExactReadOnlyOAuth(t *testing.T) {
+	t.Run("Drive", func(t *testing.T) {
+		testGoogleWorkspaceMCPOAuth(t, GoogleDriveMCPProvider, GoogleDriveMCPReadOnlyScope, "https://www.googleapis.com/auth/drive")
+	})
+	t.Run("Gmail", func(t *testing.T) {
+		testGoogleWorkspaceMCPOAuth(t, GoogleGmailMCPProvider, GoogleGmailMCPReadOnlyScope, "https://www.googleapis.com/auth/gmail.modify")
+	})
+}
+
+func testGoogleWorkspaceMCPOAuth(t *testing.T, provider, readScope, wideScope string) {
+	t.Helper()
 	var calls atomic.Int32
-	p, engine, _ := workspaceProtocolFixture(t, GoogleDriveMCPProvider, func(w http.ResponseWriter, r *http.Request) {
+	p, engine, _ := workspaceProtocolFixture(t, provider, func(w http.ResponseWriter, r *http.Request) {
 		call := calls.Add(1)
 		if r.URL.Path != "/token" || r.ParseForm() != nil || r.Form.Get("client_id") != "fixture-client" ||
 			r.Form.Get("client_secret") != "fixture-client-secret" {
@@ -45,10 +55,10 @@ func TestGoogleDriveMCPRequiresExactReadOnlyOAuth(t *testing.T) {
 			call == 2 && (r.Form.Get("grant_type") != "refresh_token" || r.Form.Get("refresh_token") != "fixture-refresh") {
 			t.Error("unexpected OAuth request sequence")
 		}
-		scope := GoogleDriveMCPReadOnlyScope
+		scope := readScope
 		switch r.Form.Get("code") {
 		case "fixture-wide":
-			scope = "https://www.googleapis.com/auth/drive"
+			scope = wideScope
 		case "fixture-no-scope":
 			scope = ""
 		}
@@ -56,7 +66,7 @@ func TestGoogleDriveMCPRequiresExactReadOnlyOAuth(t *testing.T) {
 			"expires_in": 3600, "scope": scope, "token_type": "Bearer"})
 	})
 	p.PKCE = true
-	p.Scopes = []string{GoogleDriveMCPReadOnlyScope}
+	p.Scopes = []string{readScope}
 	if err := engine.ValidateConfiguration(p); err != nil {
 		t.Fatal(err)
 	}
@@ -67,14 +77,14 @@ func TestGoogleDriveMCPRequiresExactReadOnlyOAuth(t *testing.T) {
 	}
 	u, _ := url.Parse(address)
 	q := u.Query()
-	if q.Get("scope") != GoogleDriveMCPReadOnlyScope || q.Get("access_type") != "offline" ||
+	if q.Get("scope") != readScope || q.Get("access_type") != "offline" ||
 		q.Get("prompt") != "consent" || q.Get("code_challenge_method") != "S256" || q.Has("include_granted_scopes") {
-		t.Fatal("unexpected Drive MCP authorization parameters")
+		t.Fatal("unexpected Workspace MCP authorization parameters")
 	}
 	modified := p
-	modified.Scopes = []string{"https://www.googleapis.com/auth/drive"}
+	modified.Scopes = []string{wideScope}
 	if engine.ValidateConfiguration(modified) == nil {
-		t.Fatal("full Drive scope accepted for the read-only MCP connector")
+		t.Fatal("broader OAuth scope accepted for the read-only MCP connector")
 	}
 	modified = p
 	modified.AuthorizationURL = "https://unbound.invalid/authorize"
@@ -83,7 +93,7 @@ func TestGoogleDriveMCPRequiresExactReadOnlyOAuth(t *testing.T) {
 	}
 	verifier := strings.Repeat("a", 43)
 	token, err := engine.Exchange(context.Background(), p, "fixture-code", verifier, "", p.Scopes)
-	if err != nil || token.AppID != p.AppID || len(token.Scopes) != 1 || token.Scopes[0] != GoogleDriveMCPReadOnlyScope {
+	if err != nil || token.AppID != p.AppID || len(token.Scopes) != 1 || token.Scopes[0] != readScope {
 		t.Fatalf("separate read-only grant failed: %v", err)
 	}
 	refreshed, err := engine.Refresh(context.Background(), p, token.RefreshToken, "", token.Scopes)

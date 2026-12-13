@@ -351,6 +351,22 @@
       "available": true
     },
     {
+      "id": "gmail-mcp",
+      "name": "Gmail MCP",
+      "description": "Search threads and read plain-text email with separate read-only consent through the official Gmail MCP server.",
+      "category": "Communication",
+      "auth": "oauth",
+      "icon": "mail",
+      "capability": "outreach",
+      "provider": "gmail_mcp",
+      "readTools": [
+        "outreach.gmail_mcp.threads.search",
+        "outreach.gmail_mcp.messages.get"
+      ],
+      "agentTools": [],
+      "available": true
+    },
+    {
       "id": "postiz",
       "name": "Postiz",
       "description": "Read social channels and analytics, and prepare or schedule social posts.",

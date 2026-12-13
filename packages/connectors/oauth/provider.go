@@ -28,13 +28,15 @@ const GoogleCalendarListScope = "https://www.googleapis.com/auth/calendar.calend
 const GoogleCalendarEventsScope = "https://www.googleapis.com/auth/calendar.events"
 const GoogleDriveMCPProvider = "google_drive_mcp"
 const GoogleDriveMCPReadOnlyScope = "https://www.googleapis.com/auth/drive.readonly"
+const GoogleGmailMCPProvider = "gmail_mcp"
+const GoogleGmailMCPReadOnlyScope = "https://www.googleapis.com/auth/gmail.readonly"
 const MicrosoftGraphScopePrefix = "https://graph.microsoft.com/"
 
 func microsoftProvider(id string) bool {
 	return id == "outlook_mail" || id == "outlook_calendar" || id == "onedrive" || id == "sharepoint"
 }
 func apiOnlyWorkspaceProvider(id string) bool {
-	return id == "google_calendar" || id == GoogleDriveMCPProvider || microsoftProvider(id)
+	return id == "google_calendar" || id == GoogleDriveMCPProvider || id == GoogleGmailMCPProvider || microsoftProvider(id)
 }
 
 // Only Microsoft Graph's documented resource-prefix form and exact short names
@@ -298,7 +300,7 @@ func (e Engine) Authorize(p Provider, state, challenge, shop string, scopes []st
 		q.Set("code_challenge", challenge)
 		q.Set("code_challenge_method", "S256")
 	}
-	if strings.HasPrefix(p.ID, "google_") || p.ID == "gmail" {
+	if strings.HasPrefix(p.ID, "google_") || p.ID == "gmail" || p.ID == GoogleGmailMCPProvider {
 		q.Set("access_type", "offline")
 		q.Set("prompt", "consent")
 	}
@@ -679,9 +681,9 @@ func (e Engine) request(ctx context.Context, p Provider, shop string, fields url
 			return Token{}, failure("token", "scope_missing")
 		}
 	}
-	if p.ID == GoogleDriveMCPProvider && (!strings.EqualFold(wire.TokenType, "bearer") || wire.ExpiresIn <= 0 ||
+	if (p.ID == GoogleDriveMCPProvider || p.ID == GoogleGmailMCPProvider) && (!strings.EqualFold(wire.TokenType, "bearer") || wire.ExpiresIn <= 0 ||
 		(previous == "" && (wire.Scope == "" || wire.RefreshToken == ""))) {
-		return Token{}, failure("token", "drive_mcp_grant")
+		return Token{}, failure("token", "workspace_mcp_grant")
 	}
 	granted := append([]string{}, scopes...)
 	if wire.Scope != "" {
@@ -846,6 +848,10 @@ func validWorkspaceProtocol(p Provider, scopes []string) bool {
 	if p.ID == GoogleDriveMCPProvider {
 		return p.PKCE && len(p.Scopes) == 1 && p.Scopes[0] == GoogleDriveMCPReadOnlyScope &&
 			len(scopes) == 1 && scopes[0] == GoogleDriveMCPReadOnlyScope
+	}
+	if p.ID == GoogleGmailMCPProvider {
+		return p.PKCE && len(p.Scopes) == 1 && p.Scopes[0] == GoogleGmailMCPReadOnlyScope &&
+			len(scopes) == 1 && scopes[0] == GoogleGmailMCPReadOnlyScope
 	}
 	if p.ID == "google_calendar" {
 		return p.PKCE && len(scopes) > 0 && approvedScopes(Provider{Scopes: []string{GoogleCalendarListScope, GoogleCalendarEventsScope}}, scopes)
