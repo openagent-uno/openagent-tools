@@ -1,5 +1,13 @@
 # OpenAgent official connectors
 
+Source candidate 0.1.24 adds two typed, credential-free reads. USGS
+Earthquakes reads the worldwide M4.5+ past-day feed and PEGELONLINE reads
+the latest reported water level for one public WSV station. Both entries
+remain unavailable in public discovery until an explicit service
+qualification. The catalog contains 130 official entries plus Custom MCP.
+Host adoption, live provider tests and public activation each require
+their own verification.
+
 Source candidate 0.1.23 introduces opt-in interactive Google Workspace reads
 through Central, reports connector failures as tool errors, and distinguishes
 cancelled browser authorization from receipt of an authorization code.
@@ -14,8 +22,6 @@ private profiles for Airtable, Atlassian Rovo and Notion, and refresh-token
 revocation for static monday.com clients. Linear MCP stays unavailable by
 default and keeps the existing Linear token connector intact. See the [Central
 enrollment and qualification contracts](central/README.md).
-The source catalog contains 129 official entries plus Custom MCP. Host adoption,
-live provider tests and public activation each require their own verification.
 
 SDK 0.1.22 adds opt-in Airtable MCP table and field metadata
 for one selected base with the existing signed resource-input protocol.
