@@ -222,6 +222,25 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.resourceInput(w, installation, body)
 		return
 	}
+	if r.URL.Path == cancelCreatePath {
+		var input CreateAttempt
+		if len(body) > 4096 || !strict(body, &input) || !input.valid() {
+			centralFail(w, 400, "invalid_request")
+			return
+		}
+		if !s.enter(r.Context()) {
+			centralFail(w, 503, "busy")
+			return
+		}
+		defer s.leave()
+		result, err := s.cancelCreate(r.Context(), installation, input)
+		if err != nil {
+			centralCreateFailure(w, err)
+			return
+		}
+		centralJSON(w, 200, result)
+		return
+	}
 	if r.URL.Path == "/v1/registry/qualification" {
 		var input qualificationRequest
 		if !strict(body, &input) || !recipientValid(input.Recipient) {
@@ -257,7 +276,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		defer s.leave()
 		connection, err := s.create(installation, input)
 		if err != nil {
-			centralFail(w, 409, "connection_not_admitted")
+			centralCreateFailure(w, err)
 			return
 		}
 		centralJSON(w, 201, connection)
@@ -505,6 +524,26 @@ func safeConfig(raw json.RawMessage) bool {
 	return visit(value)
 }
 func (s *Server) create(i auth.Installation, input CreateRequest) (Connection, error) {
+	if !recipientValid(input.Recipient) || len(input.Operations) == 0 || len(input.Operations) > 256 || !safeConfig(input.Config) {
+		return Connection{}, auth.ErrDenied
+	}
+	var attemptKey, attemptDigest string
+	if input.AttemptID != "" {
+		attempt := input.attempt()
+		if !attempt.valid() {
+			return Connection{}, auth.ErrDenied
+		}
+		var err error
+		attemptDigest, err = input.attemptDigest()
+		if err != nil {
+			return Connection{}, auth.ErrDenied
+		}
+		result, found, err := s.replayCreate(i, attempt, attemptDigest)
+		if found || err != nil {
+			return result, err
+		}
+		attemptKey = attempt.key(i.ID)
+	}
 	d, ok := s.config.Registry.Lookup(input.CatalogID)
 	var trial qualificationTrial
 	if input.QualificationID != "" {
@@ -515,7 +554,7 @@ func (s *Server) create(i auth.Installation, input CreateRequest) (Connection, e
 		}
 		d, ok = trial.registry.Lookup(input.CatalogID)
 	}
-	if !ok || !d.Item.Available || d.Item.Provider == "shopify" || input.ContractSHA256 != d.ContractSHA256 || !recipientValid(input.Recipient) || len(input.Operations) == 0 || len(input.Operations) > 256 || !safeConfig(input.Config) {
+	if !ok || !d.Item.Available || d.Item.Provider == "shopify" || input.ContractSHA256 != d.ContractSHA256 {
 		return Connection{}, auth.ErrDenied
 	}
 	publicResource := input.QualificationID == "" && publicResourceKeys[d.Item.ID] != ""
@@ -590,7 +629,7 @@ func (s *Server) create(i auth.Installation, input CreateRequest) (Connection, e
 		return Connection{}, auth.ErrDenied
 	}
 	err := s.config.Auth.WithCentralInstallation(i, func() error {
-		return s.config.Vault.Update(func(state *VaultState) error {
+		return updateCreateAttempt(s.config.Vault, func(state *VaultState) error {
 			if _, err := s.current(record); err != nil {
 				return err
 			}
@@ -599,6 +638,15 @@ func (s *Server) create(i auth.Installation, input CreateRequest) (Connection, e
 			}
 			if len(state.Connections) >= 10000 {
 				return errors.New("connection limit")
+			}
+			if _, exists := state.Connections[id]; exists {
+				return auth.ErrDenied
+			}
+			if attemptKey != "" {
+				if err := storeCreateAttempt(state, i.ID, attemptKey, createAttemptRecord{CatalogID: d.Item.ID,
+					ContractSHA256: d.ContractSHA256, BodySHA256: attemptDigest, ConnectionID: id}); err != nil {
+					return err
+				}
 			}
 			state.Connections[id] = record
 			if manual != nil {

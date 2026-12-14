@@ -111,7 +111,7 @@ func safeErrorCode(code string) bool {
 	switch code {
 	case "invalid_request", "not_found", "denied", "invalid_installation_signature", "catalog_changed", "contract_mismatch",
 		"authorization_not_ready", "authorization_expired", "provider_not_configured", "provider_exchange_failed",
-		"provider_refresh_failed", "token_grant_revoked", "grant_revoked", "grant_changed", "rate_limited",
+		"connection_attempt_capacity", "provider_refresh_failed", "token_grant_revoked", "grant_revoked", "grant_changed", "rate_limited",
 		"approval_required", "invocation_conflict", "outcome_unknown", "unsupported_protocol", "connection_unavailable",
 		"request_too_large", "busy", "connection_not_admitted", "invocation_not_admitted", "invalid_recipient",
 		"connection_not_found", "invocation_not_found", "vault_unavailable", "connection_not_ready":
@@ -277,7 +277,7 @@ func (c *Client) Create(ctx context.Context, request CreateRequest) (Connection,
 	if request.QualificationID != "" && (!domain.ValidResourceID(request.QualificationID) || !qualificationSupported(request.CatalogID)) {
 		return Connection{}, auth.ErrDenied
 	}
-	if len(request.Config) > 256<<10 {
+	if request.AttemptID != "" && !validCreateAttemptID(request.AttemptID) || len(request.Config) > 256<<10 {
 		return Connection{}, auth.ErrDenied
 	}
 	if len(request.Config) != 0 {
