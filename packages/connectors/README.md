@@ -1,5 +1,13 @@
 # OpenAgent official connectors
 
+Source candidate 0.1.23 introduces opt-in interactive Google Workspace reads
+through Central, reports connector failures as tool errors, and distinguishes
+cancelled browser authorization from receipt of an authorization code.
+Interactive approvals require a host that explicitly presents and verifies
+the user's decision. Existing clients keep the self-mode execution path.
+The private provider qualification profiles retain their explicit admission
+requirements. See the [Central contracts](central/README.md).
+
 SDK 0.1.21 adds signed resource-input discovery for authenticated hosts,
 explicit qualification for read-only Linear MCP issue enrollment, bounded
 private profiles for Airtable, Atlassian Rovo and Notion, and refresh-token
