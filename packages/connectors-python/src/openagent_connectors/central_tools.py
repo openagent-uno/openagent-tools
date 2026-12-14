@@ -18,6 +18,7 @@ from .central import (
     CentralConnection, CentralConnectorClient, CentralElicitationDecision, CentralElicitationForm,
     CentralInvocation, CentralOperation, CentralRecipient, admitted_operations,
 )
+from ._result_attribution import attach_credit, credit_source, take_credit
 from .runner import ConnectorError
 
 Context = TypeVar("Context")
@@ -199,6 +200,7 @@ class CentralReadToolSource(Generic[Context, Definition]):
         self._definition_factory = definition_factory
         self._request_decision = request_decision
         self._interactive_operations = enabled
+        self._result_credit_owner = object()
 
     async def _bindings(self, context: Context, *, fresh: bool = False) -> dict[str, _BoundRead]:
         scope = await self._resolve(context)
@@ -309,6 +311,7 @@ class CentralReadToolSource(Generic[Context, Definition]):
             if not _accepts_argument_names(bound.operation["inputSchema"], arguments):
                 return read_error("invalid_arguments", message="Use the property names and required fields from the tool's input schema.")
             operation = bound.operation["name"]
+            source = credit_source(bound.grant.connection["catalog_id"], bound.operation) if mcp_errors else None
             if operation in self._interactive_operations:
                 if _INTERACTIVE_WORKSPACE_OPERATIONS[operation] != (
                     bound.grant.connection["catalog_id"], bound.operation.get("provider"),
@@ -319,14 +322,22 @@ class CentralReadToolSource(Generic[Context, Definition]):
                 if not await self._same_grant(name, bound, context):
                     return read_error("invocation_not_admitted")
             else:
+                invocation_id = uuid4().hex
+                if source is not None:
+                    bound = deepcopy(bound)
+                    arguments = deepcopy(dict(arguments))
                 outcome = await self._client.invoke(
-                    bound.recipient, bound.grant.connection, invocation_id=uuid4().hex,
+                    bound.recipient, bound.grant.connection, invocation_id=invocation_id,
                     operation=operation, arguments=arguments,
                 )
                 # Consent, recipient and account selection can change during a read.
-                current = (await self._bindings(context)).get(name)
-                if current is None or current.recipient != bound.recipient:
-                    return read_error("invocation_not_admitted")
+                if source is not None:
+                    if outcome.get("invocation_id") != invocation_id or not await self._same_grant(name, bound, context):
+                        return read_error("invocation_not_admitted")
+                else:
+                    current = (await self._bindings(context)).get(name)
+                    if current is None or current.recipient != bound.recipient:
+                        return read_error("invocation_not_admitted")
         except ConnectorError as exc:
             return read_error(exc.code)
         except _DecisionUnavailable:
@@ -335,4 +346,12 @@ class CentralReadToolSource(Generic[Context, Definition]):
             return read_error("invocation_not_admitted")
         if outcome["status"] != "succeeded" or not outcome["result_available"]:
             return read_error("connector_result_unavailable", status=outcome["status"])
-        return outcome["result"].get("data")
+        result = outcome["result"]
+        if source is not None:
+            return attach_credit(source, result, self._result_credit_owner, name, arguments, context)
+        return result.get("data")
+
+    def verified_result_attributions(self, name: str, arguments: Mapping[str, Any], result: Any,
+                                     context: Context) -> tuple[dict[str, str], ...]:
+        """Return source credit for this exact read after host publication."""
+        return take_credit(self._result_credit_owner, name, arguments, result, context)

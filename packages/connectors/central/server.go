@@ -104,7 +104,8 @@ func BuildDescriptors(runtime *connectors.Runtime, qualified map[string]bool, pr
 			item.ID == providers.DWDWeatherWarningsProvider && item.Provider == providers.DWDWeatherWarningsProvider ||
 			item.ID == providers.EnvironmentCanadaProvider && item.Provider == providers.EnvironmentCanadaProvider ||
 			item.ID == providers.SMHIProvider && item.Provider == providers.SMHIProvider ||
-			item.ID == providers.SwissPublicTransportProvider && item.Provider == providers.SwissPublicTransportProvider)
+			item.ID == providers.SwissPublicTransportProvider && item.Provider == providers.SwissPublicTransportProvider ||
+			item.ID == providers.AuroraProvider && item.Provider == providers.AuroraProvider)
 		item.Available = (item.Available || publicResource || keylessCandidate) && entry.NativeKind == "" && len(operations) > 0 && qualified[item.ID]
 		if !item.Available {
 			item.UnavailableReason = "Central execution has not been qualified for this connector."

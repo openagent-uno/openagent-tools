@@ -7,7 +7,7 @@ import (
 	"github.com/openagent-uno/openagent-tools/packages/connectors/providers"
 )
 
-const Version = "0.1.29"
+const Version = "0.1.30"
 
 type Item struct {
 	ID                string   `json:"id"`
@@ -115,6 +115,11 @@ var catalogEntries = []CatalogEntry{
 		ID: providers.SwissPublicTransportProvider, Name: "Swiss Public Transport", Description: "Read scheduled train connections between two public Swiss stations. Timetable data from opentransportdata.swiss.",
 		Category: "Data", Auth: "none", Icon: "train-front", Capability: "files", Provider: providers.SwissPublicTransportProvider,
 		ReadTools: []string{providers.SwissPublicTransportRead}, AgentTools: []string{},
+	}},
+	{Item: Item{
+		ID: providers.AuroraProvider, Name: "Aurora (NOAA)", Description: "Read the NOAA OVATION aurora model value for one public forecast grid cell.",
+		Category: "Data", Auth: "none", Icon: "sparkles", Capability: "files", Provider: providers.AuroraProvider,
+		ReadTools: []string{providers.AuroraForecastRead}, AgentTools: []string{},
 	}},
 	{Item: Item{
 		ID: "exa", Name: "Exa", Description: "Search the public web and fetch page content through Exa's keyless MCP service. Provider free-use limits apply.",
@@ -319,7 +324,8 @@ func Catalog() []CatalogEntry {
 		}
 		if items[i].ID == providers.USGSEarthquakesProvider || items[i].ID == providers.PegelOnlineID || items[i].ID == providers.NWSProvider ||
 			items[i].ID == providers.DWDWeatherWarningsProvider || items[i].ID == providers.EnvironmentCanadaProvider ||
-			items[i].ID == providers.SMHIProvider || items[i].ID == providers.SwissPublicTransportProvider {
+			items[i].ID == providers.SMHIProvider || items[i].ID == providers.SwissPublicTransportProvider ||
+			items[i].ID == providers.AuroraProvider {
 			items[i].Available = false
 			items[i].UnavailableReason = "Central execution requires a qualified service."
 		}

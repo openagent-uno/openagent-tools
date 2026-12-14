@@ -1,5 +1,5 @@
 {
-  "version": "0.1.29",
+  "version": "0.1.30",
   "connectors": [
     {
       "id": "onedrive",
@@ -280,6 +280,22 @@
       "provider": "swiss-public-transport",
       "readTools": [
         "files.swiss_public_transport.connections.list"
+      ],
+      "agentTools": [],
+      "available": false,
+      "unavailableReason": "Central execution requires a qualified service."
+    },
+    {
+      "id": "aurora",
+      "name": "Aurora (NOAA)",
+      "description": "Read the NOAA OVATION aurora model value for one public forecast grid cell.",
+      "category": "Data",
+      "auth": "none",
+      "icon": "sparkles",
+      "capability": "files",
+      "provider": "aurora",
+      "readTools": [
+        "files.aurora.forecast.get_cell"
       ],
       "agentTools": [],
       "available": false,
