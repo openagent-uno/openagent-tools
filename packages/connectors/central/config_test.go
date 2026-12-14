@@ -15,7 +15,9 @@ import (
 
 	"github.com/openagent-uno/openagent-tools/packages/connectors"
 	"github.com/openagent-uno/openagent-tools/packages/connectors/auth"
+	"github.com/openagent-uno/openagent-tools/packages/connectors/domain"
 	"github.com/openagent-uno/openagent-tools/packages/connectors/oauth"
+	"github.com/openagent-uno/openagent-tools/packages/connectors/providers"
 )
 
 type serviceConfigFixture struct {
@@ -79,7 +81,7 @@ func TestLoadServiceAllCatalogEntriesAreDisabledByDefault(t *testing.T) {
 	if strictJSON(snapshot.Payload, &catalog) != nil {
 		t.Fatal("invalid generated catalog")
 	}
-	if len(catalog.Connectors) != 129 || len(catalog.Connectors) != len(connectors.Catalog()) {
+	if len(catalog.Connectors) != 131 || len(catalog.Connectors) != len(connectors.Catalog()) {
 		t.Fatalf("compiled catalog coverage changed: %d", len(catalog.Connectors))
 	}
 	for _, descriptor := range catalog.Connectors {
@@ -122,6 +124,37 @@ func TestLoadServiceExplicitQualificationDoesNotEnableOtherEntries(t *testing.T)
 	}
 	if enabled != 1 {
 		t.Fatalf("qualified credential-free adapter unavailable: %d", enabled)
+	}
+}
+
+func TestLoadServiceUSGSEarthquakesRequiresExplicitQualification(t *testing.T) {
+	id := providers.USGSEarthquakesProvider
+	card, ok := connectors.Lookup(id)
+	if !ok || card.Auth != "none" || card.Available {
+		t.Fatal("the SDK exposed an unqualified USGS connector")
+	}
+	f := newServiceConfigFixture(t)
+	defaults := BuildDescriptors(f.runtime, nil, nil)
+	f.config.QualifiedCatalogIDs = []string{id}
+	f.write(t)
+	service, closeVault, err := LoadService(f.path, f.broker, f.runtime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = closeVault() })
+	for _, item := range defaults {
+		candidate, ok := service.config.Registry.Lookup(item.Item.ID)
+		if !ok || item.ContractSHA256 != candidate.ContractSHA256 || item.Item.Available {
+			t.Fatalf("qualification altered the contract or default availability for %s", item.Item.ID)
+		}
+		if candidate.Item.Available != (item.Item.ID == id) {
+			t.Fatalf("qualification enabled the wrong connector: %s", item.Item.ID)
+		}
+		if item.Item.ID == id && (candidate.Setup.Mode != "none" || candidate.Setup.Interaction != "none" ||
+			len(candidate.Operations) != 1 || candidate.Operations[0].Name != providers.USGSEarthquakesRead ||
+			candidate.Operations[0].Risk != domain.RiskRead || candidate.Operations[0].Mode != domain.OperationTyped) {
+			t.Fatal("invalid qualified USGS connector contract")
+		}
 	}
 }
 

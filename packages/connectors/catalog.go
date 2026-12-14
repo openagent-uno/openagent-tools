@@ -7,7 +7,7 @@ import (
 	"github.com/openagent-uno/openagent-tools/packages/connectors/providers"
 )
 
-const Version = "0.1.23"
+const Version = "0.1.24"
 
 type Item struct {
 	ID                string   `json:"id"`
@@ -72,6 +72,11 @@ var catalogEntries = []CatalogEntry{
 		ReadTools: []string{"files.coingecko.price", "files.coingecko.global"}, AgentTools: []string{},
 	}},
 	{Item: Item{
+		ID: providers.USGSEarthquakesProvider, Name: "USGS Earthquakes", Description: "Read worldwide magnitude 4.5+ earthquakes from the past day in the public USGS GeoJSON summary feed.",
+		Category: "Data", Auth: "none", Icon: "activity", Capability: "files", Provider: providers.USGSEarthquakesProvider,
+		ReadTools: []string{providers.USGSEarthquakesRead}, AgentTools: []string{},
+	}},
+	{Item: Item{
 		ID: "context7", Name: "Context7", Description: "Find public library documentation and code examples through Context7's anonymous MCP service. Provider free-use limits apply.",
 		Category: "Developer", Auth: "none", Icon: "book-open", Capability: "files", Provider: "context7",
 		ReadTools: []string{"files.context7.resolve_library", "files.context7.query_docs"}, AgentTools: []string{},
@@ -80,6 +85,11 @@ var catalogEntries = []CatalogEntry{
 		ID: "parallel-search", Name: "Parallel Search", Description: "Search the public web and read page excerpts through Parallel's anonymous MCP service. Provider free-use limits apply.",
 		Category: "Data", Auth: "none", Icon: "search", Capability: "files", Provider: "parallel_search",
 		ReadTools: []string{"files.parallel.search", "files.parallel.fetch"}, AgentTools: []string{},
+	}},
+	{Item: Item{
+		ID: providers.PegelOnlineID, Name: "PEGELONLINE", Description: "Read the latest reported water level, unit and timestamp for one public WSV station UUID.",
+		Category: "Data", Auth: "none", Icon: "activity", Capability: "files", Provider: providers.PegelOnlineProvider,
+		ReadTools: []string{providers.PegelOnlineRead}, AgentTools: []string{},
 	}},
 	{Item: Item{
 		ID: "exa", Name: "Exa", Description: "Search the public web and fetch page content through Exa's keyless MCP service. Provider free-use limits apply.",
@@ -281,6 +291,10 @@ func Catalog() []CatalogEntry {
 		if PrivateQualificationConfigValidator(items[i].Provider) != nil {
 			items[i].Available = false
 			items[i].UnavailableReason = items[i].Name + " is available only through a private qualification."
+		}
+		if items[i].ID == providers.USGSEarthquakesProvider || items[i].ID == providers.PegelOnlineID {
+			items[i].Available = false
+			items[i].UnavailableReason = "Central execution requires a qualified service."
 		}
 	}
 	return items

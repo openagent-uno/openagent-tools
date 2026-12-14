@@ -1,5 +1,5 @@
 {
-  "version": "0.1.23",
+  "version": "0.1.24",
   "connectors": [
     {
       "id": "onedrive",
@@ -142,6 +142,22 @@
       "available": true
     },
     {
+      "id": "usgs-earthquakes-feed",
+      "name": "USGS Earthquakes",
+      "description": "Read worldwide magnitude 4.5+ earthquakes from the past day in the public USGS GeoJSON summary feed.",
+      "category": "Data",
+      "auth": "none",
+      "icon": "activity",
+      "capability": "files",
+      "provider": "usgs-earthquakes-feed",
+      "readTools": [
+        "files.usgs_earthquakes.events.list"
+      ],
+      "agentTools": [],
+      "available": false,
+      "unavailableReason": "Central execution requires a qualified service."
+    },
+    {
       "id": "context7",
       "name": "Context7",
       "description": "Find public library documentation and code examples through Context7's anonymous MCP service. Provider free-use limits apply.",
@@ -172,6 +188,22 @@
       ],
       "agentTools": [],
       "available": true
+    },
+    {
+      "id": "pegel-online",
+      "name": "PEGELONLINE",
+      "description": "Read the latest reported water level, unit and timestamp for one public WSV station UUID.",
+      "category": "Data",
+      "auth": "none",
+      "icon": "activity",
+      "capability": "files",
+      "provider": "pegel_online",
+      "readTools": [
+        "files.pegel_online.water_level.get"
+      ],
+      "agentTools": [],
+      "available": false,
+      "unavailableReason": "Central execution requires a qualified service."
     },
     {
       "id": "exa",

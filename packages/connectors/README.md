@@ -1,5 +1,13 @@
 # OpenAgent official connectors
 
+Source candidate 0.1.24 adds two typed, credential-free reads. USGS
+Earthquakes reads the worldwide M4.5+ past-day feed and PEGELONLINE reads
+the latest reported water level for one public WSV station. Both entries
+remain unavailable in public discovery until an explicit service
+qualification. The catalog contains 130 official entries plus Custom MCP.
+Host adoption, live provider tests and public activation each require
+their own verification.
+
 Source candidate 0.1.23 introduces opt-in interactive Google Workspace reads
 through Central, reports connector failures as tool errors, and distinguishes
 cancelled browser authorization from receipt of an authorization code.
@@ -14,8 +22,6 @@ private profiles for Airtable, Atlassian Rovo and Notion, and refresh-token
 revocation for static monday.com clients. Linear MCP stays unavailable by
 default and keeps the existing Linear token connector intact. See the [Central
 enrollment and qualification contracts](central/README.md).
-The source catalog contains 128 official entries plus Custom MCP. Host adoption,
-live provider tests and public activation each require their own verification.
 
 SDK 0.1.22 adds opt-in Airtable MCP table and field metadata
 for one selected base with the existing signed resource-input protocol.
@@ -36,6 +42,7 @@ private board admission. See the [monday.com Platform API qualification
 contract](central/README.md#private-mondaycom-platform-api-qualification).
 
 Shared Go module `github.com/openagent-uno/openagent-tools/packages/connectors`.
+
 The [published SDK/runner **0.1.12**](https://github.com/openagent-uno/openagent-tools/releases/tag/connectors-v0.1.12)
 is a contract-qualified prerelease with **114 official entries plus Custom MCP**,
 **315 read tools** and **82 actions**. The
@@ -74,6 +81,28 @@ registrations.
 Version 0.1.2 adds a durable fence for the calling installation/provider/app grant during revocation and explicit installation/store admission for real-provider QA. This fence does not correlate other Google aliases, consents or servers by account; those bindings depend on Google's project-wide revocation and local handling of `401`/`invalid_grant`. No additional account-identity scopes are requested. The QA mode is unavailable to public enrollment and reports `/readyz` as 503. See [the operator procedure and exact revocation limits](../../deploy/connector-auth/qa-enrollment.md). Rollback must retain the new broker and its metadata; an older broker can lose revocation tombstones. Artifacts use the exact Go 1.26.9 toolchain, record it in their manifests and pin `golang.org/x/text` 0.41.0. The versioned library does not activate provider apps or bypass product privacy/release gates.
 
 Version 0.1.3 is a Postiz protocol correction: its registered app determines the callback, authorization/token requests omit `redirect_uri`, and the confidential code exchange uses JSON. The [official Postiz OAuth contract](https://docs.postiz.com/oauth) returns non-expiring access tokens; refresh is not applicable, and account holders revoke access through Postiz Approved Apps. The historical test incorrectly modeled Postiz as an expiring PKCE/form provider. Dedicated fixtures now verify exact request fields/content type, callback omission, sanitized failures and no retry/redirect of code exchange. Catalog IDs, tools, scopes and product credentials are unchanged. That protocol qualification did not establish a user grant. The existing Postiz registration is now recorded as staged and disabled, with credential rotation required before activation; see the [metadata-only registration](../../deploy/connector-auth/registrations/postiz.json). Public common enrollment remains closed. Version 0.1.2 artifacts and existing host pins remain immutable until consumers explicitly adopt a qualified 0.1.3 release.
+
+## PEGELONLINE water level candidate
+
+The SDK lists `pegel-online` as unavailable by default. An isolated Central
+service can admit it with `qualified_catalog_ids: ["pegel-online"]` after
+verifying outbound access to WSV. The signed descriptor keeps the same
+contract hash when availability changes. Enrollment uses auth mode `none`
+and applies the normal installation, recipient and connection checks.
+Hosts can also construct the adapter directly with `providers.NewPegelOnlineAdapter()`.
+
+The single read `files.pegel_online.water_level.get` takes `station_id`, a
+hyphenated public station UUID. One GET to WSV's fixed `W.json` path requests
+`includeCurrentMeasurement=true` so the reported unit and measurement come
+from the same response. The result contains `station_id`, `value`, `unit` and
+the provider's `timestamp`. The adapter accepts the declared water-level unit
+in `mm`, `cm` or `m` and preserves the reported value and time. The default
+transport follows no redirects and reads a bounded response.
+
+WSV publishes these unverified data under the Data Licence Germany Zero 2.0.
+[Official REST contract](https://pegelonline.wsv.de/webservice/dokuRestapi?SERVICE=--),
+[WSV data terms](https://pegelonline.wsv.de/webservice/ueberblick),
+[licence text](https://www.govdata.de/dl-de/zero-2-0).
 
 ## Google Workspace MCP read-only adapters
 
@@ -393,6 +422,23 @@ The standalone accepts a host-owned `connectors.oauth_providers_file` containing
 GitHub, Notion, Slack and Atlassian protocol support in the 0.1.4 broker does not add them to that local allowlist; configuring those providers in the loopback flow is rejected. Shopify own apps that serve several servers use a separately configured instance of the broker, preserving the same group coordination. Host-owned app setup remains compatible with its existing callbacks.
 
 See [deployment and activation](../../deploy/connector-auth/README.md). Provider activation and real merchant/user acceptance remain separate from code/build tests.
+
+### USGS Earthquakes source candidate
+
+`usgs-earthquakes-feed` has one typed, credential-free operation,
+`files.usgs_earthquakes.events.list`. It takes an empty object and reads the
+[USGS worldwide magnitude 4.5+ past-day GeoJSON summary](https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/4.5_day.geojson)
+through a fixed HTTPS GET. Each invocation makes one request without following
+redirects. The response is limited to 256 KiB before validation and projects
+the feed timestamp and up to 20 earthquake records ordered by most recent
+event time, with public IDs, magnitude and optional place text.
+The [USGS GeoJSON format](https://earthquake.usgs.gov/earthquakes/feed/v1.0/geojson.php)
+defines the source fields.
+
+The public SDK catalog lists the connector as unavailable. An isolated
+Central service can opt in with `qualified_catalog_ids` for this exact ID
+after verifying outbound access to the feed. The ordinary installation,
+recipient, connection and operation checks continue to apply.
 
 ## Remote qualification staging
 

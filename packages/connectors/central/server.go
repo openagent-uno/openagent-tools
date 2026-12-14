@@ -18,6 +18,7 @@ import (
 	"github.com/openagent-uno/openagent-tools/packages/connectors/auth"
 	"github.com/openagent-uno/openagent-tools/packages/connectors/domain"
 	"github.com/openagent-uno/openagent-tools/packages/connectors/oauth"
+	"github.com/openagent-uno/openagent-tools/packages/connectors/providers"
 )
 
 // Executor is server-owned. Network requests cannot inject an adapter, URL,
@@ -71,7 +72,7 @@ func NewServer(config Config) (*Server, error) {
 // operator-qualified providers supported by this executor profile. Visibility
 // is never evidence of provider approval. Shopify requires its separate privacy
 // and rotation qualification and is not enrolled through central v1.
-func BuildDescriptors(runtime *connectors.Runtime, qualified map[string]bool, providers map[string]oauth.Provider) []Descriptor {
+func BuildDescriptors(runtime *connectors.Runtime, qualified map[string]bool, providerConfigs map[string]oauth.Provider) []Descriptor {
 	out := []Descriptor{}
 	for _, entry := range connectors.Catalog() {
 		item := entry.Item
@@ -95,8 +96,10 @@ func BuildDescriptors(runtime *connectors.Runtime, qualified map[string]bool, pr
 			}
 		}
 		publicResource := item.Provider == qualificationProfiles[item.ID].provider &&
-			publicResourceProviderAllowed(item.ID, providers)
-		item.Available = (item.Available || publicResource) && entry.NativeKind == "" && len(operations) > 0 && qualified[item.ID]
+			publicResourceProviderAllowed(item.ID, providerConfigs)
+		keylessCandidate := item.Auth == "none" && (item.ID == providers.USGSEarthquakesProvider && item.Provider == providers.USGSEarthquakesProvider ||
+			item.ID == providers.PegelOnlineID && item.Provider == providers.PegelOnlineProvider)
+		item.Available = (item.Available || publicResource || keylessCandidate) && entry.NativeKind == "" && len(operations) > 0 && qualified[item.ID]
 		if !item.Available {
 			item.UnavailableReason = "Central execution has not been qualified for this connector."
 		}
@@ -105,7 +108,7 @@ func BuildDescriptors(runtime *connectors.Runtime, qualified map[string]bool, pr
 			item.Available = false
 			item.UnavailableReason = "Central credential setup is not supported for this connector."
 		}
-		if item.Auth == "oauth" && (providers[item.Provider].ID == "" || providers[item.Provider].IsMondayStaticApp()) {
+		if item.Auth == "oauth" && (providerConfigs[item.Provider].ID == "" || providerConfigs[item.Provider].IsMondayStaticApp()) {
 			item.Available = false
 			item.UnavailableReason = "Official OAuth is not configured on this service."
 		}
