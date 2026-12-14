@@ -4,6 +4,7 @@ package central
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
@@ -11,6 +12,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
@@ -26,6 +28,9 @@ func TestPrivateOAuthCohortPreservesBothPublicCatalogs(t *testing.T) {
 	const todoistProject = "6XGgm6PHrGgMpCFX"
 	const postHogOrg = "12345678-1234-1234-1234-123456789abc"
 	const postHogProject = postHogOrg + "/123"
+	const digitalOceanProject = "4de7ac8b-495b-4884-9a69-1050c6793cd6"
+	const digitalOceanAccess = "doo_v1_CENTRAL-ACCESS-digitalocean"
+	const digitalOceanAPI = "https://api.digitalocean.com/v2/projects/" + digitalOceanProject
 	ctx := t.Context()
 	f := newQualificationFixtureWithProvider(t, func(base, root string) oauth.Provider {
 		return oauth.Provider{
@@ -44,10 +49,28 @@ func TestPrivateOAuthCohortPreservesBothPublicCatalogs(t *testing.T) {
 			Scopes: []string{oauth.PostHogAPIProjectScope}, TokenEndpointAuthMethod: oauth.PublicClientAuth,
 			RevocationEndpointAuthMethod: oauth.PublicClientAuth,
 		}
+	}, func(base, _ string) oauth.Provider {
+		return oauth.Provider{
+			ID: oauth.DigitalOceanProvider, AppID: "fixture-digitalocean", ClientID: "fixture-digitalocean-client", PKCE: true,
+			AuthorizationURL: oauth.DigitalOceanAuthorize, TokenURL: oauth.DigitalOceanToken,
+			RevocationURL: oauth.DigitalOceanRevoke, RedirectURI: base + "/v1/oauth/digitalocean/callback",
+			Scopes: []string{oauth.DigitalOceanProjectScope}, TokenEndpointAuthMethod: oauth.PublicClientAuth,
+			RevocationEndpointAuthMethod: oauth.DigitalOceanAccessTokenRevoke,
+		}
 	})
 	todoist := f.config.Auth.Providers[oauth.TodoistProvider]
 	postHog := f.config.Auth.Providers[oauth.PostHogAPIProvider]
-	var todoistReads, postHogReads, postHogRefreshes, todoistRevocations, postHogRevocations atomic.Int32
+	digitalOcean := f.config.Auth.Providers[oauth.DigitalOceanProvider]
+	var todoistReads, postHogReads, postHogRefreshes, digitalOceanReads atomic.Int32
+	var todoistRevocations, postHogRevocations, digitalOceanRevocations atomic.Int32
+	revokeStarted, releaseRevoke := make(chan struct{}), make(chan struct{})
+	defer func() {
+		select {
+		case <-releaseRevoke:
+		default:
+			close(releaseRevoke)
+		}
+	}()
 	ok := func(req *http.Request, data string) (*http.Response, error) {
 		return googleQualificationResponse(req, http.StatusOK, data), nil
 	}
@@ -66,27 +89,45 @@ func TestPrivateOAuthCohortPreservesBothPublicCatalogs(t *testing.T) {
 				break
 			}
 			if req.URL.String() == oauth.TodoistToken && code && req.Form.Get("redirect_uri") == todoist.RedirectURI {
-				return ok(req, `{"access_token":"fixture-todoist-access","refresh_token":"fixture-todoist-refresh","expires_in":3600,"scope":"data:read","token_type":"Bearer"}`)
+				return ok(req, `{"access_token":"CENTRAL-ACCESS-todoist","refresh_token":"CENTRAL-REFRESH-todoist","expires_in":3600,"scope":"data:read","token_type":"Bearer"}`)
 			}
-			if req.URL.String() == oauth.TodoistRevoke && token == "fixture-todoist-access" && hint == "access_token" {
-				todoistRevocations.Add(1)
-				return ok(req, "null")
+			if req.URL.String() == oauth.TodoistRevoke && token == "CENTRAL-ACCESS-todoist" && hint == "access_token" {
+				if todoistRevocations.Add(1) != 1 {
+					return nil, errors.New("Todoist bearer was revoked more than once")
+				}
+				close(revokeStarted)
+				select {
+				case <-releaseRevoke:
+					return ok(req, "null")
+				case <-req.Context().Done():
+					return nil, req.Context().Err()
+				}
 			}
 		case oauth.PostHogAPIToken, oauth.PostHogAPIRevoke:
 			if req.Header.Get("Authorization") != "" || req.Form.Get("client_id") != postHog.ClientID {
 				break
 			}
-			if req.URL.String() == oauth.PostHogAPIRevoke && ((token == "fixture-posthog-rotated" && hint == "access_token") ||
-				(token == "fixture-posthog-renew" && hint == "refresh_token")) {
+			if req.URL.String() == oauth.PostHogAPIRevoke && ((token == "CENTRAL-ACCESS-posthog-rotated" && hint == "access_token") ||
+				(token == "CENTRAL-REFRESH-posthog-renew" && hint == "refresh_token")) {
 				postHogRevocations.Add(1)
 				return ok(req, "")
 			}
 			if req.URL.String() == oauth.PostHogAPIToken && code && req.Form.Get("redirect_uri") == postHog.RedirectURI {
-				return ok(req, `{"access_token":"fixture-posthog-access","refresh_token":"fixture-posthog-refresh","expires_in":45,"scope":"project:read","token_type":"Bearer"}`)
+				return ok(req, `{"access_token":"CENTRAL-ACCESS-posthog","refresh_token":"CENTRAL-REFRESH-posthog","expires_in":45,"scope":"project:read","token_type":"Bearer"}`)
 			}
-			if req.URL.String() == oauth.PostHogAPIToken && req.Form.Get("grant_type") == "refresh_token" && req.Form.Get("refresh_token") == "fixture-posthog-refresh" {
+			if req.URL.String() == oauth.PostHogAPIToken && req.Form.Get("grant_type") == "refresh_token" && req.Form.Get("refresh_token") == "CENTRAL-REFRESH-posthog" {
 				postHogRefreshes.Add(1)
-				return ok(req, `{"access_token":"fixture-posthog-rotated","refresh_token":"fixture-posthog-renew","expires_in":3600,"scope":"project:read","token_type":"Bearer"}`)
+				return ok(req, `{"access_token":"CENTRAL-ACCESS-posthog-rotated","refresh_token":"CENTRAL-REFRESH-posthog-renew","expires_in":3600,"scope":"project:read","token_type":"Bearer"}`)
+			}
+		case oauth.DigitalOceanToken:
+			if req.Header.Get("Authorization") == "" && req.Form.Get("client_id") == digitalOcean.ClientID &&
+				code && req.Form.Get("redirect_uri") == digitalOcean.RedirectURI {
+				return ok(req, `{"access_token":"`+digitalOceanAccess+`","refresh_token":"dor_v1_CENTRAL-REFRESH-digitalocean","expires_in":3600,"scope":"project:read","token_type":"Bearer"}`)
+			}
+		case oauth.DigitalOceanRevoke:
+			if len(req.PostForm) == 1 && token == digitalOceanAccess && req.Header.Get("Authorization") == "Bearer "+token {
+				digitalOceanRevocations.Add(1)
+				return ok(req, "{}")
 			}
 		}
 		return nil, errors.New("unexpected qualification credential, endpoint or grant")
@@ -97,14 +138,19 @@ func TestPrivateOAuthCohortPreservesBothPublicCatalogs(t *testing.T) {
 		}
 		switch req.URL.String() {
 		case "https://api.todoist.com/api/v1/projects/" + todoistProject:
-			if req.Header.Get("Authorization") == "Bearer fixture-todoist-access" {
+			if req.Header.Get("Authorization") == "Bearer CENTRAL-ACCESS-todoist" {
 				todoistReads.Add(1)
 				return ok(req, `{"id":"`+todoistProject+`","name":"Fixture Todoist","workspace_id":"NEVER_FORWARD"}`)
 			}
 		case oauth.PostHogAPIIssuer + "/api/organizations/" + postHogOrg + "/projects/123/":
-			if req.Header.Get("Authorization") == "Bearer fixture-posthog-rotated" {
+			if req.Header.Get("Authorization") == "Bearer CENTRAL-ACCESS-posthog-rotated" {
 				postHogReads.Add(1)
 				return ok(req, `{"id":123,"organization":"`+postHogOrg+`","name":"Fixture PostHog","api_token":"NEVER_FORWARD"}`)
+			}
+		case digitalOceanAPI:
+			if req.Header.Get("Authorization") == "Bearer "+digitalOceanAccess {
+				digitalOceanReads.Add(1)
+				return ok(req, `{"project":{"id":"`+digitalOceanProject+`","name":"Fixture DigitalOcean","description":"NEVER_FORWARD"}}`)
 			}
 		}
 		return nil, errors.New("foreign project or credential reached provider egress")
@@ -118,6 +164,7 @@ func TestPrivateOAuthCohortPreservesBothPublicCatalogs(t *testing.T) {
 	}{
 		{todoist.ID, todoistProject, "project_id", providers.TodoistProjectOperation, "Fixture Todoist", todoist},
 		{postHog.ID, postHogProject, "project_ref", providers.PostHogProjectGet, "Fixture PostHog", postHog},
+		{digitalOcean.ID, digitalOceanProject, "project_id", providers.DigitalOceanProjectOperation, "Fixture DigitalOcean", digitalOcean},
 	}
 	f.config.Executor = runtime
 	for _, entry := range trials {
@@ -129,13 +176,13 @@ func TestPrivateOAuthCohortPreservesBothPublicCatalogs(t *testing.T) {
 	// edd65d2001b57c4d5716db7a61c7fac857256d8b with this fixed signer and clock.
 	baseline := [2][2]string{
 		{"7e9eb79d4739c22b249ef4c6279e0fbdc6474345a0df7554d79d58fb1d02c92c", "7e9eb79d4739c22b249ef4c6279e0fbdc6474345a0df7554d79d58fb1d02c92c"},
-		{"beec7c2c1cd66fae50cb5ee5416188008379c6cbdf526e54e645291d09f527e2", "d394fecdcf565fa10fa263eb4c72c68c0b9665c2a3e7d6474824652a032825d7"},
+		{"4ba03790b30552553148916479ace1703acf9cd0021998a8144d7420ff54f9be", "28c7c47a23d0cb7b8371d0d70083267fbcd5fa4f8c41ff4fb2077b0dcb6ce973"},
 	}
 	f.key = ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x35}, ed25519.SeedSize))
 	f.client.TrustKeys["fixture-key"] = f.key.Public().(ed25519.PublicKey)
 	fixedTime := time.Unix(1_700_000_000, 0).UTC()
 	for i, enabled := range []bool{false, true} {
-		qualified := map[string]bool{todoist.ID: enabled, postHog.ID: enabled}
+		qualified := map[string]bool{todoist.ID: enabled, postHog.ID: enabled, digitalOcean.ID: enabled}
 		registry := fixtureRegistry(t, f.key, 29, BuildDescriptors(runtime, qualified, f.config.Auth.Providers)...)
 		f.replace(t, &f.rule, registry)
 		for j, profile := range []string{"", HostedAPITokenProfile} {
@@ -199,10 +246,14 @@ func TestPrivateOAuthCohortPreservesBothPublicCatalogs(t *testing.T) {
 		t.Fatal(err)
 	}
 	for index, trial := range connections {
+		record := state.Connections[trial.connection.ID]
+		if index != 1 && record.Token.RefreshToken != "" {
+			t.Fatalf("%s kept a refresh token after access-only admission", trials[index].id)
+		}
 		binding := connectors.Binding{
-			CatalogID: trials[index].id, Connection: state.Connections[trial.connection.ID].Binding,
+			CatalogID: trials[index].id, Connection: record.Binding,
 			Principal: domain.Principal{WorkspaceID: trial.request.Recipient.WorkspaceID,
-				BoundConnectionID: connections[1-index].connection.ID, ToolScope: []string{trial.request.Operation}},
+				BoundConnectionID: connections[(index+1)%len(connections)].connection.ID, ToolScope: []string{trial.request.Operation}},
 		}
 		if _, err := runtime.Tools(binding); err == nil {
 			t.Fatal("a bound connection accepted another handle's policy grant")
@@ -213,39 +264,109 @@ func TestPrivateOAuthCohortPreservesBothPublicCatalogs(t *testing.T) {
 			t.Fatal("the bound profile admitted its manual operation instead of the granted read")
 		}
 	}
-	invoke := func(index int, callID string, wantResult bool) {
-		t.Helper()
+	type readOutcome struct {
+		index  int
+		result InvocationResult
+		err    error
+	}
+	read := func(callContext context.Context, index int, callID string) readOutcome {
 		trial := connections[index]
 		trial.request.InvocationID = callID
-		result, err := f.client.Invoke(ctx, trial.connection.ID, trial.request)
-		succeeded := err == nil && result.Status == "succeeded" && result.ResultAvailable
+		result, err := f.client.Invoke(callContext, trial.connection.ID, trial.request)
+		return readOutcome{index, result, err}
+	}
+	checkRead := func(outcome readOutcome, wantResult bool) {
+		t.Helper()
+		succeeded := outcome.err == nil && outcome.result.Status == "succeeded" && outcome.result.ResultAvailable
 		if succeeded != wantResult {
-			t.Fatalf("unexpected %s status=%s for %s: %v", trials[index].id, result.Status, callID, err)
+			t.Fatalf("unexpected %s status=%s: %v", trials[outcome.index].id, outcome.result.Status, outcome.err)
 		}
 		if succeeded {
-			raw, _ := json.Marshal(result.Result.Data)
-			if !bytes.Contains(raw, []byte(trials[index].name)) || bytes.Contains(raw, []byte("NEVER_FORWARD")) {
+			raw, _ := json.Marshal(outcome.result.Result.Data)
+			if !bytes.Contains(raw, []byte(trials[outcome.index].name)) || bytes.Contains(raw, []byte("NEVER_FORWARD")) {
 				t.Fatal("provider identity or private fields escaped the admitted projection")
 			}
 		}
 	}
-	closeTrial := func(index int) {
-		t.Helper()
+	closeTrial := func(callContext context.Context, index int) error {
 		trial := connections[index]
-		result, err := f.client.DisconnectProvider(ctx, trial.connection.ID, trial.request.Recipient)
-		if err != nil || result.Connection.Status != "disconnected" || result.ProviderRevocation != RevocationConfirmed {
-			t.Fatalf("revocation failed for %s: %v", trials[index].id, err)
+		result, err := f.client.DisconnectProvider(callContext, trial.connection.ID, trial.request.Recipient)
+		if err != nil {
+			return err
+		}
+		if result.Connection.Status != "disconnected" || result.ProviderRevocation != RevocationConfirmed {
+			return errors.New("binding was not disconnected with confirmed provider revocation")
+		}
+		return nil
+	}
+	checkRead(read(ctx, 0, "todoist-initial"), true)
+	checkRead(read(ctx, 1, "posthog-initial"), true)
+	checkRead(read(ctx, 2, "digitalocean-initial"), true)
+
+	// Central serializes requests at the broker gate. Send both other reads
+	// while the Todoist provider revoke is still inside that gate.
+	window, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	revokeDone := make(chan error, 1)
+	go func() { revokeDone <- closeTrial(window, 0) }()
+	select {
+	case <-revokeStarted:
+	case err := <-revokeDone:
+		t.Fatalf("Todoist revoke ended before reaching its provider: %v", err)
+	case <-window.Done():
+		t.Fatal("Todoist revoke never reached its provider")
+	}
+	written := make(chan error, 2)
+	laterReads := make(chan readOutcome, 2)
+	for _, index := range []int{1, 2} {
+		traced := httptrace.WithClientTrace(window, &httptrace.ClientTrace{
+			WroteRequest: func(info httptrace.WroteRequestInfo) { written <- info.Err },
+		})
+		go func() { laterReads <- read(traced, index, "while-todoist-revokes") }()
+	}
+	for range 2 {
+		select {
+		case err := <-written:
+			if err != nil {
+				t.Fatalf("write of queued invocation failed: %v", err)
+			}
+		case <-window.Done():
+			t.Fatal("another provider's request did not queue during Todoist revoke")
 		}
 	}
-	invoke(0, "todoist-initial", true)
-	invoke(1, "posthog-initial", true)
-	closeTrial(0)
-	invoke(0, "todoist-closed", false)
-	invoke(1, "posthog-remains-connected", true)
-	closeTrial(1)
-	invoke(1, "posthog-closed", false)
-	if todoistReads.Load() != 1 || postHogReads.Load() != 2 || postHogRefreshes.Load() != 1 ||
-		todoistRevocations.Load() != 1 || postHogRevocations.Load() != 2 {
+	if postHogReads.Load() != 1 || digitalOceanReads.Load() != 1 {
+		t.Fatal("a queued request left the broker before the revocation gate opened")
+	}
+	close(releaseRevoke)
+	select {
+	case err := <-revokeDone:
+		if err != nil {
+			t.Fatalf("Todoist revocation failed: %v", err)
+		}
+	case <-window.Done():
+		t.Fatal("Todoist revocation never finished")
+	}
+	for range 2 {
+		select {
+		case result := <-laterReads:
+			checkRead(result, true)
+		case <-window.Done():
+			t.Fatal("another provider's read did not survive Todoist revocation")
+		}
+	}
+	checkRead(read(ctx, 0, "todoist-closed"), false)
+	if err := closeTrial(ctx, 2); err != nil {
+		t.Fatalf("DigitalOcean revocation failed: %v", err)
+	}
+	checkRead(read(ctx, 2, "digitalocean-closed"), false)
+	checkRead(read(ctx, 1, "posthog-after-digitalocean-revocation"), true)
+	if err := closeTrial(ctx, 1); err != nil {
+		t.Fatalf("PostHog revocation failed: %v", err)
+	}
+	checkRead(read(ctx, 1, "posthog-closed"), false)
+	if todoistReads.Load() != 1 || postHogReads.Load() != 3 || postHogRefreshes.Load() != 1 ||
+		digitalOceanReads.Load() != 2 || todoistRevocations.Load() != 1 ||
+		postHogRevocations.Load() != 2 || digitalOceanRevocations.Load() != 1 {
 		t.Fatal("disconnect crossed a binding or issued unexpected provider requests")
 	}
 	f.assertPrivate(t)
