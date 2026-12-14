@@ -195,6 +195,19 @@ test('HTTP reads respect small limits, use the final URL and preserve direct PDF
   assert.equal(launch.mock.callCount(), 0);
 });
 
+test('image replies keep only safe final path names with the validated type', async t => {
+  const fixture = await endpoint(t, (req, res) => {
+    if (req.url === '/start') return res.writeHead(302, {location: '/cdn/look%20one.JPEG?key=secret'}).end();
+    res.end(images['image/jpeg']);
+  });
+  const tools = setup(t, 'duckduckgo', loopback);
+  for (const [route, name] of [['/start','look-one.jpg'], ['/cdn/LOOK2.jpg','LOOK2.jpg'],
+    ['/wrong.png','image.jpg'], ['/..%2Fprivate.jpg','image.jpg'], ['/download','image.jpg']]) {
+    const file = await tools.read({url:fixture.base+route});
+    assert.deepEqual(file.attachment, {mimeType:'image/jpeg', filename:name, data:images['image/jpeg'].toString('base64')});
+  }
+});
+
 test('a cancelled read and a timed-out search close the network requests and never start a fallback', async t => {
   const fixture = await endpoint(t, () => {});
   const tools = setup(t, 'searxng', loopback);

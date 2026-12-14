@@ -1,3 +1,4 @@
+import { documentFilename } from './document.js';
 import { EnhancedContentExtractor } from './enhanced-content-extractor.js';
 import { SearchEngine } from './search-engine.js';
 import type { Product, WebAttachment } from './types.js';
@@ -78,7 +79,11 @@ export class WebTools {
     if (page.truncated) result.truncated = true;
     if (page.product) result.product = page.product;
     if (page.images) result.images = page.images;
-    if (page.image) result.attachment = { mimeType: page.image.mimeType, data: page.image.data };
+    if (page.image) {
+      const { mimeType, data } = page.image;
+      const ext = mimeType === 'image/jpeg' ? 'jpg' : mimeType.slice('image/'.length);
+      result.attachment = { mimeType, data, filename: documentFilename(result.url, ext, 'image') };
+    }
     if (page.pdf) result.attachment = page.pdf;
     if (page.office) result.attachment = page.office;
     return result;

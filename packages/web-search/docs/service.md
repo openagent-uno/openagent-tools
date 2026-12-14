@@ -93,3 +93,8 @@ source. A blocked URL still fails locally with 403. The public HTML search
 provider retries a transient GET once inside its deadline. Search result
 links use validated destinations when the provider wraps them. Download
 names are derived from a single safe path segment and the verified format.
+
+Direct raster images carry a portable filename in beta.10. A matching
+basename comes from the final URL path, never its query. JPEG names use
+the .jpg extension. Unsafe or mismatched names fall back to image and
+the extension of the byte-validated format. The image bytes do not change.
