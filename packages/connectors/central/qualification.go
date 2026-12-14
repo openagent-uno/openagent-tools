@@ -266,7 +266,33 @@ func exactQualificationScopes(expected, actual []string) bool {
 	return true
 }
 
-func prepareQualifications(gmail *QualificationAdmission, configured []QualificationAdmission, registry *Registry, providers map[string]oauth.Provider, now time.Time) (map[string]qualificationTrial, error) {
+// Todoist keeps its manual-token descriptor in both public feeds. Derive
+// OAuth from the executing adapter only while constructing the private trial.
+func todoistPrivateDescriptor(executor Executor, public Descriptor) (Descriptor, bool) {
+	catalog, ok := executor.(interface {
+		Operations(string) []domain.Operation
+	})
+	if !ok || public.Item.Provider != oauth.TodoistProvider || public.Item.Auth != "token" {
+		return Descriptor{}, false
+	}
+	item := public.Item
+	item.Auth, item.Description = "oauth", "Read the name of one selected Todoist project."
+	item.Available, item.UnavailableReason = false, ""
+	item.SetupURL, item.SetupInstructions = "", ""
+	item.ReadTools, item.AgentTools = []string{providers.TodoistProjectOperation}, []string{}
+	private := Descriptor{
+		Item:  item,
+		Setup: Setup{Mode: "oauth", CredentialCustody: "service", Execution: "service", Interaction: "hosted"},
+	}
+	for _, op := range catalog.Operations(item.Provider) {
+		if op.Name == providers.TodoistProjectOperation {
+			private.Operations = append(private.Operations, op)
+		}
+	}
+	return private, true
+}
+
+func prepareQualifications(gmail *QualificationAdmission, configured []QualificationAdmission, registry *Registry, providers map[string]oauth.Provider, executor Executor, now time.Time) (map[string]qualificationTrial, error) {
 	if gmail != nil {
 		if gmail.CatalogID != "gmail" {
 			return nil, auth.ErrDenied
@@ -290,7 +316,13 @@ func prepareQualifications(gmail *QualificationAdmission, configured []Qualifica
 			continue
 		}
 		d, ok := registry.Lookup(rule.CatalogID)
-		if !ok || !qualificationDescriptor(d) || !qualificationProviderAllowed(rule.CatalogID, providers) {
+		if !ok || !qualificationProviderAllowed(rule.CatalogID, providers) {
+			return nil, auth.ErrDenied
+		}
+		if rule.CatalogID == oauth.TodoistProvider {
+			d, ok = todoistPrivateDescriptor(executor, d)
+		}
+		if !ok || !qualificationDescriptor(d) {
 			return nil, auth.ErrDenied
 		}
 		if qualificationProfiles[rule.CatalogID].readOnlyCapability != "" && d.Item.Available && publicResourceKeys[rule.CatalogID] == "" {

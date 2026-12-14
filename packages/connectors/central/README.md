@@ -50,15 +50,15 @@ Configure the confidential dynamic client as provider `todoist` with
 the single scope `data:read`. The adapter pins the REST issuer endpoints.
 [Official REST OAuth and API](https://developer.todoist.com/api/v1/).
 
-Keep `todoist` out of `qualified_catalog_ids` for this profile. Add a
-private `QualificationAdmission` for that catalog ID with one
+Add a private `QualificationAdmission` for `todoist` with one
 `resource_id`. Submit the same project ID in the host's
 `CreateRequest.config.project_id` and admit only
 `files.todoist.projects.get`. Its argument object is empty. The adapter
 sends one GET for that project and returns its name after checking the
-response ID. On a broker that already qualifies the manual-token
-contract, that signed contract takes precedence. Use an independent
-private qualification service in that situation.
+response ID. The existing manual-token contract remains in both public
+feeds. The OAuth descriptor appears only in the signed qualification
+catalog. A broker can retain its independently qualified manual-token
+enrollment for the same catalog ID.
 
 The pilot keeps only the finite `data:read` access token and requires a
 new consent after expiration. `DisconnectProvider` disables the local

@@ -126,7 +126,7 @@ func LoadService(path string, broker *auth.Server, runtime *connectors.Runtime) 
 	if err != nil {
 		return fail()
 	}
-	if _, err := prepareQualifications(config.GmailQualification, config.Qualifications, registry, broker.Providers, time.Now()); err != nil {
+	if _, err := prepareQualifications(config.GmailQualification, config.Qualifications, registry, broker.Providers, runtime, time.Now()); err != nil {
 		return fail()
 	}
 	vault, err := OpenVault(config.VaultPath, config.VaultKeyID, keys)

@@ -6,8 +6,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
+	"maps"
 	"net/http"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -86,23 +89,62 @@ func TestTodoistQualificationBindsOneProjectAndRevokesItsAccessToken(t *testing.
 	}
 	rule := f.rule
 	rule.ID, rule.CatalogID, rule.ResourceID = "fixture-todoist-rest", oauth.TodoistProvider, projectID
-	manual := fixtureRegistry(t, f.key, 9, BuildDescriptors(runtime, map[string]bool{rule.CatalogID: true}, f.config.Auth.Providers)...)
-	original := fixtureRegistry(t, f.key, 9, BuildDescriptors(runtime, map[string]bool{rule.CatalogID: true}, nil)...)
-	m, _ := manual.Lookup(rule.CatalogID)
-	o, _ := original.Lookup(rule.CatalogID)
-	if m.Item.Auth != "token" || !m.Item.Available || len(m.Operations) != 2 || m.ContractSHA256 != o.ContractSHA256 {
-		t.Fatal("an explicitly qualified legacy token contract changed")
-	}
-	registry := fixtureRegistry(t, f.key, 9, BuildDescriptors(runtime, nil, f.config.Auth.Providers)...)
-	descriptor, _ := registry.Lookup(rule.CatalogID)
-	if descriptor.Item.Auth != "oauth" || descriptor.Item.Available || len(descriptor.Operations) != 1 {
-		t.Fatal("private Todoist setup changed the ordinary availability")
-	}
 	f.config.Executor, f.config.Qualifications = runtime, []QualificationAdmission{rule}
-	f.replace(t, &f.rule, registry)
+	withoutTodoist := maps.Clone(f.config.Auth.Providers)
+	delete(withoutTodoist, oauth.TodoistProvider)
+	var publicManual Descriptor
+	for _, qualified := range []map[string]bool{nil, {rule.CatalogID: true}} {
+		registry := fixtureRegistry(t, f.key, 9, BuildDescriptors(runtime, qualified, f.config.Auth.Providers)...)
+		baseline := fixtureRegistry(t, f.key, 9, BuildDescriptors(runtime, qualified, withoutTodoist)...)
+		f.replace(t, &f.rule, registry)
+		publicManual, _ = registry.Lookup(rule.CatalogID)
+		for _, profile := range []string{"", HostedAPITokenProfile} {
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.http.URL+"/v1/registry/catalog", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if profile != "" {
+				req.Header.Set(SetupProfileHeader, profile)
+			}
+			response, err := f.client.HTTP.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, readErr := io.ReadAll(response.Body)
+			_ = response.Body.Close()
+			var signed SignedCatalog
+			var payload Catalog
+			if readErr != nil || response.StatusCode != http.StatusOK || json.Unmarshal(raw, &signed) != nil ||
+				json.Unmarshal(signed.Payload, &payload) != nil {
+				t.Fatal("could not read the public signed catalog")
+			}
+			want, err := json.Marshal(baseline.SnapshotForSetup(payload.IssuedAt, profile))
+			if err != nil || !bytes.Equal(raw, want) {
+				t.Fatalf("private Todoist setup changed public feed %q with manual qualification %t", profile, qualified[rule.CatalogID])
+			}
+		}
+	}
 	catalog, err := f.client.QualificationCatalogFor(ctx, rule.Recipient, rule.CatalogID)
 	if err != nil || catalog.Qualification == nil || *catalog.Qualification != rule || len(catalog.Connectors) != 1 {
 		t.Fatalf("signed Todoist qualification unavailable: %v", err)
+	}
+	publicConnection, err := f.client.Create(ctx, CreateRequest{CatalogID: rule.CatalogID, Recipient: rule.Recipient,
+		ContractSHA256: publicManual.ContractSHA256, Operations: []string{"files.todoist.projects.list"}})
+	if err != nil || publicConnection.Status != "pending" || publicConnection.QualificationID != "" ||
+		!strings.HasPrefix(publicConnection.AuthorizationURL, f.http.URL+manualTokenPath) {
+		t.Fatalf("coexisting manual-token setup failed: %v", err)
+	}
+	foreign := rule.Recipient
+	foreign.SubjectID = "other-subject"
+	if _, err := f.client.QualificationCatalogFor(ctx, foreign, rule.CatalogID); err == nil {
+		t.Fatal("another recipient obtained the private project catalog")
+	}
+	private := catalog.Connectors[0]
+	if private.Item.ID != rule.CatalogID || private.Item.Auth != "oauth" || !private.Item.Available ||
+		private.ContractSHA256 == publicManual.ContractSHA256 ||
+		private.Setup.Mode != "oauth" || len(private.Operations) != 1 || private.Operations[0].Name != providers.TodoistProjectOperation ||
+		!catalog.Qualification.permitsConfig(json.RawMessage(`{"project_id":"`+projectID+`"}`)) {
+		t.Fatal("private catalog did not select the host-bound OAuth operation")
 	}
 	input := CreateRequest{CatalogID: rule.CatalogID, Recipient: rule.Recipient, QualificationID: rule.ID,
 		ContractSHA256: catalog.Connectors[0].ContractSHA256, Operations: []string{providers.TodoistProjectOperation},
