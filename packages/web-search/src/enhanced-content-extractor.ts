@@ -1,7 +1,7 @@
 import type { AxiosResponse } from 'axios';
 import type { Page } from 'playwright';
 import { BrowserPool } from './browser-pool.js';
-import { parseDocument, pdfAttachment } from './document.js';
+import { documentFilename, parseDocument, pdfAttachment } from './document.js';
 import {
   DEFAULT_MAX_IMAGE_BYTES, DEFAULT_MAX_IMAGE_PIXELS, DEFAULT_MAX_IMAGE_SIDE,
   UnsupportedContentError, classifyResponseBody,
@@ -47,7 +47,7 @@ function officeAttachment(url: string, bytes: Buffer, type: string): WebAttachme
       !bytes.subarray(-65557).includes('PK\x05\x06') || bytes.includes('vbaProject.bin')) {
     throw new UnsupportedContentError(url, mimeType, 'Unsupported office document');
   }
-  const filename = suffix === extension && /^[\w-][\w.-]{0,119}$/.test(name) ? name : 'document.' + extension;
+  const filename = documentFilename(url, extension);
   return { mimeType, filename, data: bytes.toString('base64') };
 }
 

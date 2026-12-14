@@ -78,3 +78,11 @@ Use a single replica until session affinity and external admission are available
 
 The [Node adapter](../../web-client-node/) and [Python catalog adapter](../../web-client-python/)
 use this API. Applications can continue using the MCP stdio server independently.
+
+In beta.8 a denied upstream read (401, 403 or 451) returns HTTP 502 with
+the public error code `source_refused`. No response body or authentication
+detail crosses the service boundary. A client can try another public
+source. A blocked URL still fails locally with 403. The public HTML search
+provider retries a transient GET once inside its deadline. Search result
+links use validated destinations when the provider wraps them. Download
+names are derived from a single safe path segment and the verified format.

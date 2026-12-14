@@ -87,3 +87,40 @@ test('Chromium resolution prefers operator config and falls back to system Chrom
     undefined,
   );
 });
+
+test('Bing tracking envelopes resolve to validated source URLs only', async () => {
+  const engine = new SearchEngine();
+  const destinations = ['https://example.org/title', 'https://127.0.0.1/', 'javascript:alert(1)'];
+  engine.searchHtml = async () => destinations.map(url =>
+    '<li class="b_algo"><h2><a href="https://www.bing.com/ck/a?!&amp;u=a1' + Buffer.from(url).toString('base64url') + '">link</a></h2></li>').join('');
+  const results = await engine.tryBrowserBingSearch({ numResults: 5 });
+  assert.deepEqual(results.map(r => r.url), [destinations[0]]);
+});
+
+test('one retry for a transient lookup only within the original deadline', async t => {
+  const {default:axios} = await import('axios');
+  const engine = new SearchEngine();
+  const query = { query:'example', numResults:3, signal:AbortSignal.timeout(3000) };
+  let calls = 0, status = 503;
+  t.mock.method(axios, 'request', async () => {
+    if (++calls === 1) throw {isAxiosError:true,response:{status}};
+    return {status:200,data:'<div class="no-results">none</div>'};
+  });
+  assert.deepEqual(await engine.tryDuckDuckGoSearch(query), []);
+  assert.equal(calls, 2);
+  for (status of [401,403,429]) {
+    calls = 0;
+    await assert.rejects(engine.tryDuckDuckGoSearch(query));
+    assert.equal(calls, 1);
+  }
+  status = 502; calls = 0;
+  await assert.rejects(engine.tryDuckDuckGoSearch({...query,signal:AbortSignal.timeout(15)}));
+  assert.equal(calls, 1);
+});
+
+test('file names preserve meaningful segments without accepting paths or control codes', async () => {
+  const {documentFilename} = await import('../dist/document.js');
+  const file = path => documentFilename('https://example.org/' + path, 'pdf');
+  assert.equal(file('Guide%2C%20%C3%A9t%C3%A9.pdf?a=b'), 'Guide-ete.pdf');
+  for (const bad of ['bad%2Fpath.pdf','CON.pdf','%00x.pdf','x.pdf.exe','%ef.pdf','ab%E2%80%AE.pdf']) assert.equal(file(bad),'document.pdf');
+});

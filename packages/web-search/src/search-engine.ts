@@ -1,3 +1,5 @@
+import { setTimeout as sleep } from 'node:timers/promises';
+import { isAxiosError } from 'axios';
 import { load } from 'cheerio';
 import { BrowserPool } from './browser-pool.js';
 import { brave, duckduckgo, hits, searxng, tavily, type Query } from './http-search.js';
@@ -7,6 +9,18 @@ import { resultUrl } from './utils.js';
 import { deadline, Slots, webLimit } from './web-limits.js';
 
 export { resolveChromiumExecutable } from './browser-executable.js';
+
+// Search redirects are not sources. Decode known destination envelopes
+// locally, then apply the same public URL filter as for direct results.
+function bingDestination(value?: string): string | undefined {
+  const candidate = resultUrl(value);
+  if (!candidate) return;
+  const url = new URL(candidate);
+  if (!/^(?:www\.)?bing\.com$/.test(url.hostname) || url.pathname !== '/ck/a') return candidate;
+  const wrapped = url.searchParams.get('u');
+  if (!wrapped || !/^a1[A-Za-z0-9_-]+={0,2}$/.test(wrapped)) return;
+  return resultUrl(Buffer.from(wrapped.slice(2), 'base64url').toString('utf8'));
+}
 
 export class SearchUnavailableError extends Error {
   readonly code = 'search_unavailable';
@@ -92,8 +106,17 @@ export class SearchEngine {
     });
   }
 
-  private tryDuckDuckGoSearch(query: Query) {
-    return duckduckgo(query);
+  private async tryDuckDuckGoSearch(query: Query) {
+    try { return await duckduckgo(query); }
+    catch (error) {
+      // Retry one transient, unmetered HTML GET within the original budget.
+      // No replays of image workflows, denials, challenges or rate limits.
+      if (query.kind === 'images' || !isAxiosError(error)) throw error;
+      if (error.response ? ![500, 502, 503, 504].includes(error.response.status) || error.response.headers?.['retry-after']
+        : !['EAI_AGAIN', 'ECONNRESET', 'ETIMEDOUT'].includes(error.code ?? '')) throw error;
+      await sleep(180, undefined, { signal: query.signal });
+      return duckduckgo(query);
+    }
   }
 
   private async searchHtml(base: string, query: Query): Promise<string> {
@@ -118,7 +141,7 @@ export class SearchEngine {
     const $ = load(html);
     const rows = $('.b_algo').toArray().map(element => {
       const link = $(element).find('h2 a').first();
-      return { title: link.text(), url: link.attr('href'), snippet: $(element).find('p').first().text() };
+      return { title: link.text(), url: bingDestination(link.attr('href')), snippet: $(element).find('p').first().text() };
     });
     return hits(rows, query.numResults);
   }

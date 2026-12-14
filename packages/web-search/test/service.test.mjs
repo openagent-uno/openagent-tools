@@ -24,6 +24,7 @@ async function fixture(t, overrides = {}) {
         return { results: [{title:'title', url:'https://example.org',snippet:'text'}] };
       },
       async read(args) {
+        if (args.url.endsWith('/denied')) throw {isAxiosError:true,response:{status:403,data:'private'}};
         if (args.url.endsWith('/error')) throw new Error('private detail');
         return {url:args.url,title:'public',text:'preview'};
       },
@@ -140,4 +141,10 @@ test('a partial request cannot outlive the operation deadline', {timeout:3000}, 
   assert.equal(response.headers.connection,'close');
   assert.deepEqual(JSON.parse(Buffer.concat(body)),{error:'web_timeout'});
   assert.equal(calls.length,0);
+});
+
+test('source refusal is distinct from gateway authorization and transient outages', async t => {
+  const {send} = await fixture(t);
+  assert.deepEqual(await send('read',{url:'https://example.org/denied'}), [502,{error:'source_refused'}]);
+  assert.deepEqual(await send('read',{url:'https://example.org/error'}), [502,{error:'web_unavailable'}]);
 });

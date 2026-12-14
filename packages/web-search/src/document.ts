@@ -110,11 +110,24 @@ export function parseDocument(html: string, url: string, limit: number): Extract
   };
 }
 
+// Only the final path component can contribute a name. Decode once, keep
+// a portable ASCII basename and never infer a format from the URL alone.
+export function documentFilename(url: string, extension: string): string {
+  const fallback = 'document.' + extension;
+  const segment = new URL(url).pathname.split('/').pop() ?? '';
+  let name: string;
+  try { name = decodeURIComponent(segment); } catch { return fallback; }
+  if (!name.toLowerCase().endsWith('.' + extension) || /[/\\\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(name)) return fallback;
+  const stem = name.slice(0, -(extension.length + 1)).normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '').replace(/[^\w.-]+/g, '-').slice(0, 110).replace(/[.-]+$/, '');
+  if (!/^[\w-]/.test(stem) || !/\w/.test(stem) || stem.includes('..') || /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(stem)) return fallback;
+  return stem + '.' + extension;
+}
+
 /** Preserve only complete, size-bounded PDF envelopes, never reinterpret bytes as text. */
 export function pdfAttachment(bytes: Buffer, url: string): WebAttachment | undefined {
   if (!/^%PDF-\d\.\d[\r\n]/.test(bytes.subarray(0, 10).toString('latin1'))) return;
   if (!/%%EOF\s*$/.test(bytes.subarray(-1024).toString('latin1'))) return;
-  const name = new URL(url).pathname.split('/').pop();
-  const filename = name && /^[\w-][\w.-]{0,119}\.pdf$/i.test(name) ? name : 'document.pdf';
+  const filename = documentFilename(url, 'pdf');
   return { mimeType: 'application/pdf', data: bytes.toString('base64'), filename };
 }

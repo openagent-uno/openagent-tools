@@ -1,5 +1,6 @@
 import {createHash} from 'node:crypto';
 import {createServer, type IncomingMessage, type ServerResponse} from 'node:http';
+import {isAxiosError} from 'axios';
 import {z} from 'zod';
 import {InteractiveBrowser, browserArgsSchema} from './interactive.js';
 import {WebTools} from './web.js';
@@ -195,7 +196,10 @@ export function createWebService(options: ServiceOptions) {
       else if (error instanceof z.ZodError) send(res,400,{error:'invalid_arguments'});
       else if (code === 'blocked_url') send(res,403,{error:code});
       else if (/^browser_[a-z_]+$/.test(code)) send(res,409,{error:code});
-      else send(res,502,{error:'web_unavailable'});
+      else if (route === '/v1/read' && isAxiosError(error) && [401,403,451].includes(error.response?.status ?? 0)) {
+        increment(key+'/source_refused');
+        send(res,502,{error:'source_refused'});
+      } else send(res,502,{error:'web_unavailable'});
     } finally {
       clearTimeout(timer);
       release?.();
