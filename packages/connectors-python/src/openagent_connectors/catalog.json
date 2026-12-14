@@ -270,6 +270,22 @@
       "unavailableReason": "Central execution requires a qualified service."
     },
     {
+      "id": "swiss-public-transport",
+      "name": "Swiss Public Transport",
+      "description": "Read scheduled train connections between two public Swiss stations. Timetable data from opentransportdata.swiss.",
+      "category": "Data",
+      "auth": "none",
+      "icon": "train-front",
+      "capability": "files",
+      "provider": "swiss-public-transport",
+      "readTools": [
+        "files.swiss_public_transport.connections.list"
+      ],
+      "agentTools": [],
+      "available": false,
+      "unavailableReason": "Central execution requires a qualified service."
+    },
+    {
       "id": "exa",
       "name": "Exa",
       "description": "Search the public web and fetch page content through Exa's keyless MCP service. Provider free-use limits apply.",

@@ -112,6 +112,11 @@ var catalogEntries = []CatalogEntry{
 		ReadTools: []string{providers.SMHIForecastRead}, AgentTools: []string{},
 	}},
 	{Item: Item{
+		ID: providers.SwissPublicTransportProvider, Name: "Swiss Public Transport", Description: "Read scheduled train connections between two public Swiss stations. Timetable data from opentransportdata.swiss.",
+		Category: "Data", Auth: "none", Icon: "train-front", Capability: "files", Provider: providers.SwissPublicTransportProvider,
+		ReadTools: []string{providers.SwissPublicTransportRead}, AgentTools: []string{},
+	}},
+	{Item: Item{
 		ID: "exa", Name: "Exa", Description: "Search the public web and fetch page content through Exa's keyless MCP service. Provider free-use limits apply.",
 		Category: "Data", Auth: "none", Icon: "search", Capability: "files", Provider: "exa",
 		ReadTools: []string{"files.exa.search", "files.exa.fetch"}, AgentTools: []string{},
@@ -314,7 +319,7 @@ func Catalog() []CatalogEntry {
 		}
 		if items[i].ID == providers.USGSEarthquakesProvider || items[i].ID == providers.PegelOnlineID || items[i].ID == providers.NWSProvider ||
 			items[i].ID == providers.DWDWeatherWarningsProvider || items[i].ID == providers.EnvironmentCanadaProvider ||
-			items[i].ID == providers.SMHIProvider {
+			items[i].ID == providers.SMHIProvider || items[i].ID == providers.SwissPublicTransportProvider {
 			items[i].Available = false
 			items[i].UnavailableReason = "Central execution requires a qualified service."
 		}

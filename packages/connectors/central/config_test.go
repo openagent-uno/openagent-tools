@@ -81,7 +81,7 @@ func TestLoadServiceAllCatalogEntriesAreDisabledByDefault(t *testing.T) {
 	if strictJSON(snapshot.Payload, &catalog) != nil {
 		t.Fatal("invalid generated catalog")
 	}
-	if len(catalog.Connectors) != 135 || len(catalog.Connectors) != len(connectors.Catalog()) {
+	if len(catalog.Connectors) != 136 || len(catalog.Connectors) != len(connectors.Catalog()) {
 		t.Fatalf("compiled catalog coverage changed: %d", len(catalog.Connectors))
 	}
 	for _, descriptor := range catalog.Connectors {
@@ -129,8 +129,9 @@ func TestLoadServiceExplicitQualificationDoesNotEnableOtherEntries(t *testing.T)
 
 func TestLoadServiceKeylessReadRequiresExplicitQualification(t *testing.T) {
 	for provider, operation := range map[string]string{
-		providers.USGSEarthquakesProvider: providers.USGSEarthquakesRead,
-		providers.SMHIProvider:            providers.SMHIForecastRead,
+		providers.USGSEarthquakesProvider:      providers.USGSEarthquakesRead,
+		providers.SMHIProvider:                 providers.SMHIForecastRead,
+		providers.SwissPublicTransportProvider: providers.SwissPublicTransportRead,
 	} {
 		t.Run(provider, func(t *testing.T) {
 			assertQualifiedKeylessRead(t, provider, operation)
