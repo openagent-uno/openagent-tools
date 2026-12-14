@@ -7,7 +7,7 @@ import (
 	"github.com/openagent-uno/openagent-tools/packages/connectors/providers"
 )
 
-const Version = "0.1.28"
+const Version = "0.1.29"
 
 type Item struct {
 	ID                string   `json:"id"`
@@ -110,6 +110,11 @@ var catalogEntries = []CatalogEntry{
 		ID: providers.SMHIProvider, Name: "SMHI", Description: "Read one forecast step for a public point in the SMHI forecast area. Data from SMHI.",
 		Category: "Data", Auth: "none", Icon: "cloud", Capability: "files", Provider: providers.SMHIProvider,
 		ReadTools: []string{providers.SMHIForecastRead}, AgentTools: []string{},
+	}},
+	{Item: Item{
+		ID: providers.SwissPublicTransportProvider, Name: "Swiss Public Transport", Description: "Read scheduled train connections between two public Swiss stations. Timetable data from opentransportdata.swiss.",
+		Category: "Data", Auth: "none", Icon: "train-front", Capability: "files", Provider: providers.SwissPublicTransportProvider,
+		ReadTools: []string{providers.SwissPublicTransportRead}, AgentTools: []string{},
 	}},
 	{Item: Item{
 		ID: "exa", Name: "Exa", Description: "Search the public web and fetch page content through Exa's keyless MCP service. Provider free-use limits apply.",
@@ -314,7 +319,7 @@ func Catalog() []CatalogEntry {
 		}
 		if items[i].ID == providers.USGSEarthquakesProvider || items[i].ID == providers.PegelOnlineID || items[i].ID == providers.NWSProvider ||
 			items[i].ID == providers.DWDWeatherWarningsProvider || items[i].ID == providers.EnvironmentCanadaProvider ||
-			items[i].ID == providers.SMHIProvider {
+			items[i].ID == providers.SMHIProvider || items[i].ID == providers.SwissPublicTransportProvider {
 			items[i].Available = false
 			items[i].UnavailableReason = "Central execution requires a qualified service."
 		}

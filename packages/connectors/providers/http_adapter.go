@@ -1481,7 +1481,8 @@ func CatalogWithDoer(doer HTTPDoer, configured ...CatalogOptions) ([]domain.Adap
 		}
 		adapters = append(adapters, adapter)
 	}
-	adapters = append(adapters, newPegelOnlineAdapter(doer), newNWSAdapter(doer), newDWDWeatherWarningsAdapter(doer), newEnvironmentCanadaAdapter(doer), newSMHIAdapter(doer))
+	adapters = append(adapters, newPegelOnlineAdapter(doer), newNWSAdapter(doer), newDWDWeatherWarningsAdapter(doer),
+		newEnvironmentCanadaAdapter(doer), newSMHIAdapter(doer), newSwissPublicTransportAdapter(doer))
 	batch, err := reviewedBatchAdapters(doer)
 	if err != nil {
 		return nil, err

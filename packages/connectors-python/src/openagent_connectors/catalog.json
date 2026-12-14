@@ -1,5 +1,5 @@
 {
-  "version": "0.1.28",
+  "version": "0.1.29",
   "connectors": [
     {
       "id": "onedrive",
@@ -264,6 +264,22 @@
       "provider": "smhi",
       "readTools": [
         "files.smhi.forecast.get_point"
+      ],
+      "agentTools": [],
+      "available": false,
+      "unavailableReason": "Central execution requires a qualified service."
+    },
+    {
+      "id": "swiss-public-transport",
+      "name": "Swiss Public Transport",
+      "description": "Read scheduled train connections between two public Swiss stations. Timetable data from opentransportdata.swiss.",
+      "category": "Data",
+      "auth": "none",
+      "icon": "train-front",
+      "capability": "files",
+      "provider": "swiss-public-transport",
+      "readTools": [
+        "files.swiss_public_transport.connections.list"
       ],
       "agentTools": [],
       "available": false,

@@ -177,6 +177,25 @@ and transformation notice when displaying the data, and respect the
 provider's cache directives. [SMHI open data terms](https://www.smhi.se/data/om-smhis-data/villkor-for-anvandning)
 · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
 
+## Swiss Public Transport connections candidate
+
+`swiss-public-transport` is credential-free and starts unavailable until
+explicitly qualified by a Central service. The read
+`files.swiss_public_transport.connections.list` accepts two public Swiss
+numeric station IDs and returns up to three train connections with planned
+departure and arrival times, platforms when provided, products and transfers.
+The adapter uses only the selected fields at `transport.opendata.ch`, checks
+both station IDs in each returned row and reports the data retrieval time.
+
+The operator derives these fields from the national timetable provided by
+opentransportdata.swiss. Keep the timetable source credit and identify the
+publisher of the selected fields in downstream displays. The adapter
+coalesces identical reads and caches the public projection for at most 25
+seconds, expiring it sooner when the first departure is due. Network reads
+use one bounded HTTPS GET with redirects and retries disabled.
+[Transport API source and usage](https://transport.opendata.ch/docs.html#source) ·
+[National timetable use terms](https://opentransportdata.swiss/en/terms-of-use/).
+
 ## Google Workspace MCP read-only adapters
 
 The separate `google-drive-mcp` entry exposes title search and metadata by
