@@ -178,12 +178,14 @@ class CentralConnectorTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("account-one", name)
         self.assertNotIn("connection_id", definitions[0][2]["properties"])
         self.assertNotIn("connection_id", definitions[0][2]["required"])
-        self.assertEqual(await source.call_tool(name, {}, self.other), {"error": "invocation_not_admitted"})
-        self.assertEqual(await source.call_tool(name, {"connection_id": "account-one"}, self.owner),
-                         {"error": "invocation_not_admitted"})
+        denied = {"error": "invocation_not_admitted", "isError": True,
+                  "content": [{"type": "text", "text": "invocation_not_admitted"}],
+                  "structuredContent": {"error": "invocation_not_admitted"}}
+        self.assertEqual(await source.call_tool(name, {}, self.other), denied)
+        self.assertEqual(await source.call_tool(name, {"connection_id": "account-one"}, self.owner), denied)
         self.assertEqual(await source.call_tool(name, {}, self.owner), {"items": [1]})
         self.runner.on_invoke = lambda: grants.pop(0)
-        self.assertEqual(await source.call_tool(name, {}, self.owner), {"error": "invocation_not_admitted"})
+        self.assertEqual(await source.call_tool(name, {}, self.owner), denied)
 
     def test_reconciliation_rejects_expanded_changed_or_reactivated_grants(self):
         old = dict(connection(self.owner), operations=[READ])
