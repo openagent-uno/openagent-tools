@@ -227,7 +227,32 @@ requires the original result object, arguments, tool name and host context, and
 can consume the proof once. Credit uses reviewed source labels and URLs, with
 validated UTC model times for NOAA. The result JSON and legacy capabilities
 carry the same data. The Python adapter can still run without a host that
-supports this hook.
+supports this hook. Hosts with a terminal reauthorization hook can also call
+`CentralReadToolSource.reauthorize_result_attributions` to resolve the
+original account, recipient and grant generation again.
+
+For a trusted Central bridge that returns the read over MCP, the source SDK
+offers the opt-in `central.MCPAttributionSigner` in Go and
+`openagent_connectors.mcp_attribution.MCPAttributionVerifier` in Python (install
+the `mcp-attribution` extra). Provision a dedicated Ed25519 key for the trusted
+bridge and pin its public key, issuer and audience in the embedding runtime.
+The runtime generates one local challenge per authorized call and passes only
+its wire value in `_meta[openagent/result-attribution-challenge]`. The bridge
+invokes Central using the current host grant and rechecks the same grant
+before issuing a signed receipt in `_meta[openagent/result-attribution]`.
+Return the usual result with exactly one text item containing
+`json.Marshal(result.Result.Data)` and the identical structured content.
+
+The runtime verifies the receipt against the pending challenge, tool name,
+arguments and unchanged response. Only the reviewed contracts above supply
+displayed credit. Strip both reserved metadata keys from all public results,
+including results from unmanaged MCP. After checking the expected recipient and
+binding, use `verifier.bind` to associate the receipt with the private local
+result and `verifier.take` to consume the proof at the host's publication
+boundary. Reauthorize the exact original binding before publishing credit and
+again before finalizing the turn. The receipt authenticates a bridge response
+for up to 60 seconds and confers no new permission. Keep the signed metadata
+and binding coordinates out of model messages, public traces and replay.
 
 ## Google Workspace MCP read-only adapters
 

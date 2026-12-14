@@ -755,7 +755,15 @@ def main():
         wheel = bundles / f"openagent_connectors-{manifest['version']}-py3-none-any.whl"
         central_host_tests = source / "tests/test_central_connector_python.py"
         central_http_tests = source / "tests/test_central_connector_http.py"
-        sdk_requirement = str(wheel) + ("[aiohttp]" if central_http_tests.is_file() else "")
+        python_tests = source / "packages/connectors-python/tests"
+        direct_attribution_tests = python_tests / "test_central_result_attribution.py"
+        mcp_attribution_tests = python_tests / "test_mcp_result_attribution.py"
+        extras = []
+        if central_http_tests.is_file():
+            extras.append("aiohttp")
+        if mcp_attribution_tests.is_file():
+            extras.append("mcp-attribution")
+        sdk_requirement = str(wheel) + (f"[{','.join(extras)}]" if extras else "")
         run(["uv", "pip", "install", "--python", str(sdk_python), str(protocol),
              sdk_requirement, "mcp>=1,<2"], "sdk-install")
         run(["uv", "pip", "check", "--python", str(sdk_python)], "sdk-check")
@@ -780,7 +788,7 @@ def main():
         if sdk_version in {"0.1.7", "0.1.8", "0.1.9", "0.1.10", "0.1.11", "0.1.12"}:
             shutil.copyfile(source / "packages/connectors-python/tests/test_runner_provider_errors.py",
                             tests / "test_runner_provider_errors.py")
-        for candidate_test in (central_host_tests, central_http_tests):
+        for candidate_test in (central_host_tests, central_http_tests, direct_attribution_tests, mcp_attribution_tests):
             if candidate_test.is_file():
                 shutil.copyfile(candidate_test, tests / candidate_test.name)
         run([str(sdk_python), "-I", "-m", "unittest", "discover", "-s", str(tests), "-v"], "privacy-tests", temporary)

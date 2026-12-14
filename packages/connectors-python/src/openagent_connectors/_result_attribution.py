@@ -1,7 +1,7 @@
 """Source credits for a small set of exact, admitted Central read results."""
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from hashlib import sha256
@@ -9,9 +9,6 @@ import json
 import re
 from typing import Any
 from weakref import ReferenceType, ref
-
-from .central import CentralOperation
-
 
 @dataclass(frozen=True, slots=True)
 class _CreditSource:
@@ -37,7 +34,7 @@ _CREDIT_SOURCES = {
 _UTC_TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?Z")
 
 
-def credit_source(catalog_id: str, operation: CentralOperation) -> _CreditSource | None:
+def credit_source(catalog_id: str, operation: Mapping[str, Any]) -> _CreditSource | None:
     if operation.get("capability") != "files" or operation.get("mode") != "typed" or operation.get("risk") != "read":
         return None
     return _CREDIT_SOURCES.get((operation["name"], catalog_id, operation["provider"]))
@@ -97,37 +94,52 @@ class _ReadProof:
     name: str
     fingerprint: bytes
     credit: dict[str, str]
+    still_authorized: Callable[[], Awaitable[bool]]
 
 
 class _CreditedRead(dict[str, Any]):
     """The ordinary JSON result, with a proof that cannot enter the JSON payload."""
 
-    __slots__ = ("_proof", "__weakref__")
+    __slots__ = ("_proof", "_credited", "__weakref__")
 
     def __init__(self, data: dict[str, Any]):
         super().__init__(data)
         self._proof: _ReadProof | None = None
+        self._credited = False
 
 
 def attach_credit(source: _CreditSource, result: dict[str, Any], owner: object, name: str,
-                  arguments: Mapping[str, Any], context: object) -> Any:
+                  arguments: Mapping[str, Any], context: object, still_authorized: Callable[[], Awaitable[bool]]) -> Any:
     data = result.get("data")
     credit = _credit(source, arguments, result)
     fingerprint = _fingerprint(arguments, data) if credit is not None else None
     if credit is None or fingerprint is None:
         return data
     attributed = _CreditedRead(data)
-    attributed._proof = _ReadProof(owner, ref(attributed), context, name, fingerprint, credit)
+    attributed._proof = _ReadProof(owner, ref(attributed), context, name, fingerprint, credit, still_authorized)
     return attributed
+
+
+def _read_proof(owner: object, name: str, arguments: Mapping[str, Any], result: Any, context: object) -> _ReadProof | None:
+    if type(result) is not _CreditedRead:
+        return None
+    proof = result._proof
+    if (proof is None or proof.owner is not owner or proof.result() is not result or proof.context is not context
+            or proof.name != name or proof.fingerprint != _fingerprint(arguments, result)):
+        return None
+    return proof
 
 
 def take_credit(owner: object, name: str, arguments: Mapping[str, Any], result: Any,
                 context: object) -> tuple[dict[str, str], ...]:
-    if type(result) is not _CreditedRead:
+    proof = _read_proof(owner, name, arguments, result, context)
+    if proof is None or result._credited:
         return ()
-    proof = result._proof
-    if (proof is None or proof.owner is not owner or proof.result() is not result or proof.context is not context
-            or proof.name != name or proof.fingerprint != _fingerprint(arguments, result)):
-        return ()
-    result._proof = None
-    return (proof.credit,)
+    result._credited = True
+    return (dict(proof.credit),)
+
+
+async def reauthorize_credit(owner: object, name: str, arguments: Mapping[str, Any], result: Any, context: object) -> None:
+    proof = _read_proof(owner, name, arguments, result, context)
+    if proof is None or not result._credited or not await proof.still_authorized():
+        raise PermissionError("Connector attribution no longer authorized")

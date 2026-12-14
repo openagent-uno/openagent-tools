@@ -156,3 +156,13 @@ class CentralResultAttributionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.take(result), ())
         result["model_value"] = _AURORA["data"]["model_value"]
         self.assertEqual(self.take(result), (_AURORA["credit"],))
+
+    async def test_final_credit_checks_the_original_grant_generation(self):
+        await self.make_source(_AURORA)
+        result = await self.read()
+        self.assertEqual(self.take(result), (_AURORA["credit"],))
+        check = self.source.reauthorize_result_attributions
+        await check(self.name, self.arguments, result, self.context)
+        self.connection["grant_revision"] += 1
+        with self.assertRaises(PermissionError):
+            await check(self.name, self.arguments, result, self.context)

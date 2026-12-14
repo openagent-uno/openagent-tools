@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "openagent-connectors"
-version = "0.1.30"
+version = "0.1.31"
 description = "Trusted local Python adapter for the shared OpenAgent connector runner"
 requires-python = ">=3.11"
 license = "MIT"
@@ -12,6 +12,7 @@ dependencies = ["openagent-tool-protocol==1.0.0b2"]
 
 [project.optional-dependencies]
 aiohttp = ["aiohttp>=3.11,<4"]
+mcp-attribution = ["cryptography>=44"]
 postgres = ["SQLAlchemy[asyncio]>=2,<3"]
 
 [tool.hatch.build.targets.wheel]
