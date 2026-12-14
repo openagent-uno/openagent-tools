@@ -36,6 +36,7 @@ private board admission. See the [monday.com Platform API qualification
 contract](central/README.md#private-mondaycom-platform-api-qualification).
 
 Shared Go module `github.com/openagent-uno/openagent-tools/packages/connectors`.
+
 The [published SDK/runner **0.1.12**](https://github.com/openagent-uno/openagent-tools/releases/tag/connectors-v0.1.12)
 is a contract-qualified prerelease with **114 official entries plus Custom MCP**,
 **315 read tools** and **82 actions**. The
@@ -74,6 +75,27 @@ registrations.
 Version 0.1.2 adds a durable fence for the calling installation/provider/app grant during revocation and explicit installation/store admission for real-provider QA. This fence does not correlate other Google aliases, consents or servers by account; those bindings depend on Google's project-wide revocation and local handling of `401`/`invalid_grant`. No additional account-identity scopes are requested. The QA mode is unavailable to public enrollment and reports `/readyz` as 503. See [the operator procedure and exact revocation limits](../../deploy/connector-auth/qa-enrollment.md). Rollback must retain the new broker and its metadata; an older broker can lose revocation tombstones. Artifacts use the exact Go 1.26.9 toolchain, record it in their manifests and pin `golang.org/x/text` 0.41.0. The versioned library does not activate provider apps or bypass product privacy/release gates.
 
 Version 0.1.3 is a Postiz protocol correction: its registered app determines the callback, authorization/token requests omit `redirect_uri`, and the confidential code exchange uses JSON. The [official Postiz OAuth contract](https://docs.postiz.com/oauth) returns non-expiring access tokens; refresh is not applicable, and account holders revoke access through Postiz Approved Apps. The historical test incorrectly modeled Postiz as an expiring PKCE/form provider. Dedicated fixtures now verify exact request fields/content type, callback omission, sanitized failures and no retry/redirect of code exchange. Catalog IDs, tools, scopes and product credentials are unchanged. That protocol qualification did not establish a user grant. The existing Postiz registration is now recorded as staged and disabled, with credential rotation required before activation; see the [metadata-only registration](../../deploy/connector-auth/registrations/postiz.json). Public common enrollment remains closed. Version 0.1.2 artifacts and existing host pins remain immutable until consumers explicitly adopt a qualified 0.1.3 release.
+
+## PEGELONLINE water level candidate
+
+`providers.NewPegelOnlineAdapter()` creates an anonymous, host-owned adapter for
+the public WSV water-level series. A host can explicitly include it in
+`NewRuntimeWithCatalog` with a reviewed `pegel-online` entry, provider
+`pegel_online`, capability `files`, and auth mode `none`. The built-in catalog
+does not advertise the candidate.
+
+The single read `files.pegel_online.water_level.get` takes `station_id`, a
+hyphenated public station UUID. One GET to WSV's fixed `W.json` path requests
+`includeCurrentMeasurement=true` so the reported unit and measurement come
+from the same response. The result contains `station_id`, `value`, `unit` and
+the provider's `timestamp`. The adapter accepts the declared water-level unit
+in `mm`, `cm` or `m` and preserves the reported value and time. The default
+transport follows no redirects and reads a bounded response.
+
+WSV publishes these unverified data under the Data Licence Germany Zero 2.0.
+[Official REST contract](https://pegelonline.wsv.de/webservice/dokuRestapi?SERVICE=--),
+[WSV data terms](https://pegelonline.wsv.de/webservice/ueberblick),
+[licence text](https://www.govdata.de/dl-de/zero-2-0).
 
 ## Google Workspace MCP read-only adapters
 
