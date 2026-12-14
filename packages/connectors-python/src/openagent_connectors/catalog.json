@@ -238,6 +238,22 @@
       "unavailableReason": "Central execution requires a qualified service."
     },
     {
+      "id": "environment-canada",
+      "name": "Environment Canada",
+      "description": "Read the latest reported conditions for a public Canadian city. Data from Environment and Climate Change Canada.",
+      "category": "Data",
+      "auth": "none",
+      "icon": "cloud",
+      "capability": "files",
+      "provider": "environment-canada",
+      "readTools": [
+        "files.environment_canada.observations.get_latest"
+      ],
+      "agentTools": [],
+      "available": false,
+      "unavailableReason": "Central execution requires a qualified service."
+    },
+    {
       "id": "exa",
       "name": "Exa",
       "description": "Search the public web and fetch page content through Exa's keyless MCP service. Provider free-use limits apply.",

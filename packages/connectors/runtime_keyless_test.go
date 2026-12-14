@@ -70,8 +70,8 @@ func mustRuntimeToken(t *testing.T) domain.Credential {
 
 func TestCandidateCatalogPreservesKeylessAndCustomMCPContracts(t *testing.T) {
 	items := Catalog()
-	if len(items) != 133 {
-		t.Fatalf("expected 132 official entries and Custom MCP, got %d total entries", len(items))
+	if len(items) != 134 {
+		t.Fatalf("expected 133 official entries and Custom MCP, got %d total entries", len(items))
 	}
 	for _, test := range []struct{ id, provider, first, second string }{
 		{"parallel-search", "parallel_search", "files.parallel.search", "files.parallel.fetch"},
