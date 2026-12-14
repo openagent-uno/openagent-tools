@@ -271,7 +271,7 @@ func TestCreateAttemptCapacityIsPartitioned(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	partition := createAttemptPartition(f.client.Identity.ID())
+	partition := createAttemptPartition(f.client.Identity.ID(), createAttemptPrefix)
 	if err := f.vault.Update(func(state *VaultState) error {
 		for i := 1; i < maxCreateAttemptsPerInstallation; i++ {
 			state.Extensions[fmt.Sprintf("%s%064x", partition, i)] = json.RawMessage(`{}`)
@@ -308,9 +308,9 @@ func TestCreateAttemptCapacityAlsoBoundsAllInstallations(t *testing.T) {
 	state := VaultState{Extensions: make(map[string]json.RawMessage, maxCreateAttempts)}
 	for i := range maxCreateAttempts {
 		installation := fmt.Sprintf("installation-%d", i/maxCreateAttemptsPerInstallation)
-		state.Extensions[createAttemptPartition(installation)+fmt.Sprintf("%064x", i)] = json.RawMessage(`{}`)
+		state.Extensions[createAttemptPartition(installation, createAttemptPrefix)+fmt.Sprintf("%064x", i)] = json.RawMessage(`{}`)
 	}
-	if err := createAttemptCapacity(state, "unused-installation"); !errors.Is(err, errCreateAttemptCapacity) {
+	if err := createAttemptCapacity(state, "unused-installation", createAttemptPrefix); !errors.Is(err, errCreateAttemptCapacity) {
 		t.Fatal("global capacity was bypassed", err)
 	}
 }

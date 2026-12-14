@@ -187,6 +187,38 @@ keep the original Create behavior. Older brokers reject the new field or
 endpoint. Treat those responses as unsupported and never retry without the
 persisted attempt ID after uncertain delivery.
 
+
+#### Timed attempts for shared signing installations
+
+An enrollment host that retains its attempt tuple throughout the connection
+lifecycle can opt into `NewTimedCreateAttemptID()` in Go or
+`new_timed_create_attempt_id()` in Python. The same `attempt_id` field then
+carries `t1.` followed by unpadded base64url for eight big-endian Unix
+seconds and 32 random bytes. The installation signs the entire request.
+The timed ID accepts new Create requests for one hour, with at most two
+minutes of future clock skew. Retrying after the deadline returns
+`409 connection_attempt_expired`. A clock high-water mark is committed in
+the same encrypted vault as reclaimed records and definitive cancellations.
+
+The broker derives the opaque handle from the signing installation, exact
+recipient and complete attempt ID. It can therefore find an existing handle
+after the attempt marker ages out. The lifetime of the active connection
+and the ability to call `CancelCreate` do not depend on the Create window.
+Use `CancelCreate` with the persisted attempt tuple for all cleanup of timed
+connections, including ones whose handle was already saved. Include the
+original signing identity and origin. A successful response with no handle
+means the binding is absent and Create is fenced. A fully compacted handle
+can return `connection_not_found` from the ordinary `Disconnect` method.
+
+Timed attempts have a separate rolling budget of 1,000 per signing
+installation and 10,000 per vault. Maintenance and new timed attempts reclaim
+expired entries. Only expired, fully disconnected timed bindings without an
+explicit provider-revocation receipt are reclaimed. Active grants, legacy
+bindings, provider-revocation receipts and invocation history retain their
+existing lifecycle. Retention still depends on preserving the vault and
+its clock high-water mark. The existing total connection-record and vault-size
+bounds also apply.
+
 ## Minimal Go client integration
 
 Use the public `central` package from the adopted module version. The operator supplies a fixed HTTPS origin and an explicitly trusted registry public key. Persist the normal installation identity privately and register it with the existing broker before creating central connections. No provider secret belongs in client configuration.

@@ -111,7 +111,7 @@ func safeErrorCode(code string) bool {
 	switch code {
 	case "invalid_request", "not_found", "denied", "invalid_installation_signature", "catalog_changed", "contract_mismatch",
 		"authorization_not_ready", "authorization_expired", "provider_not_configured", "provider_exchange_failed",
-		"connection_attempt_capacity", "provider_refresh_failed", "token_grant_revoked", "grant_revoked", "grant_changed", "rate_limited",
+		"connection_attempt_capacity", "connection_attempt_expired", "provider_refresh_failed", "token_grant_revoked", "grant_revoked", "grant_changed", "rate_limited",
 		"approval_required", "invocation_conflict", "outcome_unknown", "unsupported_protocol", "connection_unavailable",
 		"request_too_large", "busy", "connection_not_admitted", "invocation_not_admitted", "invalid_recipient",
 		"connection_not_found", "invocation_not_found", "vault_unavailable", "connection_not_ready":
