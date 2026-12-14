@@ -13,13 +13,18 @@ func pruneTransientState(vault *Vault, now time.Time) error {
 	}
 	manualTokens := pruneManualTokens(&state, now)
 	forms := pruneElicitations(&state, now, "")
-	if !manualTokens && !forms {
+	timed, err := pruneTimedCreateAttempts(&state, now)
+	if err != nil {
+		return err
+	}
+	if !manualTokens && !forms && !timed {
 		return nil
 	}
 	return vault.Update(func(current *VaultState) error {
 		pruneManualTokens(current, now)
 		pruneElicitations(current, now, "")
-		return nil
+		_, err := pruneTimedCreateAttempts(current, now)
+		return err
 	})
 }
 

@@ -37,7 +37,7 @@ type CreateAttempt struct {
 }
 
 // CancelCreateResult confirms durable cancellation. An empty ConnectionID means
-// no connection had been committed and future creates for the attempt are denied.
+// no binding remains and future creates for the attempt are denied.
 type CancelCreateResult struct {
 	Canceled     bool   `json:"canceled"`
 	ConnectionID string `json:"connection_id,omitempty"`
@@ -53,6 +53,9 @@ func NewCreateAttemptID() (string, error) {
 }
 
 func validCreateAttemptID(id string) bool {
+	if strings.HasPrefix(id, timedAttemptIDPrefix) {
+		return (CreateAttempt{AttemptID: id}).timing().expiresAt != 0
+	}
 	if len(id) != base64.RawURLEncoding.EncodedLen(createAttemptSize) {
 		return false
 	}
@@ -74,11 +77,18 @@ func (a CreateAttempt) key(installation string) string {
 		AttemptID    string
 	}{installation, a.Recipient, a.AttemptID}
 	data, _ := json.Marshal(scope)
-	return createAttemptPartition(installation) + createDigest(data)
+	return createAttemptPartition(installation, a.namespace()) + createDigest(data)
 }
 
-func createAttemptPartition(installation string) string {
-	return createAttemptPrefix + createDigest([]byte(installation)) + ":"
+func (a CreateAttempt) namespace() string {
+	if strings.HasPrefix(a.AttemptID, timedAttemptIDPrefix) {
+		return timedAttemptPrefix
+	}
+	return createAttemptPrefix
+}
+
+func createAttemptPartition(installation, namespace string) string {
+	return namespace + createDigest([]byte(installation)) + ":"
 }
 
 func createDigest(data []byte) string {
@@ -118,6 +128,7 @@ type createAttemptRecord struct {
 	ContractSHA256 string `json:"contract_sha256"`
 	BodySHA256     string `json:"body_sha256,omitempty"`
 	ConnectionID   string `json:"connection_id,omitempty"`
+	ExpiresAt      int64  `json:"expires_at,omitempty"`
 }
 
 func savedCreateAttempt(state VaultState, key string, a CreateAttempt) (createAttemptRecord, bool, error) {
@@ -126,7 +137,8 @@ func savedCreateAttempt(state VaultState, key string, a CreateAttempt) (createAt
 		return createAttemptRecord{}, false, nil
 	}
 	var record createAttemptRecord
-	if !strict(raw, &record) || record.CatalogID != a.CatalogID || record.ContractSHA256 != a.ContractSHA256 {
+	if !strict(raw, &record) || record.CatalogID != a.CatalogID || record.ContractSHA256 != a.ContractSHA256 ||
+		record.ExpiresAt != a.timing().expiresAt {
 		return createAttemptRecord{}, true, auth.ErrDenied
 	}
 	if record.ConnectionID == "" && record.BodySHA256 != "" ||
@@ -136,11 +148,11 @@ func savedCreateAttempt(state VaultState, key string, a CreateAttempt) (createAt
 	return record, true, nil
 }
 
-func createAttemptCapacity(state VaultState, installation string) error {
-	partition := createAttemptPartition(installation)
+func createAttemptCapacity(state VaultState, installation, namespace string) error {
+	partition := createAttemptPartition(installation, namespace)
 	total, owned := 0, 0
 	for k := range state.Extensions {
-		if strings.HasPrefix(k, createAttemptPrefix) {
+		if strings.HasPrefix(k, namespace) {
 			total++
 			if strings.HasPrefix(k, partition) {
 				owned++
@@ -157,7 +169,11 @@ func storeCreateAttempt(state *VaultState, installation, key string, record crea
 	if _, exists := state.Extensions[key]; exists {
 		return auth.ErrDenied
 	}
-	if err := createAttemptCapacity(*state, installation); err != nil {
+	namespace := createAttemptPrefix
+	if record.ExpiresAt != 0 {
+		namespace = timedAttemptPrefix
+	}
+	if err := createAttemptCapacity(*state, installation, namespace); err != nil {
 		return err
 	}
 	if state.Extensions == nil {
@@ -168,16 +184,18 @@ func storeCreateAttempt(state *VaultState, installation, key string, record crea
 }
 
 // The vault intentionally sanitizes callback errors. Preserve only the fixed
-// capacity category for callers scheduling a new attempt.
+// bounded admission categories for callers scheduling a new attempt.
 func updateCreateAttempt(vault *Vault, change func(*VaultState) error) error {
-	var capacity bool
+	var rejected error
 	err := vault.Update(func(state *VaultState) error {
 		err := change(state)
-		capacity = errors.Is(err, errCreateAttemptCapacity)
+		if errors.Is(err, errCreateAttemptCapacity) || errors.Is(err, errCreateAttemptExpired) {
+			rejected = err
+		}
 		return err
 	})
-	if capacity {
-		return errCreateAttemptCapacity
+	if rejected != nil {
+		return rejected
 	}
 	return err
 }
@@ -200,13 +218,21 @@ func (s *Server) replayCreate(i auth.Installation, a CreateAttempt, bodySHA256 s
 		if err != nil {
 			return err
 		}
+		if timing := a.timing(); timing.expiresAt != 0 {
+			if err := prepareTimedCreate(&state, s.now(), timing); err != nil {
+				if errors.Is(err, errCreateAttemptExpired) {
+					return fenceExpiredTimedCreate(s.config.Vault, timing.expiresAt)
+				}
+				return err
+			}
+		}
 		saved, exists, err := savedCreateAttempt(state, a.key(i.ID), a)
 		found = exists
 		if err != nil {
 			return err
 		}
 		if !exists {
-			return createAttemptCapacity(state, i.ID)
+			return createAttemptCapacity(state, i.ID, a.namespace())
 		}
 		if saved.ConnectionID == "" || saved.BodySHA256 != bodySHA256 {
 			return auth.ErrDenied
@@ -233,6 +259,10 @@ func centralCreateFailure(w http.ResponseWriter, err error) {
 		centralFail(w, 409, "connection_attempt_capacity")
 		return
 	}
+	if errors.Is(err, errCreateAttemptExpired) {
+		centralFail(w, 409, "connection_attempt_expired")
+		return
+	}
 	centralFail(w, 409, "connection_not_admitted")
 }
 
@@ -241,6 +271,10 @@ func (s *Server) cancelCreate(ctx context.Context, i auth.Installation, a Create
 	err := s.config.Auth.WithCentralInstallation(i, func() error {
 		state, err := s.config.Vault.View()
 		if err != nil {
+			return err
+		}
+		if timing := a.timing(); timing.expiresAt != 0 {
+			record, err = s.cancelTimedCreateAttempt(state, i, a, timing)
 			return err
 		}
 		key := a.key(i.ID)

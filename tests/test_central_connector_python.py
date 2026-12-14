@@ -1,8 +1,10 @@
 """The Python host API authorizes local bindings before handing off to IPC."""
+from base64 import urlsafe_b64decode
 from contextlib import asynccontextmanager
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 import unittest
+from unittest.mock import patch
 
 from openagent_connectors import (
     CentralConnectorClient,
@@ -12,6 +14,7 @@ from openagent_connectors import (
     CentralToolScope,
     ConnectorError,
     new_create_attempt_id,
+    new_timed_create_attempt_id,
     reconcile_connection,
 )
 from openagent_connectors.accounts import CentralAccountManager
@@ -108,6 +111,21 @@ class CentralConnectorTests(unittest.IsolatedAsyncioTestCase):
                                              trust_keys_file="unused")
         self.runner = Runner(self.owner)
         self.client._runner = self.runner
+
+    async def test_timed_enrollment_is_an_opt_in_wire_format(self):
+        with patch("openagent_connectors.central.time", return_value=1_800_000_000):
+            attempt = new_timed_create_attempt_id()
+        self.assertRegex(attempt, r"^t1\.[A-Za-z0-9_-]{54}$")
+        raw = urlsafe_b64decode(attempt.removeprefix("t1.") + "==")
+        self.assertEqual(len(raw), 40)
+        self.assertEqual(int.from_bytes(raw[:8], "big"), 1_800_000_000)
+        await self.client.create(self.owner, catalog_id="fixture", contract_sha256=CONTRACT,
+                                 operations=[READ], attempt_id=attempt)
+        self.assertEqual(self.runner.calls[-1][1]["attempt_id"], attempt)
+        await self.client.cancel_create(self.owner, catalog_id="fixture", contract_sha256=CONTRACT,
+                                        attempt_id=attempt)
+        self.assertEqual(self.runner.calls[-1][1]["attempt_id"], attempt)
+        self.assertRegex(new_create_attempt_id(), r"^[A-Za-z0-9_-]{43}$")
 
     async def test_enrollment_attempt_and_cancel_use_exact_scoped_payloads(self):
         attempt = new_create_attempt_id()

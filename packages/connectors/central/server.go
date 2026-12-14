@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -529,8 +530,10 @@ func (s *Server) create(i auth.Installation, input CreateRequest) (Connection, e
 		return Connection{}, auth.ErrDenied
 	}
 	var attemptKey, attemptDigest string
+	var attempt CreateAttempt
+	var timing createAttemptTiming
 	if input.AttemptID != "" {
-		attempt := input.attempt()
+		attempt = input.attempt()
 		if !attempt.valid() {
 			return Connection{}, auth.ErrDenied
 		}
@@ -544,6 +547,7 @@ func (s *Server) create(i auth.Installation, input CreateRequest) (Connection, e
 			return result, err
 		}
 		attemptKey = attempt.key(i.ID)
+		timing = attempt.timing()
 	}
 	d, ok := s.config.Registry.Lookup(input.CatalogID)
 	var trial qualificationTrial
@@ -586,7 +590,12 @@ func (s *Server) create(i auth.Installation, input CreateRequest) (Connection, e
 		}
 	}
 	sort.Strings(allowed)
-	id := randomHandle()
+	var id string
+	if timing.expiresAt != 0 {
+		id = attempt.timedConnectionID(i.ID)
+	} else {
+		id = randomHandle()
+	}
 	scopeList := []string{}
 	for scope := range scopes {
 		scopeList = append(scopeList, scope)
@@ -630,9 +639,14 @@ func (s *Server) create(i auth.Installation, input CreateRequest) (Connection, e
 		return Connection{}, auth.ErrDenied
 	}
 	err := s.config.Auth.WithCentralInstallation(i, func() error {
-		return updateCreateAttempt(s.config.Vault, func(state *VaultState) error {
+		err := updateCreateAttempt(s.config.Vault, func(state *VaultState) error {
 			if _, err := s.current(record); err != nil {
 				return err
+			}
+			if timing.expiresAt != 0 {
+				if err := prepareTimedCreate(state, s.now(), timing); err != nil {
+					return err
+				}
 			}
 			if manual != nil {
 				pruneManualTokens(state, s.now())
@@ -645,16 +659,23 @@ func (s *Server) create(i auth.Installation, input CreateRequest) (Connection, e
 			}
 			if attemptKey != "" {
 				if err := storeCreateAttempt(state, i.ID, attemptKey, createAttemptRecord{CatalogID: d.Item.ID,
-					ContractSHA256: d.ContractSHA256, BodySHA256: attemptDigest, ConnectionID: id}); err != nil {
+					ContractSHA256: d.ContractSHA256, BodySHA256: attemptDigest, ConnectionID: id, ExpiresAt: timing.expiresAt}); err != nil {
 					return err
 				}
 			}
 			state.Connections[id] = record
+			if timing.expiresAt != 0 {
+				state.Extensions[timedBindingPrefix+id] = strconv.AppendInt(nil, timing.expiresAt, 10)
+			}
 			if manual != nil {
 				return putManualToken(state, id, *manual)
 			}
 			return nil
 		})
+		if errors.Is(err, errCreateAttemptExpired) {
+			return fenceExpiredTimedCreate(s.config.Vault, timing.expiresAt)
+		}
+		return err
 	})
 	return record.Public, err
 }

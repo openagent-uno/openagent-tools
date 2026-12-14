@@ -18,6 +18,12 @@ import (
 )
 
 func TestHostedTokenReadAndRevocation(t *testing.T) {
+	t.Run("unkeyed", func(t *testing.T) { testHostedTokenReadAndRevocation(t, false) })
+	t.Run("timed", func(t *testing.T) { testHostedTokenReadAndRevocation(t, true) })
+}
+
+func testHostedTokenReadAndRevocation(t *testing.T, timed bool) {
+	t.Helper()
 	fixture := newCentralServerFixture(t)
 	ctx := t.Context()
 	const token = "fixture-token-3b94e4e"
@@ -76,10 +82,16 @@ func TestHostedTokenReadAndRevocation(t *testing.T) {
 	}
 	create := func() Connection {
 		t.Helper()
-		connection, err := fixture.client.Create(ctx, CreateRequest{
-			CatalogID: descriptor.Item.ID, ContractSHA256: descriptor.ContractSHA256,
-			Recipient: fixture.recipient, Operations: []string{operation},
-		})
+		request := CreateRequest{CatalogID: descriptor.Item.ID, ContractSHA256: descriptor.ContractSHA256,
+			Recipient: fixture.recipient, Operations: []string{operation}}
+		if timed {
+			id, err := newTimedCreateAttemptID(backend.now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			request.AttemptID = id
+		}
+		connection, err := fixture.client.Create(ctx, request)
 		if err != nil || connection.Status != "pending" || connection.AuthorizationURL == "" {
 			t.Fatal("hosted setup was not issued", err)
 		}

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from base64 import urlsafe_b64encode
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
@@ -9,8 +10,8 @@ from datetime import datetime, timezone
 from hashlib import sha256
 import json
 from pathlib import Path
-from secrets import token_urlsafe
-from time import monotonic
+from secrets import token_bytes, token_urlsafe
+from time import monotonic, time
 from typing import Any, Literal, NotRequired, TypedDict, cast
 
 from .runner import ConnectorError, ConnectorRunner
@@ -115,6 +116,15 @@ class CentralCancelCreateResult(TypedDict):
 def new_create_attempt_id() -> str:
     """Generate an opaque enrollment attempt ID to persist before Create."""
     return token_urlsafe(32)
+
+
+def new_timed_create_attempt_id() -> str:
+    """Opt into bounded Create with long-lived CancelCreate reconciliation."""
+    issued = int(time())
+    if not 0 < issued <= 253402297199:
+        raise ConnectorError("connection_attempt_expired")
+    raw = issued.to_bytes(8, "big") + token_bytes(32)
+    return "t1." + urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
 
 
 class CentralElicitationOption(TypedDict):
