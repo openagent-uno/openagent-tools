@@ -273,7 +273,10 @@ connection = await client.create(
 
 Keep the exact response under the authenticated owner. An OAuth connection may
 return a pending `authorization_url` for that owner. Call `status` or `complete`
-with the same recipient and connection ID. `reconcile_connection(previous,
+with the same recipient and connection ID. The browser callback displays a
+separate cancellation page when the provider declines access. The host uses
+the signed connection status to determine whether enrollment succeeded.
+`reconcile_connection(previous,
 current)` verifies that the owner, contract and scope cannot change or expand
 when persisting a status, refresh or disconnect response. Uncertain invocation
 outcomes can be queried with `invocation` and the original host-generated ID.

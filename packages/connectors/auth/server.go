@@ -615,8 +615,10 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 		fail(w, 401, "invalid_provider_signature")
 		return
 	}
+	heading := "Authorization received"
 	if q.Get("error") != "" {
 		tx.Status = "cancelled"
+		heading = "Authorization cancelled"
 	} else {
 		if len(q["code"]) != 1 || q.Get("code") == "" || len(q.Get("code")) > 16384 {
 			fail(w, 400, "invalid_authorization_code")
@@ -626,7 +628,7 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 		tx.Status = "ready"
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = io.WriteString(w, `<!doctype html><meta charset="utf-8"><title>OpenAgent connector</title><h1>Authorization received</h1><p>Return to your application. You can close this window.</p>`)
+	_, _ = io.WriteString(w, `<!doctype html><meta charset="utf-8"><title>OpenAgent connector</title><h1>`+heading+`</h1><p>Return to your application. You can close this window.</p>`)
 }
 
 func validOAuthCallbackIssuer(query url.Values, issuer string) bool {

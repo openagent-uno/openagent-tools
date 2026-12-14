@@ -135,11 +135,13 @@ func providerLink(t *testing.T, body string) *url.URL {
 	}
 	return link
 }
-func (f *fixture) consent(t *testing.T, c *Client) Transaction {
+func (f *fixture) callback(t *testing.T, state string, result url.Values) string {
 	t.Helper()
-	tx, state := f.approval(t, c)
 	// Verify the signed provider callback over real HTTP, not by modifying the transaction.
-	q := url.Values{"state": {state}, "code": {"provider-code"}, "shop": {"example.myshopify.com"}, "timestamp": {strconv.FormatInt(time.Now().Unix(), 10)}}
+	q := url.Values{"state": {state}, "shop": {"example.myshopify.com"}, "timestamp": {strconv.FormatInt(time.Now().Unix(), 10)}}
+	for name, values := range result {
+		q[name] = values
+	}
 	secret, err := os.ReadFile(f.server.Providers["shopify"].SecretFile)
 	if err != nil {
 		t.Fatal(err)
@@ -155,7 +157,35 @@ func (f *fixture) consent(t *testing.T, c *Client) Transaction {
 	if res.StatusCode != 200 {
 		t.Fatalf("callback status %d", res.StatusCode)
 	}
+	page, err := io.ReadAll(res.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(page)
+}
+
+func (f *fixture) consent(t *testing.T, c *Client) Transaction {
+	t.Helper()
+	tx, state := f.approval(t, c)
+	page := f.callback(t, state, url.Values{"code": {"provider-code"}})
+	if !strings.Contains(page, "<h1>Authorization received</h1>") {
+		t.Fatal("successful callback did not confirm that it received authorization")
+	}
 	return tx
+}
+
+func TestOAuthCancelledCallbackDoesNotIndicateSuccessOrExchange(t *testing.T) {
+	f := newFixture(t)
+	client := f.client(t, "Server A")
+	tx, state := f.approval(t, client)
+	page := f.callback(t, state, url.Values{"error": {"access_denied"}, "error_description": {"private-provider-detail"}})
+	if !strings.Contains(page, "<h1>Authorization cancelled</h1>") || strings.Contains(page, "Authorization received") ||
+		strings.Contains(page, "private-provider-detail") || strings.Contains(page, state) {
+		t.Fatal("cancelled callback did not display a private and distinct outcome")
+	}
+	if _, err := client.Redeem(t.Context(), tx.ID); err == nil || f.calls.Load() != 0 {
+		t.Fatal("cancelled authorization reached the provider token exchange")
+	}
 }
 func TestOAuthRedeemIsInstallationBoundAndSingleUse(t *testing.T) {
 	f := newFixture(t)
