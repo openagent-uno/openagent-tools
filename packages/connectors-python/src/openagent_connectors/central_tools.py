@@ -18,7 +18,7 @@ from .central import (
     CentralConnection, CentralConnectorClient, CentralElicitationDecision, CentralElicitationForm,
     CentralInvocation, CentralOperation, CentralRecipient, admitted_operations,
 )
-from ._result_attribution import attach_credit, credit_source, take_credit
+from ._result_attribution import attach_credit, credit_source, reauthorize_credit, take_credit
 from .runner import ConnectorError
 
 Context = TypeVar("Context")
@@ -33,6 +33,7 @@ _INTERACTIVE_WORKSPACE_OPERATIONS = {
 }
 _WORKSPACE_ONE_TIME_OPTIONS = {"allow-once": True, "deny-once": False}
 _INVOCATION_STATUSES = frozenset(("pending", "running", "succeeded", "failed", "outcome_unknown"))
+_GRANT_BINDING_FIELDS = ("id", "catalog_id", "contract_sha256", "grant_revision", "recipient")
 
 
 @dataclass(frozen=True, slots=True)
@@ -242,8 +243,7 @@ class CentralReadToolSource(Generic[Context, Definition]):
         if current is None or current.recipient != original.recipient or current.operation != original.operation:
             return False
         connection, initial = current.grant.connection, original.grant.connection
-        fields = ("id", "catalog_id", "contract_sha256", "grant_revision", "recipient")
-        return all(connection[key] == initial[key] for key in fields)
+        return all(connection[key] == initial[key] for key in _GRANT_BINDING_FIELDS)
 
     async def _invoke_interactive(self, name: str, bound: _BoundRead, arguments: Mapping[str, Any],
                                   context: Context) -> CentralInvocation:
@@ -348,10 +348,28 @@ class CentralReadToolSource(Generic[Context, Definition]):
             return read_error("connector_result_unavailable", status=outcome["status"])
         result = outcome["result"]
         if source is not None:
-            return attach_credit(source, result, self._result_credit_owner, name, arguments, context)
+            async def still_authorized() -> bool:
+                try:
+                    if not await self._same_grant(name, bound, context, fresh=True):
+                        return False
+                    original = bound.grant.connection
+                    current = await self._client.status(bound.recipient, original["id"])
+                    if (current["status"] != "connected" or bound.operation["name"] not in current["operations"] or
+                            any(current[key] != original[key] for key in _GRANT_BINDING_FIELDS)):
+                        return False
+                    return await self._same_grant(name, bound, context)
+                except ConnectorError:
+                    return False
+
+            return attach_credit(source, result, self._result_credit_owner, name, arguments, context, still_authorized)
         return result.get("data")
 
     def verified_result_attributions(self, name: str, arguments: Mapping[str, Any], result: Any,
                                      context: Context) -> tuple[dict[str, str], ...]:
         """Return source credit for this exact read after host publication."""
         return take_credit(self._result_credit_owner, name, arguments, result, context)
+
+    async def reauthorize_result_attributions(self, name: str, arguments: Mapping[str, Any], result: Any,
+                                              context: Context) -> None:
+        """Recheck the same connector grant before admitting or finalizing credit."""
+        await reauthorize_credit(self._result_credit_owner, name, arguments, result, context)

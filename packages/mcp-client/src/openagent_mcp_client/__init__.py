@@ -12,7 +12,7 @@ from mcp import ClientSession
 from mcp.client.streamable_http import streamablehttp_client
 from mcp.shared.exceptions import McpError
 
-__version__ = "0.1.0b1"
+__version__ = "0.1.0b2"
 
 
 class MCPClientError(Exception):
@@ -75,6 +75,7 @@ def _http_client(headers=None, timeout=None, auth=None):
 
 async def request(url: str, *, operation: str, headers: Mapping[str, str] | None = None,
                   name: str | None = None, arguments: Mapping[str, Any] | None = None,
+                  call_meta: Mapping[str, Any] | None = None,
                   timeout: float = 35, http_client_factory: Callable | None = None,
                   max_catalog_pages: int = 64, max_catalog_tools: int = 4096) -> Any:
     """Perform exactly one operation with fresh SDK session lifecycle.
@@ -87,7 +88,8 @@ async def request(url: str, *, operation: str, headers: Mapping[str, str] | None
 
     Call results preserve the official SDK envelope. ``list`` returns bounded,
     unique name/description/input_schema entries across all catalog pages.
-    The host supplies authentication and authorizes the operation independently.
+    The host supplies authentication, authorizes the operation independently,
+    and may send host-owned per-call metadata separately from tool arguments.
     """
     parsed = urlsplit(url)
     if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password or parsed.fragment:
@@ -100,6 +102,8 @@ async def request(url: str, *, operation: str, headers: Mapping[str, str] | None
         raise ValueError("Finite positive catalog limits are required")
     if arguments is not None and not isinstance(arguments, Mapping):
         raise TypeError("Tool arguments must be a mapping")
+    if call_meta is not None and (operation != "call" or not isinstance(call_meta, Mapping)):
+        raise TypeError("Call metadata requires a tool call and a mapping")
     deferred = None
     output = None
     try:
@@ -110,7 +114,10 @@ async def request(url: str, *, operation: str, headers: Mapping[str, str] | None
                     try:
                         await session.initialize()
                         if operation == "call":
-                            result = await session.call_tool(name, dict(arguments or {}))
+                            if call_meta is None:
+                                result = await session.call_tool(name, dict(arguments or {}))
+                            else:
+                                result = await session.call_tool(name, dict(arguments or {}), meta=dict(call_meta))
                             output = result.model_dump(mode="json", exclude_none=True)
                         else:
                             tools, names, cursors, cursor = [], set(), set(), None

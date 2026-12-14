@@ -1,6 +1,6 @@
 # OpenAgent MCP client
 
-`openagent-mcp-client==0.1.0b1` is an independent, engine-free **source candidate**.
+`openagent-mcp-client==0.1.0b2` is an independent, engine-free **source candidate**.
 It uses the official MCP Python SDK for protocol negotiation, sessions, catalog
 pagination and tool envelopes. Installing it starts no listener, agent or model.
 Publication and receiving-host qualification are separate from source tests.
@@ -41,6 +41,11 @@ well-formed result with `isError=true` remains a result, not a transport failure
 
 These derive from `MCPClientError`. They do not establish whether a mutating
 operation took effect. No application operation is retried automatically.
+
+For a managed call that requires private protocol metadata, supply
+`call_meta` separately from tool arguments. The SDK sends it in the
+request's `_meta` field. The embedding executor owns any authentication,
+verification and filtering of this data.
 
 An operation rejection is caught **inside** SDK contexts and raised only after
 normal context teardown, so SDK-owned task groups cannot obscure the error.

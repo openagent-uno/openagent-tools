@@ -18,6 +18,7 @@ class Endpoint:
         self.entered = asyncio.Event()
         self.duplicate = False
         self.tool_error = False
+        self.call_params = None
 
     async def handle(self, incoming):
         body = json.loads(incoming.content)
@@ -35,6 +36,7 @@ class Endpoint:
             tools = [{'name': 'inventory', 'description': 'Read authorized objects', 'inputSchema': {'type': 'object'}}]
             result = {'tools': tools * (2 if self.duplicate else 1)}
         elif method == 'tools/call':
+            self.call_params = body['params']
             self.entered.set()
             if self.pending:
                 await self.pending.wait()
@@ -104,6 +106,14 @@ class ClientContracts(unittest.IsolatedAsyncioTestCase):
         endpoint = Endpoint(); endpoint.duplicate = True
         with self.assertRaises(MCPProtocolError):
             await request('http://host-a.invalid/mcp', operation='list', http_client_factory=endpoint.client, timeout=2)
+
+    async def test_call_metadata_travels_separately_from_model_arguments(self):
+        endpoint = Endpoint()
+        await request('http://host-a.invalid/mcp', operation='call', name='inventory',
+                      arguments={'query': 'fixture'}, call_meta={'bridge.example/challenge': 'private'},
+                      http_client_factory=endpoint.client, timeout=2)
+        self.assertEqual({'query': 'fixture'}, endpoint.call_params['arguments'])
+        self.assertEqual({'bridge.example/challenge': 'private'}, endpoint.call_params['_meta'])
 
     async def test_valid_tool_error_envelope_is_preserved_as_result(self):
         endpoint = Endpoint(); endpoint.tool_error = True

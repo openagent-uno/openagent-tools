@@ -58,6 +58,7 @@ class CentralResultAttributionTest(unittest.IsolatedAsyncioTestCase):
             "operations": [name], "grant_revision": 3, "status": "connected",
         }
         self.client = AsyncMock(spec=CentralConnectorClient)
+        self.client.status.return_value = dict(self.connection)
         self.client.catalog.return_value = {"protocol": _PROTOCOL, "connectors": [{
             "item": {"id": self.connection["catalog_id"], "available": True},
             "contract_sha256": self.connection["contract_sha256"],
@@ -156,3 +157,26 @@ class CentralResultAttributionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.take(result), ())
         result["model_value"] = _AURORA["data"]["model_value"]
         self.assertEqual(self.take(result), (_AURORA["credit"],))
+
+    async def test_final_credit_checks_the_original_grant_generation(self):
+        await self.make_source(_AURORA)
+        result = await self.read()
+        self.assertEqual(self.take(result), (_AURORA["credit"],))
+        check = self.source.reauthorize_result_attributions
+        await check(self.name, self.arguments, result, self.context)
+        self.connection["grant_revision"] += 1
+        with self.assertRaises(PermissionError):
+            await check(self.name, self.arguments, result, self.context)
+
+    async def test_final_credit_checks_the_broker_even_when_host_grant_is_stale(self):
+        for change in ({"status": "revoked"}, {"grant_revision": 4}):
+            with self.subTest(change=change):
+                await self.make_source(_AURORA)
+                result = await self.read()
+                self.assertEqual(self.take(result), (_AURORA["credit"],))
+                self.client.status.return_value = {**self.connection, **change}
+                with self.assertRaises(PermissionError):
+                    await self.source.reauthorize_result_attributions(self.name, self.arguments, result, self.context)
+                self.client.status.assert_awaited_once_with(self.recipient, self.connection["id"])
+                self.client.catalog.assert_awaited_with(fresh=True)
+                self.assertEqual(self.client.invoke.await_count, 1)
