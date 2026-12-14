@@ -17,3 +17,10 @@ export function webOrigin(raw: unknown): string | null;
 export function isWebToken(token: unknown): token is string;
 export function createWebRequest(origin: string, fetcher?: typeof fetch): WebRequest;
 export function readBoundedText(response: Response, charset: string, maxBytes: number): Promise<{ text: string; truncated: boolean }>;
+export function documentPassages(text: string, question?: string): { excerpt: string; passages: string[] };
+export interface WebReplyFileRef { readonly id: string; readonly name: string; readonly mediaType: string; readonly size: number }
+export interface WebReplyFiles {
+  admit(attachment: unknown): WebReplyFileRef | undefined;
+  resolve(id: string): (WebReplyFileRef & { sha256: string; bytes: Uint8Array }) | undefined;
+}
+export function createWebReplyFiles(): WebReplyFiles;
