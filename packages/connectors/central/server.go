@@ -115,7 +115,9 @@ func BuildDescriptors(runtime *connectors.Runtime, qualified map[string]bool, pr
 			item.Available = false
 			item.UnavailableReason = "Central credential setup is not supported for this connector."
 		}
-		if item.Auth == "oauth" && (providerConfigs[item.Provider].ID == "" || providerConfigs[item.Provider].IsMondayStaticApp()) {
+		provider := providerConfigs[item.Provider]
+		if item.Auth == "oauth" && (provider.ID == "" ||
+			provider.ID == oauth.MondayMCPProvider && (!publicResource || !item.Available)) {
 			item.Available = false
 			item.UnavailableReason = "Official OAuth is not configured on this service."
 		}
@@ -566,8 +568,12 @@ func (s *Server) create(i auth.Installation, input CreateRequest) (Connection, e
 		return Connection{}, auth.ErrDenied
 	}
 	publicResource := input.QualificationID == "" && publicResourceKeys[d.Item.ID] != ""
-	if validate := connectors.PrivateQualificationConfigValidator(d.Item.Provider); validate != nil &&
-		((input.QualificationID == "" && !publicResource) || !validate(input.Config)) {
+	if publicResource {
+		if !validPublicResourceConfig(d, input.Config) {
+			return Connection{}, auth.ErrDenied
+		}
+	} else if validate := connectors.PrivateQualificationConfigValidator(d.Item.Provider); validate != nil &&
+		(input.QualificationID == "" || !validate(input.Config)) {
 		return Connection{}, auth.ErrDenied
 	}
 	if input.QualificationID == "" {
@@ -697,8 +703,7 @@ func (s *Server) current(record CredentialRecord) (Descriptor, error) {
 	}
 	if publicResourceKeys[d.Item.ID] != "" && record.Public.QualificationID == "" {
 		resource, configured := s.resourceInputs[d.Item.ID]
-		validate := connectors.PrivateQualificationConfigValidator(d.Item.Provider)
-		if !configured || !resource.accepts(record.Binding.Config) || validate == nil || !validate(record.Binding.Config) {
+		if !configured || !resource.accepts(record.Binding.Config) || !validPublicResourceConfig(d, record.Binding.Config) {
 			return Descriptor{}, auth.ErrDenied
 		}
 	}
@@ -775,6 +780,16 @@ func (s *Server) refresh(ctx context.Context, i auth.Installation, record Creden
 		return record, auth.ErrDenied
 	}
 	token, err := s.config.Auth.RefreshCentral(ctx, i, d.Item.Provider, record.Token)
+	if errors.Is(err, oauth.ErrGrantReauthorizationRequired) {
+		// Refresh and invocation hold the Central gate. Fence the exact
+		// handle before any concurrent request can reuse its cached access.
+		disconnected, disconnectErr := s.disconnect(ctx, i, record, false)
+		if disconnectErr != nil {
+			return record, disconnectErr
+		}
+		record.Public = disconnected.Connection
+		return record, err
+	}
 	if err != nil {
 		return record, err
 	}
@@ -826,6 +841,10 @@ func (s *Server) invoke(ctx context.Context, i auth.Installation, id string, inp
 	}
 	if record.Public.QualificationID != "" &&
 		!s.qualifications[record.Public.CatalogID].admission.permitsArguments(input.Arguments) {
+		return InvocationResult{}, auth.ErrDenied
+	}
+	if record.Public.QualificationID == "" && d.Item.ID == mondayMCPQualificationCatalogID &&
+		!mondayBoardArgumentsMatch(input.Arguments, mondayBoardFromConfig(record.Binding.Config)) {
 		return InvocationResult{}, auth.ErrDenied
 	}
 	var args map[string]json.RawMessage

@@ -137,6 +137,15 @@ func sameCentralProvider(a, b oauth.Provider) bool {
 		a.Resource == b.Resource && a.MCPAppMode == b.MCPAppMode && sameScopes(a.Scopes, b.Scopes)
 }
 
+// Match the public identity used in consent without reinterpreting historical
+// opaque-client grants if a host replaces its configuration.
+func centralMetadataClientID(p oauth.Provider) string {
+	if p.IsMondayCIMDApp() {
+		return p.ClientID
+	}
+	return ""
+}
+
 func (s *Server) centralProvider(installation Installation, provider string) (oauth.Provider, error) {
 	p, exists := s.Providers[provider]
 	if !exists || provider == "shopify" || p.ID != provider || !s.admittedProviderInstallation(provider, installation.ID) ||
@@ -204,7 +213,8 @@ func (s *Server) CompleteCentral(ctx context.Context, installation Installation,
 			return ErrDenied
 		}
 		binding := TokenBinding{Installation: installation.ID, Provider: p.ID, AppID: token.AppID,
-			ExternalID: token.ExternalID, Scopes: append([]string{}, token.Scopes...), GrantID: randomID()}
+			ExternalID: token.ExternalID, MetadataClientID: centralMetadataClientID(p),
+			Scopes: append([]string{}, token.Scopes...), GrantID: randomID()}
 		return s.bindTokenInState(state, binding, token, true)
 	}); err != nil {
 		return err
@@ -237,7 +247,8 @@ func (s *Server) WithCentralToken(installation Installation, provider string, to
 	state := s.Store.state
 	binding, exists := state.TokenBindings[s.tokenHash(p.AppID, provider, token.AccessToken)]
 	if !exists || binding.Revoked || binding.Installation != installation.ID || binding.Provider != provider ||
-		binding.AppID != p.AppID || binding.ExternalID != token.ExternalID || !sameScopes(binding.Scopes, token.Scopes) ||
+		binding.AppID != p.AppID || binding.ExternalID != token.ExternalID ||
+		binding.MetadataClientID != centralMetadataClientID(p) || !sameScopes(binding.Scopes, token.Scopes) ||
 		!s.centralInstallation(state, installation) || !s.admittedProviderInstallation(provider, installation.ID) {
 		return ErrDenied
 	}
@@ -264,7 +275,8 @@ func (s *Server) RefreshCentral(ctx context.Context, installation Installation, 
 	}
 	binding, exists := s.Store.snapshot().TokenBindings[s.tokenHash(p.AppID, p.ID, token.RefreshToken)]
 	if !exists || binding.Revoked || binding.Installation != installation.ID || binding.Provider != p.ID ||
-		binding.AppID != token.AppID || binding.ExternalID != token.ExternalID || !sameScopes(binding.Scopes, token.Scopes) {
+		binding.AppID != token.AppID || binding.ExternalID != token.ExternalID ||
+		binding.MetadataClientID != centralMetadataClientID(p) || !sameScopes(binding.Scopes, token.Scopes) {
 		return oauth.Token{}, ErrDenied
 	}
 	ctx, cancel := bounded(ctx)
@@ -309,7 +321,8 @@ func (s *Server) RevokeCentralGrant(ctx context.Context, installation Installati
 		}
 		binding, ok := state.TokenBindings[s.tokenHash(p.AppID, provider, token.AccessToken)]
 		if !ok || binding.GrantID == "" || binding.Installation != installation.ID || binding.Provider != provider ||
-			binding.AppID != token.AppID || binding.ExternalID != token.ExternalID || !sameScopes(binding.Scopes, token.Scopes) {
+			binding.AppID != token.AppID || binding.ExternalID != token.ExternalID ||
+			binding.MetadataClientID != centralMetadataClientID(p) || !sameScopes(binding.Scopes, token.Scopes) {
 			return ErrDenied
 		}
 		if token.RefreshToken != "" {

@@ -15,7 +15,11 @@ func TestMondayMCPRequiresExplicitCatalogQualification(t *testing.T) {
 	}
 	const id = "monday-mcp"
 	providers := map[string]oauth.Provider{oauth.MondayMCPProvider: {
-		ID: oauth.MondayMCPProvider, AppID: "fixture-app", ClientID: "fixture-client", Scopes: []string{oauth.MondayMCPReadScope},
+		ID: oauth.MondayMCPProvider, AppID: "fixture-app", ClientID: "https://broker.example/oauth/monday.json",
+		MCPAppMode: oauth.MondayCIMDAppMode, TokenEndpointAuthMethod: oauth.PublicClientAuth, PKCE: true,
+		AuthorizationURL: "https://auth.monday.com/oauth2/authorize", TokenURL: "https://auth.monday.com/oauth_ms/oauth/token",
+		RedirectURI: "https://broker.example/v1/oauth/monday_mcp/callback",
+		Resource:    oauth.MondayMCPResource, Scopes: []string{oauth.MondayMCPReadScope},
 	}}
 	qualified := map[string]bool{id: true}
 	for _, items := range [][]Descriptor{BuildDescriptors(runtime, nil, providers), BuildDescriptors(runtime, qualified, nil)} {

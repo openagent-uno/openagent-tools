@@ -143,9 +143,13 @@ func (q QualificationAdmission) validResource() bool {
 	if q.CatalogID != mondayMCPQualificationCatalogID && q.CatalogID != mondayAPIQualificationCatalogID {
 		return q.ResourceID == ""
 	}
-	id, err := strconv.ParseInt(q.ResourceID, 10, 64)
+	return validMondayBoardID(q.ResourceID)
+}
+
+func validMondayBoardID(raw string) bool {
+	id, err := strconv.ParseInt(raw, 10, 64)
 	// monday.com represents board IDs as safe, positive JavaScript integers.
-	return err == nil && id >= 1 && id <= 9_007_199_254_740_991 && strconv.FormatInt(id, 10) == q.ResourceID
+	return err == nil && id >= 1 && id <= 9_007_199_254_740_991 && strconv.FormatInt(id, 10) == raw
 }
 
 func (q QualificationAdmission) permitsConfig(config json.RawMessage) bool {
@@ -172,12 +176,17 @@ func (q QualificationAdmission) permitsArguments(raw json.RawMessage) bool {
 	case asanaAPIQualificationCatalogID, mondayAPIQualificationCatalogID, miroAPIQualificationCatalogID, notionAPIQualificationCatalogID, vercelMCPQualificationCatalogID:
 		return strict(raw, &args) && args != nil && len(args) == 0
 	case mondayMCPQualificationCatalogID:
-		// Match exact decimal JSON against the signed resource. This also rejects
-		// a string, another identifier, a duplicate key, or an extra argument.
-		return q.validResource() && strict(raw, &args) && len(args) == 1 && string(args["board_id"]) == q.ResourceID
+		return mondayBoardArgumentsMatch(raw, q.ResourceID)
 	default:
 		return true
 	}
+}
+
+// Match exact decimal JSON against the authorized resource. Strings,
+// duplicate keys and other arguments are rejected.
+func mondayBoardArgumentsMatch(raw json.RawMessage, board string) bool {
+	var args map[string]json.RawMessage
+	return validMondayBoardID(board) && strict(raw, &args) && len(args) == 1 && string(args["board_id"]) == board
 }
 
 func qualificationHash(q QualificationAdmission) string {

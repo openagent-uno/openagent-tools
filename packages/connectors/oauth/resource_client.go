@@ -39,6 +39,8 @@ const (
 	MondayMCPReadScope        = MondayBoardsReadScope
 	MondayMCPResource         = "https://mcp.monday.com/mcp"
 	MondayStaticAppMode       = "static"
+	MondayCIMDAppMode         = "cimd"
+	MondayMCPIssuer           = "https://auth.monday.com/mcp"
 	MondayStaticIssuer        = "https://auth.monday.com"
 	MondayStaticRevocationURL = MondayStaticIssuer + "/oauth_ms/oauth/revoke"
 	AtlassianMCPReadScope     = "read:jira:agent-interface"
@@ -183,6 +185,11 @@ func (p Provider) IsMondayStaticApp() bool {
 	return p.ID == MondayMCPProvider && p.MCPAppMode == MondayStaticAppMode
 }
 
+// IsMondayCIMDApp identifies the public metadata-document client for Monday MCP.
+func (p Provider) IsMondayCIMDApp() bool {
+	return p.ID == MondayMCPProvider && p.MCPAppMode == MondayCIMDAppMode
+}
+
 // IsMondayOAuth21App identifies the Developer Center profiles with the
 // documented issuer callback and whole-grant revocation contract.
 func (p Provider) IsMondayOAuth21App() bool {
@@ -233,12 +240,18 @@ func validOAuthClient(p Provider, scopes []string) bool {
 			p.RevocationURL == NotionAPIOAuthRevoke && p.RevocationEndpointAuthMethod == clientSecretBasic
 	}
 	profile, reviewed := resourceOAuthClient(p.ID)
-	if p.MCPAppMode != "" {
-		if !p.IsMondayStaticApp() {
-			return false
-		}
+	switch {
+	case p.IsMondayStaticApp():
 		profile.resource = ""
 		profile.revocationURL = MondayStaticRevocationURL
+	case p.IsMondayCIMDApp():
+		if p.RevocationEndpointAuthMethod != "" {
+			return false
+		}
+		profile.authMethod = PublicClientAuth
+		profile.metadataClientID = true
+	case p.MCPAppMode != "":
+		return false
 	}
 	if !reviewed {
 		return p.TokenEndpointAuthMethod == "" && p.Resource == ""
@@ -256,8 +269,11 @@ func (profile resourceClientProfile) validClientID(p Provider) bool {
 	}
 	metadata, metadataOK := cleanMetadataURL(p.ClientID)
 	callback, callbackOK := cleanMetadataURL(p.RedirectURI)
-	return metadataOK && callbackOK && metadata.Host == callback.Host && metadata.Path != callback.Path &&
-		callback.Path == "/v1/oauth/"+p.ID+"/callback"
+	if !metadataOK || !callbackOK || metadata.Host != callback.Host || metadata.Path == callback.Path ||
+		callback.Path != "/v1/oauth/"+p.ID+"/callback" {
+		return false
+	}
+	return !p.IsMondayCIMDApp() || metadata.Port() == "" || metadata.Port() == "443"
 }
 
 func cleanMetadataURL(raw string) (*url.URL, bool) {

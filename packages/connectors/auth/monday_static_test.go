@@ -59,3 +59,51 @@ func TestMondayStaticAppChecksCallbackIssuerAndStateShape(t *testing.T) {
 		t.Fatal("documented denial callback no longer cancels the transaction")
 	}
 }
+
+func TestMondayCIMDBindingCannotReuseOrReplaceAConfidentialClientGrant(t *testing.T) {
+	f, _, installation := newCentralFixture(t)
+	provider := oauth.Provider{ID: oauth.MondayMCPProvider, AppID: "fixture-app", ClientID: "opaque-client",
+		Scopes: []string{oauth.MondayMCPReadScope}, TokenEndpointAuthMethod: "client_secret_post"}
+	f.server.Providers[provider.ID] = provider
+	legacy := oauth.Token{AppID: provider.AppID, AccessToken: "legacy-access", RefreshToken: "legacy-refresh", Scopes: provider.Scopes}
+	if err := f.server.bindToken(installation.ID, provider.ID, legacy); err != nil {
+		t.Fatal(err)
+	}
+	admit := func(token oauth.Token, allowed bool) {
+		t.Helper()
+		err := f.server.WithCentralToken(installation, oauth.MondayMCPProvider, token, func() error { return nil })
+		if (err == nil) != allowed {
+			t.Fatalf("unexpected Central grant admission: %v", err)
+		}
+	}
+	admit(legacy, true)
+
+	metadata := provider
+	metadata.ClientID = "https://broker.example/oauth/monday.json"
+	metadata.MCPAppMode = oauth.MondayCIMDAppMode
+	metadata.TokenEndpointAuthMethod = oauth.PublicClientAuth
+	f.server.Providers[provider.ID] = metadata
+	admit(legacy, false)
+	if _, err := f.server.RefreshCentral(t.Context(), installation, provider.ID, legacy); err != ErrDenied {
+		t.Fatalf("legacy refresh under a new mode must fail before provider IO: %v", err)
+	}
+
+	current := oauth.Token{AppID: provider.AppID, AccessToken: "metadata-access", RefreshToken: "metadata-refresh", Scopes: provider.Scopes}
+	if err := f.server.Store.update(func(state *State) error {
+		binding := TokenBinding{Installation: installation.ID, Provider: provider.ID, AppID: current.AppID,
+			Scopes: current.Scopes, GrantID: "metadata-grant", MetadataClientID: metadata.ClientID}
+		return f.server.bindTokenInState(state, binding, current, true)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	admit(current, true)
+
+	changed := metadata
+	changed.ClientID = "https://broker.example/oauth/monday-v2.json"
+	f.server.Providers[provider.ID] = changed
+	admit(current, false)
+
+	f.server.Providers[provider.ID] = provider
+	admit(current, false)
+	admit(legacy, true)
+}

@@ -17,13 +17,14 @@ type State struct {
 	Events        map[string]*Event       `json:"events"`
 }
 type TokenBinding struct {
-	Installation string   `json:"installation"`
-	Provider     string   `json:"provider"`
-	AppID        string   `json:"app_id"`
-	ExternalID   string   `json:"external_id,omitempty"`
-	Scopes       []string `json:"scopes"`
-	GrantID      string   `json:"grant_id,omitempty"`
-	Revoked      bool     `json:"revoked,omitempty"`
+	Installation     string   `json:"installation"`
+	Provider         string   `json:"provider"`
+	AppID            string   `json:"app_id"`
+	ExternalID       string   `json:"external_id,omitempty"`
+	MetadataClientID string   `json:"metadata_client_id,omitempty"`
+	Scopes           []string `json:"scopes"`
+	GrantID          string   `json:"grant_id,omitempty"`
+	Revoked          bool     `json:"revoked,omitempty"`
 }
 type Group struct {
 	CredentialDigest                  string            `json:"credential_digest"`

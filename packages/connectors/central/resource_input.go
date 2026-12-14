@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/openagent-uno/openagent-tools/packages/connectors"
 	"github.com/openagent-uno/openagent-tools/packages/connectors/auth"
 	"github.com/openagent-uno/openagent-tools/packages/connectors/domain"
 	"github.com/openagent-uno/openagent-tools/packages/connectors/oauth"
@@ -27,11 +28,34 @@ const (
 var publicResourceKeys = map[string]string{
 	airtableMCPQualificationCatalogID: "base_id",
 	linearMCPQualificationCatalogID:   "issue_id",
+	mondayMCPQualificationCatalogID:   "board_id",
 }
 
 func publicResourceProviderAllowed(catalogID string, providers map[string]oauth.Provider) bool {
+	provider := providers[qualificationProfiles[catalogID].provider]
+	if catalogID == mondayMCPQualificationCatalogID && !provider.IsMondayCIMDApp() {
+		return false
+	}
 	return publicResourceKeys[catalogID] != "" && qualificationProviderAllowed(catalogID, providers) &&
-		(oauth.Engine{}).ValidateConfiguration(providers[qualificationProfiles[catalogID].provider]) == nil
+		(oauth.Engine{}).ValidateConfiguration(provider) == nil
+}
+
+func mondayBoardFromConfig(config json.RawMessage) string {
+	var row struct {
+		BoardID string `json:"board_id"`
+	}
+	if !strict(config, &row) || !validMondayBoardID(row.BoardID) {
+		return ""
+	}
+	return row.BoardID
+}
+
+func validPublicResourceConfig(d Descriptor, config json.RawMessage) bool {
+	if d.Item.ID == mondayMCPQualificationCatalogID {
+		return mondayBoardFromConfig(config) != ""
+	}
+	validate := connectors.PrivateQualificationConfigValidator(d.Item.Provider)
+	return validate != nil && validate(config)
 }
 
 // ResourceInput describes one host-approved resource identifier at enrollment.

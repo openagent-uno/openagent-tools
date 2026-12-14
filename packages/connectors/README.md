@@ -412,7 +412,8 @@ The current source tests use synthetic OAuth exchanges only.
 
 | Provider | OAuth client authentication | Resource | Requested scope |
 | --- | --- | --- | --- |
-| `monday_mcp` | `client_secret_post` | `https://mcp.monday.com/mcp` | `boards:read` |
+| `monday_mcp` CIMD | `none` | `https://mcp.monday.com/mcp` | `boards:read` |
+| `monday_mcp` DCR | `client_secret_post` | `https://mcp.monday.com/mcp` | `boards:read` |
 | `miro_mcp` | `client_secret_basic` | `https://mcp.miro.com/` | `boards:read` |
 | `airtable_mcp` | `none` | `https://mcp.airtable.com` | `schema.bases:read` (private trial) |
 | `atlassian_mcp` | `none` | `https://mcp.atlassian.com/v2/mcp` | `read:jira:agent-interface` |
@@ -431,7 +432,9 @@ It limits the provider request to structural information and returns only
 that board's name, groups and column definitions. The fixture follows the
 [published tool contract](https://developer.monday.com/api-reference/docs/get-board-info)
 and [first-party result shape](https://github.com/mondaycom/mcp/blob/0c15708699306be0fc38bf6edaf461869c0135f3/packages/agent-toolkit/src/core/tools/platform-api-tools/get-board-info/helpers.ts).
-The central catalog keeps the entry unavailable until qualification.
+The central catalog keeps the entry unavailable until qualification. For
+external accounts use the [CIMD enrollment profile](central/README.md#mondaycom-mcp-enrollment-for-external-accounts).
+Confidential client profiles retain private qualification.
 
 The [`airtable-mcp` private trial](central/README.md#private-airtable-mcp-qualification)
 binds one base and calls `list_tables_for_base` on the fixed `/mcp` endpoint.

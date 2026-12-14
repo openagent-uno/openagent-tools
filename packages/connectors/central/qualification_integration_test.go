@@ -75,6 +75,11 @@ func newQualificationFixture(t *testing.T) *qualificationFixture {
 
 func newQualificationFixtureWithProvider(t *testing.T, additional func(base, root string) oauth.Provider) *qualificationFixture {
 	t.Helper()
+	return newQualificationFixtureAtOrigin(t, "", additional)
+}
+
+func newQualificationFixtureAtOrigin(t *testing.T, origin string, additional func(base, root string) oauth.Provider) *qualificationFixture {
+	t.Helper()
 	root := t.TempDir()
 	f := &qualificationFixture{stateDir: filepath.Join(root, "state"), wire: &centralOAuthWireGuard{}}
 	f.clock.Store(time.Now().UTC().UnixNano())
@@ -86,9 +91,13 @@ func newQualificationFixtureWithProvider(t *testing.T, additional func(base, roo
 		t.Fatal(err)
 	}
 	f.http = httptest.NewUnstartedServer(nil)
-	base := "https://" + f.http.Listener.Addr().String()
+	listener := f.http.Listener.Addr().String()
+	base := "https://" + listener
+	if origin != "" {
+		base = origin
+	}
 	provider := oauth.Provider{ID: "gmail", AppID: "fixture-google-app", ClientID: "fixture-client", SecretFile: secret,
-		AuthorizationURL: base + "/provider/authorize", TokenURL: base + "/provider/token", RedirectURI: base + "/v1/oauth/gmail/callback",
+		AuthorizationURL: base + "/provider/authorize", TokenURL: "https://" + listener + "/provider/token", RedirectURI: base + "/v1/oauth/gmail/callback",
 		Scopes: []string{gmailReadScope, gmailComposeScope}, PKCE: true}
 	store, err := auth.NewStore(filepath.Join(f.stateDir, "metadata.json"))
 	if err != nil {
@@ -162,6 +171,17 @@ func newQualificationFixtureWithProvider(t *testing.T, additional func(base, roo
 	providerClient := f.http.Client()
 	broker.Engine.Client = providerClient
 	f.wire.transport = providerClient.Transport
+	if origin != "" {
+		f.wire.transport = qualificationRoundTrip(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Scheme+"://"+req.URL.Host != origin {
+				return nil, errors.New("unexpected qualification fixture destination")
+			}
+			local := req.Clone(req.Context())
+			local.Host = req.URL.Host
+			local.URL.Host = listener
+			return providerClient.Transport.RoundTrip(local)
+		})
+	}
 	identity, err := auth.NewIdentity("qualification-host", "Qualification fixture host")
 	if err != nil {
 		t.Fatal(err)
@@ -218,6 +238,28 @@ func (f *qualificationFixture) approveProvider(t *testing.T, c Connection, provi
 
 func (f *qualificationFixture) approveProviderWithCallback(t *testing.T, c Connection, provider oauth.Provider, scope string, complete func(url.Values)) {
 	t.Helper()
+	link := f.providerAuthorization(t, c, provider, scope)
+	callbackQuery := url.Values{"state": {link.Query().Get("state")}, "code": {"fixture-code"}}
+	if provider.IsMondayOAuth21App() {
+		callbackQuery.Set("status", "success")
+		callbackQuery.Set("iss", oauth.MondayStaticIssuer)
+	}
+	if complete != nil {
+		complete(callbackQuery)
+	}
+	callback, err := f.client.HTTP.Get(provider.RedirectURI + "?" + callbackQuery.Encode())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.Copy(io.Discard, callback.Body)
+	_ = callback.Body.Close()
+	if callback.StatusCode != 200 {
+		t.Fatal("normal provider callback rejected")
+	}
+}
+
+func (f *qualificationFixture) providerAuthorization(t *testing.T, c Connection, provider oauth.Provider, scope string) *url.URL {
+	t.Helper()
 	page, err := f.client.HTTP.Get(c.AuthorizationURL)
 	if err != nil {
 		t.Fatal(err)
@@ -230,7 +272,7 @@ func (f *qualificationFixture) approveProviderWithCallback(t *testing.T, c Conne
 	cookie := page.Cookies()[0]
 	req, _ := http.NewRequest(http.MethodPost, c.AuthorizationURL, strings.NewReader(url.Values{"csrf": {cookie.Value}}.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Origin", f.http.URL)
+	req.Header.Set("Origin", f.config.Auth.Origin)
 	req.AddCookie(cookie)
 	response, err := f.client.HTTP.Do(req)
 	if err != nil {
@@ -251,23 +293,7 @@ func (f *qualificationFixture) approveProviderWithCallback(t *testing.T, c Conne
 	if link.Query().Has("resource") != (provider.Resource != "") || link.Query().Get("resource") != provider.Resource {
 		t.Fatal("OAuth endpoint received an unexpected resource parameter")
 	}
-	callbackQuery := url.Values{"state": {link.Query().Get("state")}, "code": {"fixture-code"}}
-	if provider.IsMondayOAuth21App() {
-		callbackQuery.Set("status", "success")
-		callbackQuery.Set("iss", oauth.MondayStaticIssuer)
-	}
-	if complete != nil {
-		complete(callbackQuery)
-	}
-	callback, err := f.client.HTTP.Get(provider.RedirectURI + "?" + callbackQuery.Encode())
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _ = io.Copy(io.Discard, callback.Body)
-	_ = callback.Body.Close()
-	if callback.StatusCode != 200 {
-		t.Fatal("normal provider callback rejected")
-	}
+	return link
 }
 
 func (f *qualificationFixture) connect(t *testing.T) Connection {

@@ -953,6 +953,48 @@ a distributed app in the selected monday.com accounts.
 · [Boards API](https://developer.monday.com/api-reference/reference/boards)
 · [App distribution](https://developer.monday.com/apps/docs/install-and-share-your-apps)
 
+### monday.com MCP enrollment for external accounts
+
+The `mcp_app_mode: "cimd"` profile uses the existing `monday-mcp` adapter.
+Host a Client ID Metadata Document on the broker's HTTPS origin, at a stable
+non-root URL with the default port and no query or fragment. Use that URL as
+`client_id`. The document declares the exact
+`/v1/oauth/monday_mcp/callback` URL, authorization-code and refresh-token
+grants, the code response type and public token endpoint authentication
+`none`. Set a distinct logical `app_id` for this client. The broker uses
+PKCE S256 with the discovered authorization and token URLs
+`https://auth.monday.com/oauth2/authorize` and
+`https://auth.monday.com/oauth_ms/oauth/token`. Pin the resource
+`https://mcp.monday.com/mcp`, the exact `boards:read` grant, and the
+unique callback issuer `https://auth.monday.com/mcp`. Leave the secret
+and revocation fields unset. The host serves its own public metadata
+document. [Metadata document and discovery](https://developer.monday.com/api-reference/docs/mcp-dynamic-client-registration).
+
+Catalog availability requires an operator-qualified public descriptor and a
+signed resource selector with `key: "board_id"`. The host supplies one
+positive decimal board ID as a string in connection configuration. Each tool
+call must carry the same board as an integer. The Central client and recipient
+own the resulting handle, and any access to the provider still uses that user's
+grant. Private qualifications can also use the CIMD profile with their existing
+board admission.
+
+The provider owns the customer tenant's approval. While it is pending, the
+broker receives no code and keeps the connection pending. The user starts a
+fresh authorization after the tenant admin approves the client and its redirect
+URI. During early access, provider-issued access may last up to 24 hours after
+admin revocation. Central checks renewal at expiry or on an explicit refresh.
+A definitive OAuth `invalid_grant` on refresh retires the exact local
+binding and clears its tokens. Other grants remain available. A transient
+failure leaves the binding intact. Local disconnect stops execution immediately
+and reports that this profile has no configured provider revocation endpoint.
+[Approval and revocation](https://developer.monday.com/api-reference/docs/mcp-dynamic-connectors).
+
+The broker binds new CIMD grants to their metadata client identity. Keep any
+deployed confidential clients on their existing configuration and route.
+The two-tenant test uses one broker and synthetic monday.com HTTP responses.
+Independent real customer-tenant approval, consent, read and revocation are
+release qualification steps.
+
 ### Private monday.com MCP qualification
 
 Use a `qualifications` row (or the embedding service's equivalent) for
@@ -978,8 +1020,8 @@ The reviewed OAuth profile uses confidential dynamic registration with
 `client_secret_post`, PKCE S256, the exact `monday_mcp` callback, resource
 `https://mcp.monday.com/mcp` and only the explicit `boards:read` grant. The
 OAuth issuer and MCP resource use distinct hosts. A missing or broader token
-scope is rejected before any tool request. Ordinary public enrollment remains
-closed for both app modes.
+scope is rejected before any tool request. These confidential client modes
+use private qualifications.
 
 For a monday.com Developer Center app created with its own OAuth 2.1
 credentials, explicitly set `mcp_app_mode: "static"` on the `monday_mcp`
@@ -1010,7 +1052,8 @@ token. For the explicit Central disconnect, also configure
 `DisconnectProvider`. Central verifies the bound refresh token, closes
 the local binding and fences the related grant before sending the single
 provider request. Its confirmed status records the acknowledgement. This
-configuration is unavailable for DCR. [monday.com revocation](https://developer.monday.com/apps/docs/oauth-2-1)
+configuration is unavailable for an MCP metadata-document client or DCR.
+[monday.com revocation](https://developer.monday.com/apps/docs/oauth-2-1)
 
 Use `QualificationCatalogFor` with the authenticated recipient, then
 `Create` on the signed contract with the qualification ID and the single

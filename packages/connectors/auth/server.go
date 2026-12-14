@@ -563,13 +563,18 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case oauth.VercelMCPProvider:
-		var err error
-		q, err = url.ParseQuery(r.URL.RawQuery)
-		if err != nil || !validOAuthCallbackIssuer(q, oauth.VercelMCPIssuer) ||
-			(q.Has("error") && (!slices.Equal(q["error"], []string{"access_denied"}) || q.Has("code"))) ||
-			(!q.Has("error") && (len(q["code"]) != 1 || q.Get("code") == "")) {
+		var ok bool
+		if q, ok = resourceIssuerCallback(r.URL.RawQuery, oauth.VercelMCPIssuer); !ok {
 			fail(w, 400, "invalid_oauth_state")
 			return
+		}
+	case oauth.MondayMCPProvider:
+		if s.Providers[provider].IsMondayCIMDApp() {
+			var ok bool
+			if q, ok = resourceIssuerCallback(r.URL.RawQuery, oauth.MondayMCPIssuer); !ok {
+				fail(w, 400, "invalid_oauth_state")
+				return
+			}
 		}
 	case oauth.AirtableMCPProvider:
 		var err error
@@ -629,6 +634,17 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = io.WriteString(w, `<!doctype html><meta charset="utf-8"><title>OpenAgent connector</title><h1>`+heading+`</h1><p>Return to your application. You can close this window.</p>`)
+}
+
+func resourceIssuerCallback(raw, issuer string) (url.Values, bool) {
+	query, err := url.ParseQuery(raw)
+	if err != nil || !validOAuthCallbackIssuer(query, issuer) {
+		return nil, false
+	}
+	if query.Has("error") {
+		return query, slices.Equal(query["error"], []string{"access_denied"}) && !query.Has("code")
+	}
+	return query, len(query["code"]) == 1 && query.Get("code") != ""
 }
 
 func validOAuthCallbackIssuer(query url.Values, issuer string) bool {
@@ -870,6 +886,10 @@ func (s *Server) refresh(w http.ResponseWriter, r *http.Request, installation In
 		fail(w, 403, "qa_provider_not_admitted")
 		return
 	}
+	if p.IsMondayCIMDApp() {
+		fail(w, 403, "authorization_unavailable")
+		return
+	}
 	id, operation := "", randomID()
 	var binding TokenBinding
 	if p.ID == "shopify" {
@@ -889,7 +909,7 @@ func (s *Server) refresh(w http.ResponseWriter, r *http.Request, installation In
 	if p.ID != "shopify" {
 		var found bool
 		binding, found = s.Store.snapshot().TokenBindings[s.tokenHash(p.AppID, p.ID, input.RefreshToken)]
-		if !found || binding.Revoked || binding.Installation != installation.ID || binding.Provider != p.ID || binding.ExternalID != input.Shop || !sameScopes(binding.Scopes, input.Scopes) {
+		if !found || binding.Revoked || binding.Installation != installation.ID || binding.Provider != p.ID || binding.ExternalID != input.Shop || binding.MetadataClientID != "" || !sameScopes(binding.Scopes, input.Scopes) {
 			if p.ID == "slack_import" && s.QAEnrollmentEnabled() {
 				log.Print("connector_oauth_refresh_failed provider=slack_import stage=binding reason=token_binding provider_error=none")
 			}
@@ -1437,7 +1457,7 @@ func (s *Server) bindToken(installation, provider string, token oauth.Token) err
 }
 
 func sameGrant(a, b TokenBinding) bool {
-	if a.Installation != b.Installation || a.Provider != b.Provider || a.AppID != b.AppID || a.ExternalID != b.ExternalID {
+	if a.Installation != b.Installation || a.Provider != b.Provider || a.AppID != b.AppID || a.ExternalID != b.ExternalID || a.MetadataClientID != b.MetadataClientID {
 		return false
 	}
 	// Legacy metadata did not distinguish grants; invalidate its bindings for
@@ -1456,7 +1476,7 @@ func (s *Server) bindTokenInState(state *State, binding TokenBinding, token oaut
 		}
 		hash := s.tokenHash(token.AppID, binding.Provider, raw)
 		if old, exists := state.TokenBindings[hash]; exists {
-			if old.Revoked || old.Installation != binding.Installation || old.Provider != binding.Provider || old.AppID != binding.AppID || old.ExternalID != binding.ExternalID ||
+			if old.Revoked || old.Installation != binding.Installation || old.Provider != binding.Provider || old.AppID != binding.AppID || old.ExternalID != binding.ExternalID || old.MetadataClientID != binding.MetadataClientID ||
 				freshConsent && !sameScopes(old.Scopes, binding.Scopes) || !freshConsent && !scopeSubset(binding.Scopes, old.Scopes) {
 				return ErrDenied
 			}

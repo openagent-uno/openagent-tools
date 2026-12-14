@@ -25,6 +25,10 @@ import (
 
 var ErrAuthentication = errors.New("provider authentication failed")
 
+// ErrGrantReauthorizationRequired means the reviewed provider explicitly
+// rejected renewal of the existing OAuth grant.
+var ErrGrantReauthorizationRequired = errors.New("OAuth grant requires reauthorization")
+
 const GoogleCalendarListScope = "https://www.googleapis.com/auth/calendar.calendarlist.readonly"
 const GoogleCalendarEventsScope = "https://www.googleapis.com/auth/calendar.events"
 const GoogleCalendarMCPProvider = "google_calendar_mcp"
@@ -600,6 +604,13 @@ func (e Engine) request(ctx context.Context, p Provider, shop string, fields url
 		postizCode = postizExchangeProviderCode(b)
 	}
 	if res.StatusCode != 200 {
+		if p.IsMondayCIMDApp() && previous != "" && res.StatusCode == http.StatusBadRequest && len(b) <= 1<<20 && validAPIOnlyOAuthJSON(b) {
+			var denial map[string]json.RawMessage
+			var code string
+			if json.Unmarshal(b, &denial) == nil && json.Unmarshal(denial["error"], &code) == nil && code == "invalid_grant" {
+				return Token{}, ErrGrantReauthorizationRequired
+			}
+		}
 		if microsoftProvider(p.ID) && fields.Get("grant_type") == "authorization_code" {
 			return Token{}, microsoftExchangeFailure("response", "http_status", microsoftExchangeProviderCode(b))
 		}
@@ -722,6 +733,11 @@ func (e Engine) request(ctx context.Context, p Provider, shop string, fields url
 	if googleWorkspaceMCPProvider(p.ID) && (!strings.EqualFold(wire.TokenType, "bearer") || wire.ExpiresIn <= 0 ||
 		(previous == "" && (wire.Scope == "" || wire.RefreshToken == ""))) {
 		return Token{}, failure("token", "workspace_mcp_grant")
+	}
+	// During early access the provider rechecks tenant approval on refresh.
+	// Retain only separated credentials with the documented lifetime bound.
+	if p.IsMondayCIMDApp() && (wire.ExpiresIn > int64(24*time.Hour/time.Second) || wire.RefreshToken == wire.AccessToken || previous == wire.AccessToken) {
+		return Token{}, failure("token", "monday_cimd_grant")
 	}
 	if p.ID == MondayAPIProvider && (wire.RefreshToken == "" || wire.RefreshToken == previous || wire.RefreshToken == wire.AccessToken) {
 		return Token{}, failure("token", "monday_api_refresh")
