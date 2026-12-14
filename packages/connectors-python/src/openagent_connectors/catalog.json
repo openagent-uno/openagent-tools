@@ -206,6 +206,22 @@
       "unavailableReason": "Central execution requires a qualified service."
     },
     {
+      "id": "nws",
+      "name": "National Weather Service",
+      "description": "Read the latest reported conditions and observation time for a public US weather station. Data from api.weather.gov.",
+      "category": "Data",
+      "auth": "none",
+      "icon": "cloud",
+      "capability": "files",
+      "provider": "nws",
+      "readTools": [
+        "files.nws.observations.get_latest"
+      ],
+      "agentTools": [],
+      "available": false,
+      "unavailableReason": "Central execution requires a qualified service."
+    },
+    {
       "id": "exa",
       "name": "Exa",
       "description": "Search the public web and fetch page content through Exa's keyless MCP service. Provider free-use limits apply.",

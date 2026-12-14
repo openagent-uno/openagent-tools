@@ -104,6 +104,21 @@ WSV publishes these unverified data under the Data Licence Germany Zero 2.0.
 [WSV data terms](https://pegelonline.wsv.de/webservice/ueberblick),
 [licence text](https://www.govdata.de/dl-de/zero-2-0).
 
+## National Weather Service station observation candidate
+
+`nws` has auth mode `none` and starts unavailable. A Central service can
+qualify it after checking HTTPS access to `api.weather.gov`. The operation
+`files.nws.observations.get_latest` reads one public station by uppercase ID
+with the fixed `/stations/{station_id}/observations/latest` path.
+
+The result gives the station ID, source URL, reported time in UTC and available
+conditions, temperature in Celsius, humidity percentage and wind speed in
+kilometres per hour. The response must identify the requested station, and
+quantities with missing values or unrecognized units are omitted. The
+adapter identifies OpenAgent in its User-Agent and uses a bounded request
+with redirects disabled. [NWS API documentation](https://www.weather.gov/documentation/services-web-api)
+· [NWS data use notice](https://www.weather.gov/disclaimer).
+
 ## Google Workspace MCP read-only adapters
 
 The separate `google-drive-mcp` entry exposes title search and metadata by
