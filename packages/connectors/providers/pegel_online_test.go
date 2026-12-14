@@ -125,15 +125,14 @@ func TestPegelOnlineFailsClosedForUnusableResponsesWithoutRetry(t *testing.T) {
 	}
 }
 
-func TestPegelOnlineDefaultTransportFollowsNoRedirectAndIsNotInBuiltinCatalog(t *testing.T) {
+func TestPegelOnlineTransportFollowsNoRedirect(t *testing.T) {
 	adapter := NewPegelOnlineAdapter()
 	client := adapter.doer.(*http.Client)
 	if client.Transport.(*http.Transport).Proxy != nil || client.CheckRedirect(nil, nil) != http.ErrUseLastResponse {
 		t.Fatal("default WSV transport must reject redirects and implicit proxies")
 	}
-	for _, compiled := range Catalog() {
-		if compiled.Provider() == adapter.Provider() {
-			t.Fatal("the explicit candidate leaked into the built-in provider catalog")
-		}
+	injected := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return nil }}
+	if newPegelOnlineAdapter(injected).doer.(*http.Client).CheckRedirect(nil, nil) != http.ErrUseLastResponse {
+		t.Fatal("injected HTTP client enabled redirects for PEGELONLINE")
 	}
 }

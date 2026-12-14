@@ -14,7 +14,7 @@ private profiles for Airtable, Atlassian Rovo and Notion, and refresh-token
 revocation for static monday.com clients. Linear MCP stays unavailable by
 default and keeps the existing Linear token connector intact. See the [Central
 enrollment and qualification contracts](central/README.md).
-The source catalog contains 128 official entries plus Custom MCP. Host adoption,
+The source catalog contains 129 official entries plus Custom MCP. Host adoption,
 live provider tests and public activation each require their own verification.
 
 SDK 0.1.22 adds opt-in Airtable MCP table and field metadata
@@ -78,11 +78,12 @@ Version 0.1.3 is a Postiz protocol correction: its registered app determines the
 
 ## PEGELONLINE water level candidate
 
-`providers.NewPegelOnlineAdapter()` creates an anonymous, host-owned adapter for
-the public WSV water-level series. A host can explicitly include it in
-`NewRuntimeWithCatalog` with a reviewed `pegel-online` entry, provider
-`pegel_online`, capability `files`, and auth mode `none`. The built-in catalog
-does not advertise the candidate.
+The SDK lists `pegel-online` as unavailable by default. An isolated Central
+service can admit it with `qualified_catalog_ids: ["pegel-online"]` after
+verifying outbound access to WSV. The signed descriptor keeps the same
+contract hash when availability changes. Enrollment uses auth mode `none`
+and applies the normal installation, recipient and connection checks.
+Hosts can also construct the adapter directly with `providers.NewPegelOnlineAdapter()`.
 
 The single read `files.pegel_online.water_level.get` takes `station_id`, a
 hyphenated public station UUID. One GET to WSV's fixed `W.json` path requests
