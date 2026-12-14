@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/openagent-uno/openagent-tools/packages/connectors/domain"
+	"github.com/openagent-uno/openagent-tools/packages/connectors/oauth"
 	"github.com/openagent-uno/openagent-tools/packages/connectors/providers"
 )
 
@@ -118,6 +120,12 @@ func (r *Runtime) Tools(binding Binding) ([]domain.Operation, error) {
 		for _, tool := range item.AgentTools {
 			allowed[tool] = true
 		}
+	}
+	// A Todoist project grant is host-bound. It never inherits the manual
+	// token profile's account-wide list operations.
+	if item.ID == oauth.TodoistProvider && slices.Equal(binding.Connection.Scopes, []string{oauth.TodoistReadScope}) &&
+		providers.BoundTodoistProject(binding.Connection.Config) != "" {
+		allowed = map[string]bool{providers.TodoistProjectOperation: true}
 	}
 	tools := []domain.Operation{}
 	for _, tool := range adapter.Operations() {

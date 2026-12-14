@@ -20,6 +20,7 @@ import (
 
 	"github.com/openagent-uno/openagent-tools/packages/connectors/definitions"
 	"github.com/openagent-uno/openagent-tools/packages/connectors/domain"
+	"github.com/openagent-uno/openagent-tools/packages/connectors/oauth"
 )
 
 type reviewedAuthentication struct {
@@ -195,6 +196,10 @@ func reviewedBatchAdapters(doer HTTPDoer) ([]domain.Adapter, error) {
 		a, e := newReviewedBatchAdapter(def, doer)
 		if e != nil {
 			return nil, e
+		}
+		if a.Provider() == oauth.TodoistProvider {
+			out = append(out, &todoistAdapter{a})
+			continue
 		}
 		out = append(out, a)
 	}

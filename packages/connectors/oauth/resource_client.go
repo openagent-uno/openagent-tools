@@ -192,12 +192,15 @@ func (p Provider) IsMondayOAuth21App() bool {
 // RequiresPrivateQualification covers resource-bound clients and the
 // reviewed Monday apps that do not send an OAuth resource indicator.
 func (p Provider) RequiresPrivateQualification() bool {
-	return p.Resource != "" || p.IsMondayOAuth21App() || p.ID == NotionAPIProvider || p.ID == MiroAPIProvider || p.ID == AsanaAPIProvider
+	return p.Resource != "" || p.IsMondayOAuth21App() || p.ID == NotionAPIProvider || p.ID == MiroAPIProvider || p.ID == AsanaAPIProvider || p.ID == TodoistProvider
 }
 
 // SupportsGrantRevocation requires explicit evidence at the revocation
 // endpoint. The exchange authentication method alone is insufficient.
 func SupportsGrantRevocation(p Provider) bool {
+	if p.ID == TodoistProvider {
+		return p.AppID != "" && validTodoistClient(p, p.Scopes)
+	}
 	if p.ID == AsanaAPIProvider {
 		return p.RevocationURL == AsanaAPIRevoke && p.RevocationEndpointAuthMethod == clientSecretPost &&
 			validOAuthClient(p, p.Scopes) && p.AppID != "" && len(p.ClientID) <= 1024 && validAPIOnlyToken(p.ClientID)
@@ -219,6 +222,9 @@ func SupportsGrantRevocation(p Provider) bool {
 }
 
 func validOAuthClient(p Provider, scopes []string) bool {
+	if p.ID == TodoistProvider {
+		return validTodoistClient(p, scopes)
+	}
 	if p.ID == MiroAPIProvider {
 		return p.TokenEndpointAuthMethod == clientSecretPost && p.SecretFile != "" && !p.PKCE &&
 			p.MCPAppMode == "" && p.Resource == "" && len(p.Scopes) == 1 && p.Scopes[0] == MiroAPIBoardsScope &&
@@ -270,6 +276,9 @@ func cleanMetadataURL(raw string) (*url.URL, bool) {
 }
 
 func strictOAuthProvider(id string) bool {
+	if id == TodoistProvider {
+		return true
+	}
 	_, reviewed := resourceOAuthClient(id)
 	return reviewed || apiOnlyWorkspaceProvider(id) || id == NotionAPIProvider || id == MiroAPIProvider
 }

@@ -83,6 +83,8 @@ var qualificationProfiles = map[string]qualificationProfile{
 		[]string{oauth.AtlassianMCPReadScope}, "files.atlassian_mcp.issues.get"),
 	asanaAPIQualificationCatalogID: readQualification(oauth.AsanaAPIProvider, "asana", domain.Files,
 		[]string{oauth.AsanaAPITasksScope}, "files.asana_api.tasks.get"),
+	oauth.TodoistProvider: readQualification(oauth.TodoistProvider, "", domain.Files,
+		[]string{oauth.TodoistReadScope}, providers.TodoistProjectOperation),
 	miroAPIQualificationCatalogID: readQualification(oauth.MiroAPIProvider, oauth.MiroMCPProvider, domain.Files,
 		[]string{oauth.MiroAPIBoardsScope}, "files.miro_api.boards.get"),
 	notionAPIQualificationCatalogID: readQualification(oauth.NotionAPIProvider, "notion", domain.Files,
@@ -128,6 +130,9 @@ func validQualification(q QualificationAdmission) bool {
 }
 
 func (q QualificationAdmission) validResource() bool {
+	if q.CatalogID == oauth.TodoistProvider {
+		return providers.ValidTodoistProjectID(q.ResourceID)
+	}
 	if q.CatalogID == asanaAPIQualificationCatalogID {
 		return providers.ValidAsanaAPITaskGID(q.ResourceID)
 	}
@@ -155,6 +160,8 @@ func (q QualificationAdmission) permitsConfig(config json.RawMessage) bool {
 		key = "board_id"
 	case notionAPIQualificationCatalogID:
 		key = "page_id"
+	case oauth.TodoistProvider:
+		key = "project_id"
 	case asanaAPIQualificationCatalogID:
 		key = "task_gid"
 	case vercelMCPQualificationCatalogID:
@@ -169,7 +176,7 @@ func (q QualificationAdmission) permitsConfig(config json.RawMessage) bool {
 func (q QualificationAdmission) permitsArguments(raw json.RawMessage) bool {
 	var args map[string]json.RawMessage
 	switch q.CatalogID {
-	case asanaAPIQualificationCatalogID, mondayAPIQualificationCatalogID, miroAPIQualificationCatalogID, notionAPIQualificationCatalogID, vercelMCPQualificationCatalogID:
+	case asanaAPIQualificationCatalogID, mondayAPIQualificationCatalogID, miroAPIQualificationCatalogID, notionAPIQualificationCatalogID, vercelMCPQualificationCatalogID, oauth.TodoistProvider:
 		return strict(raw, &args) && args != nil && len(args) == 0
 	case mondayMCPQualificationCatalogID:
 		// Match exact decimal JSON against the signed resource. This also rejects
@@ -234,7 +241,7 @@ func qualificationProviderAllowed(catalogID string, providers map[string]oauth.P
 		return (mcp.ID == "" || mcp.AppID != p.AppID && mcp.ClientID != p.ClientID) &&
 			oauth.SupportsGrantRevocation(p) && (oauth.Engine{}).ValidateConfiguration(p) == nil
 	}
-	if catalogID == asanaAPIQualificationCatalogID || catalogID == mondayAPIQualificationCatalogID || catalogID == miroAPIQualificationCatalogID {
+	if catalogID == asanaAPIQualificationCatalogID || catalogID == mondayAPIQualificationCatalogID || catalogID == miroAPIQualificationCatalogID || catalogID == oauth.TodoistProvider {
 		return oauth.SupportsGrantRevocation(p) && (oauth.Engine{}).ValidateConfiguration(p) == nil
 	}
 	// Workspace MCP already checks Google OAuth targets in the engine. Apply the

@@ -77,6 +77,15 @@ func BuildDescriptors(runtime *connectors.Runtime, qualified map[string]bool, pr
 	out := []Descriptor{}
 	for _, entry := range connectors.Catalog() {
 		item := entry.Item
+		// Staged OAuth shares the catalog ID, while a qualified manual-token
+		// deployment retains its existing signed contract and connections.
+		todoistTrial := item.ID == oauth.TodoistProvider && !qualified[item.ID] &&
+			qualificationProviderAllowed(item.ID, providerConfigs)
+		if todoistTrial {
+			item.Auth, item.Description = "oauth", "Read the name of one selected Todoist project."
+			item.ReadTools = []string{providers.TodoistProjectOperation}
+			item.SetupURL, item.SetupInstructions = "", ""
+		}
 		operations := []domain.Operation{}
 		allowed := map[string]bool{}
 		for _, name := range append(append([]string{}, item.ReadTools...), item.AgentTools...) {
