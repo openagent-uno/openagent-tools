@@ -58,9 +58,12 @@ type mcpAttributionClaims struct {
 // metadata. The response must contain one text entry with exactly
 // json.Marshal(result.Result.Data), and the same data as structuredContent.
 func (s MCPAttributionSigner) Issue(audience, nonce, registryOrigin string, descriptor Descriptor, connection Connection, request InvokeRequest, result InvocationResult) (string, error) {
+	if len(nonce) != 43 {
+		return "", ErrAttributionUnavailable
+	}
 	challenge, err := base64.RawURLEncoding.Strict().DecodeString(nonce)
 	if len(s.PrivateKey) != ed25519.PrivateKeySize || s.Issuer == "" || !validText(s.Issuer, 128) ||
-		audience == "" || !validText(audience, 128) || len(nonce) != 43 || err != nil || len(challenge) != 32 ||
+		audience == "" || !validText(audience, 128) || err != nil || len(challenge) != 32 ||
 		!validAttributionOrigin(registryOrigin) || !validRecipient(request.Recipient) ||
 		validateConnection(connection, request.Recipient, "", registryOrigin, false) != nil ||
 		connection.Status != "connected" || connection.AuthorizationURL != "" ||

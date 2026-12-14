@@ -229,7 +229,8 @@ validated UTC model times for NOAA. The result JSON and legacy capabilities
 carry the same data. The Python adapter can still run without a host that
 supports this hook. Hosts with a terminal reauthorization hook can also call
 `CentralReadToolSource.reauthorize_result_attributions` to resolve the
-original account, recipient and grant generation again.
+original account, recipient and grant generation again, with a fresh signed
+catalog and the broker's current connection status.
 
 For a trusted Central bridge that returns the read over MCP, the source SDK
 offers the opt-in `central.MCPAttributionSigner` in Go and

@@ -216,7 +216,7 @@ class MCPAttributionVerifier:
              arguments: Mapping[str, Any], context: object) -> dict[str, Any]:
         """Bind the verified proof to the exact local result without serializing it."""
         visible = strip_private_metadata(mcp_result)
-        if (proof is None or proof._owner is not self._owner or not proof._challenge._binding_open or
+        if (proof is None or proof._owner is not self._owner or proof.operation != name or not proof._challenge._binding_open or
                 proof._fingerprint != _fingerprint(arguments, visible)):
             return visible
         proof._challenge._binding_open = False
@@ -237,5 +237,5 @@ class MCPAttributionVerifier:
                         result: Any, context: object) -> bool:
         """Check the same proof and unchanged result when reauthorizing a turn."""
         return (type(result) is _VerifiedMCPResult and result._proof is proof and proof._owner is self._owner and
-                result._identity() is result and result._name == name and result._context is context and
+                result._identity() is result and result._name == proof.operation == name and result._context is context and
                 proof._fingerprint == _fingerprint(arguments, result))

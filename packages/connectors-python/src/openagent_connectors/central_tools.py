@@ -33,6 +33,7 @@ _INTERACTIVE_WORKSPACE_OPERATIONS = {
 }
 _WORKSPACE_ONE_TIME_OPTIONS = {"allow-once": True, "deny-once": False}
 _INVOCATION_STATUSES = frozenset(("pending", "running", "succeeded", "failed", "outcome_unknown"))
+_GRANT_BINDING_FIELDS = ("id", "catalog_id", "contract_sha256", "grant_revision", "recipient")
 
 
 @dataclass(frozen=True, slots=True)
@@ -242,8 +243,7 @@ class CentralReadToolSource(Generic[Context, Definition]):
         if current is None or current.recipient != original.recipient or current.operation != original.operation:
             return False
         connection, initial = current.grant.connection, original.grant.connection
-        fields = ("id", "catalog_id", "contract_sha256", "grant_revision", "recipient")
-        return all(connection[key] == initial[key] for key in fields)
+        return all(connection[key] == initial[key] for key in _GRANT_BINDING_FIELDS)
 
     async def _invoke_interactive(self, name: str, bound: _BoundRead, arguments: Mapping[str, Any],
                                   context: Context) -> CentralInvocation:
@@ -350,6 +350,13 @@ class CentralReadToolSource(Generic[Context, Definition]):
         if source is not None:
             async def still_authorized() -> bool:
                 try:
+                    if not await self._same_grant(name, bound, context, fresh=True):
+                        return False
+                    original = bound.grant.connection
+                    current = await self._client.status(bound.recipient, original["id"])
+                    if (current["status"] != "connected" or bound.operation["name"] not in current["operations"] or
+                            any(current[key] != original[key] for key in _GRANT_BINDING_FIELDS)):
+                        return False
                     return await self._same_grant(name, bound, context)
                 except ConnectorError:
                     return False
