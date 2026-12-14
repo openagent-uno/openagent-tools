@@ -303,6 +303,53 @@ existing SDK callers. Successful results retain the provider data shape.
 Hosts which need writes call the
 management SDK from a separately authorized workflow with a trusted approval ID.
 
+To enable a Workspace form during a live tool call, configure both
+`interactive_operations` and the host's async `request_decision(context,
+prompt)` callback. The supported operations are Sheets values, Tasks lists and
+tasks, and Calendar calendars and events. Each selected operation must already
+be admitted by the current host scope and verified catalog. The normal tool
+source continues to exclude private qualification grants. Calls for operations
+outside the configured set continue using self-mode.
+
+The callback receives an immutable `CentralToolDecisionPrompt` with display
+text, ordered option labels and expiry. It authenticates the respondent in
+the same active execution, renders display strings as plain text and returns
+one explicit `CentralToolDecision` with `action` and `option_index`. Keep the
+callback in the same task so the host can associate it with the authenticated
+call. An allowing selection uses `accept` and its index. A non-allowing choice
+uses `decline`. Closing the form can return `cancel`. Both `decline` and
+`cancel` have no index. If the host disconnects or cannot authenticate the
+answer, close the wait and fail it without returning a choice.
+
+An embedding host using Core's public decision contract can adapt the prompt
+without coupling its tool source to Core:
+
+```python
+async def request_decision(context, prompt):
+    return await request_capability_decision(CapabilityDecisionPrompt(
+        prompt.message,
+        prompt.question,
+        tuple(CapabilityDecisionOption(option.label, option.allows) for option in prompt.options),
+        prompt.expires_at,
+    ))
+
+source = CentralReadToolSource(
+    client,
+    resolve=resolve,
+    definition_factory=ToolDefinition,
+    request_decision=request_decision,
+    interactive_operations={"files.google_sheets_mcp.values.get"},
+)
+```
+
+The host configures Core's authenticated decision service and its
+`tool.decide` permission on that tool. The source rechecks the authorized
+connection, recipient, grant revision and fresh catalog after the wait, then
+submits the decision once for the original invocation. Timeout, task
+cancellation, a changed grant or an uncertain submission stops this execution.
+The form, identifiers and decision remain outside the tool definition and
+model output.
+
 `openagent_connectors.accounts.CentralAccountManager` supplies a read-only
 personal enrollment lifecycle over the host's `AccountStore` implementation.
 Hosts using PostgreSQL can install `openagent-connectors[postgres]` and use

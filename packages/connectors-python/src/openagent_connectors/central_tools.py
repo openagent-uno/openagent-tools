@@ -1,22 +1,37 @@
 """Read-only capability source for host-authorized central connector grants."""
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+import asyncio
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from hashlib import sha256
 import json
 import re
-from typing import Any, Generic, TypeVar
+from typing import Any, Generic, Literal, Protocol, TypeVar
 from uuid import uuid4
 
 from openagent_tool_protocol import ToolResult
 
-from .central import CentralConnection, CentralConnectorClient, CentralOperation, CentralRecipient, admitted_operations
+from .central import (
+    CentralConnection, CentralConnectorClient, CentralElicitationDecision, CentralElicitationForm,
+    CentralInvocation, CentralOperation, CentralRecipient, admitted_operations,
+)
 from .runner import ConnectorError
 
 Context = TypeVar("Context")
 Definition = TypeVar("Definition")
+
+_INTERACTIVE_WORKSPACE_OPERATIONS = {
+    "files.google_sheets_mcp.values.get": ("google-sheets-mcp", "google_sheets_mcp"),
+    "files.google_tasks_mcp.task_lists.list": ("google-tasks-mcp", "google_tasks_mcp"),
+    "files.google_tasks_mcp.tasks.list": ("google-tasks-mcp", "google_tasks_mcp"),
+    "files.google_calendar_mcp.calendars.list": ("google-calendar-mcp", "google_calendar_mcp"),
+    "files.google_calendar_mcp.events.list": ("google-calendar-mcp", "google_calendar_mcp"),
+}
+_WORKSPACE_ONE_TIME_OPTIONS = {"allow-once": True, "deny-once": False}
+_INVOCATION_STATUSES = frozenset(("pending", "running", "succeeded", "failed", "outcome_unknown"))
 
 
 @dataclass(frozen=True, slots=True)
@@ -29,6 +44,32 @@ class CentralToolConnection:
 class CentralToolScope:
     recipient: CentralRecipient
     connections: Sequence[CentralToolConnection]
+
+
+@dataclass(frozen=True, slots=True)
+class CentralToolDecisionOption:
+    label: str
+    allows: bool
+
+
+@dataclass(frozen=True, slots=True)
+class CentralToolDecisionPrompt:
+    message: str
+    question: str
+    options: tuple[CentralToolDecisionOption, ...]
+    expires_at: datetime
+
+
+class CentralToolDecision(Protocol):
+    @property
+    def action(self) -> Literal["accept", "decline", "cancel"]: ...
+
+    @property
+    def option_index(self) -> int | None: ...
+
+
+class _DecisionUnavailable(PermissionError):
+    pass
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,6 +123,60 @@ def _read_error(code: str, *, message: str | None = None, status: str | None = N
     return {**ToolResult.text(message or code, structured=details, is_error=True).to_wire(), **details}
 
 
+def _workspace_prompt(form: CentralElicitationForm) -> tuple[CentralToolDecisionPrompt, tuple[str, ...]]:
+    options = tuple(form["options"])
+    option_ids = tuple(item["id"] for item in options)
+    if len(option_ids) != len(_WORKSPACE_ONE_TIME_OPTIONS) or set(option_ids) != _WORKSPACE_ONE_TIME_OPTIONS.keys():
+        raise _DecisionUnavailable
+    if any(item["allows"] is not _WORKSPACE_ONE_TIME_OPTIONS[item["id"]] for item in options):
+        raise _DecisionUnavailable
+    expiry = datetime.fromisoformat(form["expires_at"])
+    if expiry.utcoffset() is None:
+        raise _DecisionUnavailable
+    if not _is_display_text(form["message"], 4096) or not _is_display_text(form["question"], 512):
+        raise _DecisionUnavailable
+    if any(not _is_display_text(item["label"], 256) for item in options) or len({item["label"] for item in options}) != len(options):
+        raise _DecisionUnavailable
+    prompt = CentralToolDecisionPrompt(
+        form["message"], form["question"],
+        tuple(CentralToolDecisionOption(item["label"], item["allows"]) for item in options),
+        expiry,
+    )
+    return prompt, option_ids
+
+
+def _is_display_text(value: object, limit: int) -> bool:
+    return isinstance(value, str) and bool(value.strip()) and len(value.encode("utf-8")) <= limit
+
+
+def _workspace_decision(choice: CentralToolDecision, prompt: CentralToolDecisionPrompt,
+                        option_ids: tuple[str, ...]) -> CentralElicitationDecision:
+    action, index = choice.action, choice.option_index
+    if action == "accept":
+        if type(index) is int and 0 <= index < len(option_ids) and prompt.options[index].allows:
+            return {"action": "accept", "option_id": option_ids[index]}
+    elif index is None:
+        if action == "decline":
+            return {"action": "decline"}
+        if action == "cancel":
+            return {"action": "cancel"}
+    raise _DecisionUnavailable
+
+
+def _check_active_task() -> None:
+    task = asyncio.current_task()
+    if task is not None and task.cancelling():
+        raise asyncio.CancelledError
+
+
+def _time_until_expiry(prompt: CentralToolDecisionPrompt) -> float:
+    _check_active_task()
+    remaining = (prompt.expires_at - datetime.now(timezone.utc)).total_seconds()
+    if remaining <= 0:
+        raise _DecisionUnavailable
+    return remaining
+
+
 class CentralReadToolSource(Generic[Context, Definition]):
     """Discover and execute the current principal's read grants through Core's public seam.
 
@@ -91,16 +186,23 @@ class CentralReadToolSource(Generic[Context, Definition]):
 
     def __init__(self, client: CentralConnectorClient, *,
                  resolve: Callable[[Context], Awaitable[CentralToolScope | None]],
-                 definition_factory: Callable[[str, str, Mapping[str, Any]], Definition]):
+                 definition_factory: Callable[[str, str, Mapping[str, Any]], Definition],
+                 request_decision: Callable[[Context, CentralToolDecisionPrompt], Awaitable[CentralToolDecision]] | None = None,
+                 interactive_operations: Collection[str] = ()):
+        enabled = frozenset(interactive_operations)
+        if enabled and (request_decision is None or not enabled <= _INTERACTIVE_WORKSPACE_OPERATIONS.keys()):
+            raise ValueError("Interactive Workspace operations require an authenticated decision callback and a supported operation")
         self._client = client
         self._resolve = resolve
         self._definition_factory = definition_factory
+        self._request_decision = request_decision
+        self._interactive_operations = enabled
 
-    async def _bindings(self, context: Context) -> dict[str, _BoundRead]:
+    async def _bindings(self, context: Context, *, fresh: bool = False) -> dict[str, _BoundRead]:
         scope = await self._resolve(context)
         if scope is None or not scope.connections:
             return {}
-        catalog = await self._client.catalog()
+        catalog = await self._client.catalog(fresh=True) if fresh else await self._client.catalog()
         bindings = {}
         recipient = scope.recipient.to_wire()
         for grant in scope.connections:
@@ -131,6 +233,67 @@ class CentralReadToolSource(Generic[Context, Definition]):
             definitions.append(self._definition_factory(name, description, _model_schema(bound.operation["inputSchema"])))
         return tuple(definitions)
 
+    async def _same_grant(self, name: str, original: _BoundRead, context: Context, *, fresh: bool = False) -> bool:
+        current = (await self._bindings(context, fresh=fresh)).get(name)
+        if current is None or current.recipient != original.recipient or current.operation != original.operation:
+            return False
+        connection, initial = current.grant.connection, original.grant.connection
+        fields = ("id", "catalog_id", "contract_sha256", "grant_revision", "recipient")
+        return all(connection[key] == initial[key] for key in fields)
+
+    async def _invoke_interactive(self, name: str, bound: _BoundRead, arguments: Mapping[str, Any],
+                                  context: Context) -> CentralInvocation:
+        callback = self._request_decision
+        if callback is None:
+            raise _DecisionUnavailable
+        _check_active_task()
+        invocation_id = uuid4().hex
+        connection = bound.grant.connection
+        outcome = await self._client.invoke(
+            bound.recipient, connection, invocation_id=invocation_id, operation=bound.operation["name"],
+            arguments=arguments, elicitation="form-v1",
+        )
+        if outcome.get("invocation_id") != invocation_id or outcome.get("status") not in _INVOCATION_STATUSES:
+            raise _DecisionUnavailable
+        if outcome["status"] != "pending":
+            if "elicitation" in outcome:
+                raise _DecisionUnavailable
+            return outcome
+        if outcome["result_available"] or "result" in outcome:
+            raise _DecisionUnavailable
+        try:
+            form = outcome["elicitation"]
+            form_id = form["id"]
+            if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", form_id) is None:
+                raise _DecisionUnavailable
+            prompt, option_ids = _workspace_prompt(form)
+        except (AttributeError, KeyError, TypeError, ValueError):
+            raise _DecisionUnavailable from None
+        if not await self._same_grant(name, bound, context, fresh=True):
+            raise PermissionError
+        try:
+            # Direct await preserves a host's authenticated current-task scope.
+            async with asyncio.timeout(_time_until_expiry(prompt)) as timeout:
+                choice = await callback(context, prompt)
+            if timeout.expired():
+                raise _DecisionUnavailable
+            decision = _workspace_decision(choice, prompt, option_ids)
+        except Exception:
+            raise _DecisionUnavailable from None
+        _time_until_expiry(prompt)
+        if not await self._same_grant(name, bound, context, fresh=True):
+            raise PermissionError
+        _time_until_expiry(prompt)
+        # Make one submission. Only the broker can consume the original form.
+        outcome = await self._client.decide_elicitation(
+            bound.recipient, connection, invocation_id=invocation_id, elicitation_id=form_id, decision=decision,
+        )
+        if outcome.get("invocation_id") != invocation_id or "elicitation" in outcome or outcome.get("status") not in ("succeeded", "failed"):
+            raise _DecisionUnavailable
+        if decision["action"] != "accept":
+            return {"invocation_id": invocation_id, "status": "failed", "result_available": False}
+        return outcome
+
     async def call_tool(self, name: str, arguments: Mapping[str, Any], context: Context) -> Any:
         if "connection_id" in arguments:
             return _read_error("invocation_not_admitted")
@@ -140,16 +303,29 @@ class CentralReadToolSource(Generic[Context, Definition]):
                 return _read_error("invocation_not_admitted")
             if not _accepts_argument_names(bound.operation["inputSchema"], arguments):
                 return _read_error("invalid_arguments", message="Use the property names and required fields from the tool's input schema.")
-            outcome = await self._client.invoke(
-                bound.recipient, bound.grant.connection, invocation_id=uuid4().hex,
-                operation=bound.operation["name"], arguments=arguments,
-            )
-            # Consent, recipient and account selection can change during a read.
-            current = (await self._bindings(context)).get(name)
-            if current is None or current.recipient != bound.recipient:
-                return _read_error("invocation_not_admitted")
+            operation = bound.operation["name"]
+            if operation in self._interactive_operations:
+                if _INTERACTIVE_WORKSPACE_OPERATIONS[operation] != (
+                    bound.grant.connection["catalog_id"], bound.operation.get("provider"),
+                ):
+                    return _read_error("invocation_not_admitted")
+                bound = deepcopy(bound)
+                outcome = await self._invoke_interactive(name, bound, arguments, context)
+                if not await self._same_grant(name, bound, context):
+                    return _read_error("invocation_not_admitted")
+            else:
+                outcome = await self._client.invoke(
+                    bound.recipient, bound.grant.connection, invocation_id=uuid4().hex,
+                    operation=operation, arguments=arguments,
+                )
+                # Consent, recipient and account selection can change during a read.
+                current = (await self._bindings(context)).get(name)
+                if current is None or current.recipient != bound.recipient:
+                    return _read_error("invocation_not_admitted")
         except ConnectorError as exc:
             return _read_error(exc.code)
+        except _DecisionUnavailable:
+            return _read_error("connector_decision_unavailable")
         except PermissionError:
             return _read_error("invocation_not_admitted")
         if outcome["status"] != "succeeded" or not outcome["result_available"]:
