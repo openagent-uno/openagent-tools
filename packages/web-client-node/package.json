@@ -1,6 +1,6 @@
 {
   "name": "openagent-web-client",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Dependency-free Node.js transport and tool schemas for OpenAgent Web v1",
   "license": "MIT",
   "type": "commonjs",

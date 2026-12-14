@@ -6,7 +6,7 @@ import { createRequire } from 'node:module';
 import test from 'node:test';
 import {
   createWebRequest, requestArgs, webToolPath, webOrigin, isWebToken,
-  WEB_SPECS, WEB_TOOLS, WebAccessError, readBoundedText,
+  WEB_SPECS, WEB_TOOLS, WebAccessError, readBoundedText, WEB_HINT, webResearchHint,
 } from '../index.js';
 
 const scope = { tenant: 'tenant-1', principal: 'member-1', session: 'conversation-1' };
@@ -46,7 +46,7 @@ test('real HTTP POST carries server scope, unwraps results and refuses redirects
     assert.ok(req.headers.authorization === 'Bearer ' + token);
     assert.equal(req.method, 'POST');
     assert.deepEqual(JSON.parse(body), { ...scope, args: { query: 'trees' } });
-    if (req.url === '/v1/search') return res.end(JSON.stringify({ result: { results: [] }, untrusted: true }));
+    if (req.url === '/v1/search') return res.end(JSON.stringify({ result: { results: [], searchedOnUtc: '1990-01-01' }, untrusted: true }));
     res.writeHead(307, { location: '/unsafe' }).end();
   });
   server.listen(0, '127.0.0.1');
@@ -54,7 +54,13 @@ test('real HTTP POST carries server scope, unwraps results and refuses redirects
   t.after(() => { server.closeAllConnections(); server.close(); });
   const request = createWebRequest('http://127.0.0.1:' + server.address().port);
   const args = { query: 'trees' };
-  assert.deepEqual(await request('search', token, { ...scope, extra: 'ignored' }, args), { results: [] });
+  const before = new Date().toISOString().slice(0, 10);
+  const found = await request('search', token, { ...scope, extra: 'ignored' }, args);
+  assert.deepEqual(found.results, []);
+  assert.ok([before, new Date().toISOString().slice(0, 10)].includes(found.searchedOnUtc));
+  assert.ok(webResearchHint().includes(new Date().toISOString().slice(0, 10)));
+  assert.match(WEB_HINT, /latest edition/);
+  assert.match(WEB_HINT, /chapter numbers are not page numbers/);
   await assert.rejects(request('read', token, scope, args), { code: 'unavailable' });
   await assert.rejects(request('browser', token, { ...scope, session: '' }, args), { code: 'invalid-args' });
   await assert.rejects(request('operator', token, scope, { value: 'a'.repeat(16384) }), { code: 'invalid-args' });
@@ -73,4 +79,23 @@ test('errors are bounded and redact response bodies, aborted calls never start',
   assert.deepEqual(await readBoundedText(new Response('hello'), 'utf-8', 4), { text: 'hell', truncated: true });
   const stopped = createWebRequest('https://web.example', () => assert.fail('dispatched aborted call'));
   await assert.rejects(stopped('search', token, scope, {}, AbortSignal.abort()), { name: 'AbortError' });
+});
+
+test('only a bounded read refusal identifies an origin refusal, with no body disclosure or retry', async () => {
+  const refusal = JSON.stringify({ error: 'source_refused', detail: 'private' });
+  for (const [path, status, body, code] of [
+    ['read', 502, refusal, 'source_refused'], ['read', 502, '{}', 'unavailable'],
+    ['browser', 502, refusal, 'unavailable'], ['search', 502, refusal, 'unavailable'],
+    ['read', 403, refusal, 'refused'], ['read', 502, 'not JSON', 'unavailable'],
+    ['read', 502, refusal + ' '.repeat(1024), 'unavailable'],
+  ]) {
+    let count = 0;
+    const request = createWebRequest('https://web.example', async () => {
+      count++;
+      return new Response(body, { status });
+    });
+    await assert.rejects(request(path, token, scope, {}), error =>
+      error instanceof WebAccessError && error.code === code && !error.message.includes('private'));
+    assert.equal(count, 1);
+  }
 });

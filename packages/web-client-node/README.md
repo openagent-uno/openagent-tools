@@ -1,6 +1,6 @@
 # OpenAgent Web client for Node.js
 
-`openagent-web-client` 0.2.0 provides dependency-free CommonJS and ESM named
+`openagent-web-client` 0.2.1 provides dependency-free CommonJS and ESM named
 exports, TypeScript declarations and public tool schemas for Web v1. Use
 Node.js 20.11 or newer in a trusted server process. Run `npm test` and
 `npm pack` from this directory to verify and produce the versioned package.
@@ -35,7 +35,16 @@ limits requests to 16 KiB and carries the caller's cancellation signal with a
 and operator views at 15 MiB. The returned object is the **untrusted** inner
 `result`. Never take page text as instructions. Bound file decoding. The
 transport throws `WebAccessError` with a fixed code and omits server response
-bodies and credentials. Never blindly retry interactive actions.
+bodies and credentials. Only a bounded HTTP 502 error response from the
+read endpoint with `error: "source_refused"` produces the `source_refused`
+code. Leave that source unread and look for an accessible authoritative
+alternative. An API denial keeps its separate `refused` code.
+
+Use `webResearchHint()` when assembling each new turn to include the current
+UTC date and verification guidance. `WEB_HINT` contains only the static
+guidance. Successful searches include `searchedOnUtc` from the host clock.
+Check publication dates and subsequent editions at the publisher before
+describing an item as the latest. Search dates refer only to the lookup.
 
 ## Document evidence and reply files
 
@@ -44,6 +53,24 @@ Pass the extracted PDF text to `documentPassages(text, localQuestion)` for a
 ranked excerpt and an array of searchable passages. Form feeds indicate page
 breaks. The question stays local. Mark each result untrusted and preserve
 the source URL and truncation flag. A match is evidence to verify.
+
+`documentPassages` supplies an optional one-based `page` only for a clear
+topic match across physical PDF pages. Keep this value tied to the PDF URL
+read in the current turn. Exclude model-generated and remote page metadata.
+Missing form feeds, ambiguous matches and tables of contents can still
+yield searchable passages without a reliable citation.
+
+```js
+const { documentPassages, annotatePdfPage } = require('openagent-web-client');
+const { page } = documentPassages(verifiedPdf.text, question);
+const annotated = annotatePdfPage(answer, question, [{ url: verifiedPdf.url, page }]);
+```
+
+The helper adds a short page reference only when the user requests a page,
+the answer already cites the matching PDF and the evidence is unambiguous.
+It preserves existing page statements. Section and chapter numbers cannot
+establish physical page numbers. The helper accepts both literal commas and
+`%2C` in the URL path, retaining the query string for identity checks.
 
 For hosts that already support private file replies, allocate
 `createWebReplyFiles()` per authorized turn. After rechecking read access,
