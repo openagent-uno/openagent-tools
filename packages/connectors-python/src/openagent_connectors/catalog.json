@@ -384,6 +384,22 @@
       "unavailableReason": "Linear MCP is available only through a private qualification."
     },
     {
+      "id": "fireflies-mcp",
+      "name": "Fireflies MCP",
+      "description": "Read the title of one selected Fireflies transcript through the official MCP server.",
+      "category": "Productivity",
+      "auth": "oauth",
+      "icon": "file-text",
+      "capability": "files",
+      "provider": "fireflies_mcp",
+      "readTools": [
+        "files.fireflies_mcp.transcripts.get"
+      ],
+      "agentTools": [],
+      "available": false,
+      "unavailableReason": "Fireflies MCP is available only through a private qualification."
+    },
+    {
       "id": "github",
       "name": "GitHub",
       "description": "Browse repositories, issues and pull requests.",

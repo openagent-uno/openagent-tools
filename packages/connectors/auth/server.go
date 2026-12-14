@@ -562,10 +562,14 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 			fail(w, 400, "invalid_oauth_state")
 			return
 		}
-	case oauth.VercelMCPProvider:
+	case oauth.VercelMCPProvider, oauth.FirefliesMCPProvider:
+		issuer := oauth.VercelMCPIssuer
+		if provider == oauth.FirefliesMCPProvider {
+			issuer = oauth.FirefliesMCPIssuer
+		}
 		var err error
 		q, err = url.ParseQuery(r.URL.RawQuery)
-		if err != nil || !validOAuthCallbackIssuer(q, oauth.VercelMCPIssuer) ||
+		if err != nil || !validOAuthCallbackIssuer(q, issuer) ||
 			(q.Has("error") && (!slices.Equal(q["error"], []string{"access_denied"}) || q.Has("code"))) ||
 			(!q.Has("error") && (len(q["code"]) != 1 || q.Get("code") == "")) {
 			fail(w, 400, "invalid_oauth_state")

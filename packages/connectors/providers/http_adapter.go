@@ -1452,7 +1452,7 @@ func CatalogWithDoer(doer HTTPDoer, configured ...CatalogOptions) ([]domain.Adap
 	}
 	adapters = append(adapters, newMondayAPIAdapter(doer))
 	for _, newAdapter := range []func(HTTPDoer) (*oauthMCPReadAdapter, error){
-		newMondayMCPAdapter, newAtlassianMCPAdapter, newNotionMCPAdapter, newLinearMCPAdapter, newAirtableMCPAdapter, newVercelMCPAdapter,
+		newMondayMCPAdapter, newAtlassianMCPAdapter, newNotionMCPAdapter, newLinearMCPAdapter, newAirtableMCPAdapter, newVercelMCPAdapter, newFirefliesMCPAdapter,
 	} {
 		adapter, err := newAdapter(doer)
 		if err != nil {

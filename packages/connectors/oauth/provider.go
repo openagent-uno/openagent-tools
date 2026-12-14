@@ -726,6 +726,9 @@ func (e Engine) request(ctx context.Context, p Provider, shop string, fields url
 	if p.ID == MondayAPIProvider && (wire.RefreshToken == "" || wire.RefreshToken == previous || wire.RefreshToken == wire.AccessToken) {
 		return Token{}, failure("token", "monday_api_refresh")
 	}
+	if p.ID == FirefliesMCPProvider && wire.RefreshToken == wire.AccessToken {
+		return Token{}, ErrAuthentication
+	}
 	if profile, reviewed := resourceOAuthClient(p.ID); reviewed {
 		if !strings.EqualFold(wire.TokenType, "bearer") || wire.ExpiresIn <= 0 ||
 			(wire.Scope != "" && wire.Scope != profile.scope) || (previous == "" && profile.requireScope && wire.Scope == "") {
@@ -893,6 +896,10 @@ func (e Engine) RevokeGrant(ctx context.Context, p Provider, token Token) error 
 		(token.RefreshToken != "" && !validAPIOnlyToken(token.RefreshToken)) {
 		return ErrAuthentication
 	}
+	if p.ID == FirefliesMCPProvider && (!slices.Equal(token.Scopes, []string{FirefliesMCPReadScope}) ||
+		token.RefreshToken == "" || token.RefreshToken == token.AccessToken) {
+		return ErrAuthentication
+	}
 	if e.Client != nil {
 		if _, ok := e.Client.(*http.Client); !ok {
 			return ErrAuthentication
@@ -930,7 +937,7 @@ func (e Engine) revoke(ctx context.Context, p Provider, token, shop, hint string
 	method, contentType := http.MethodPost, "application/x-www-form-urlencoded"
 	var body io.Reader = strings.NewReader(fields.Encode())
 	clientSecret := ""
-	if p.ID == AsanaAPIProvider {
+	if p.ID == AsanaAPIProvider || p.ID == FirefliesMCPProvider {
 		clientSecret, err := secret(p)
 		if err != nil {
 			return err
@@ -986,7 +993,7 @@ func (e Engine) revoke(ctx context.Context, p Provider, token, shop, hint string
 	if client == nil {
 		client = &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	}
-	if p.TokenEndpointAuthMethod == PublicClientAuth || p.ID == NotionAPIProvider || p.ID == MiroAPIProvider || p.ID == AsanaAPIProvider {
+	if p.TokenEndpointAuthMethod == PublicClientAuth || p.ID == NotionAPIProvider || p.ID == MiroAPIProvider || p.ID == AsanaAPIProvider || p.ID == FirefliesMCPProvider {
 		client = noRedirectOAuthClient(client)
 	}
 	res, err := client.Do(req)

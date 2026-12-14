@@ -51,6 +51,10 @@ const (
 	NotionMCPScope            = "default"
 	NotionMCPIssuer           = "https://mcp.notion.com"
 	NotionMCPResource         = NotionMCPIssuer + "/mcp"
+	FirefliesMCPProvider      = "fireflies_mcp"
+	FirefliesMCPIssuer        = "https://api.fireflies.ai/"
+	FirefliesMCPResource      = FirefliesMCPIssuer + "mcp"
+	FirefliesMCPReadScope     = "askfred.read"
 	PublicClientAuth          = "none"
 	clientSecretPost          = "client_secret_post"
 	clientSecretBasic         = "client_secret_basic"
@@ -93,6 +97,18 @@ func resourceOAuthClient(id string) (resourceClientProfile, bool) {
 			scope:            LinearMCPReadScope,
 			authMethod:       PublicClientAuth,
 			refresh:          true,
+		}, true
+	case FirefliesMCPProvider:
+		return resourceClientProfile{
+			authorizationURL: FirefliesMCPIssuer + "authorize",
+			tokenURL:         FirefliesMCPIssuer + "token",
+			revocationURL:    FirefliesMCPIssuer + "revoke",
+			resource:         FirefliesMCPResource,
+			scope:            FirefliesMCPReadScope,
+			authMethod:       clientSecretPost,
+			revocationAuth:   clientSecretPost,
+			refresh:          true,
+			requireScope:     true,
 		}, true
 	case ClickUpMCPProvider:
 		return resourceClientProfile{
@@ -213,7 +229,7 @@ func SupportsGrantRevocation(p Provider) bool {
 		return p.RevocationEndpointAuthMethod == clientSecretPost && supportsMondayOAuth21GrantRevocation(p)
 	}
 	profile, reviewed := resourceOAuthClient(p.ID)
-	return reviewed && profile.revocationURL != "" && profile.revocationAuth == PublicClientAuth &&
+	return reviewed && profile.revocationURL != "" && profile.revocationAuth != "" &&
 		p.RevocationEndpointAuthMethod == profile.revocationAuth && p.RevocationURL == profile.revocationURL &&
 		p.AppID != "" && profile.validClientID(p) && validOAuthClient(p, p.Scopes)
 }

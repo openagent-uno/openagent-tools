@@ -148,6 +148,11 @@ var catalogEntries = []CatalogEntry{
 		ReadTools: []string{"files.linear_mcp.issues.get"}, AgentTools: []string{},
 	}},
 	{Item: Item{
+		ID: "fireflies-mcp", Name: "Fireflies MCP", Description: "Read the title of one selected Fireflies transcript through the official MCP server.",
+		Category: "Productivity", Auth: "oauth", Icon: "file-text", Capability: "files", Provider: oauth.FirefliesMCPProvider,
+		ReadTools: []string{"files.fireflies_mcp.transcripts.get"}, AgentTools: []string{},
+	}},
+	{Item: Item{
 		ID: "github", Name: "GitHub", Description: "Browse repositories, issues and pull requests.",
 		Category: "Developer", Auth: "oauth", Icon: "github", Capability: "files", Provider: "github",
 		ReadTools: []string{"files.github.user.get", "files.github.repositories.list", "files.github.repositories.user.list", "files.github.repositories.get",
@@ -312,6 +317,8 @@ func PrivateQualificationConfigValidator(provider string) func(json.RawMessage) 
 		return providers.ValidAtlassianMCPConfig
 	case oauth.LinearMCPProvider:
 		return providers.ValidLinearMCPConfig
+	case oauth.FirefliesMCPProvider:
+		return providers.ValidFirefliesMCPConfig
 	case oauth.NotionMCPProvider:
 		return providers.ValidNotionMCPConfig
 	case oauth.NotionAPIProvider:

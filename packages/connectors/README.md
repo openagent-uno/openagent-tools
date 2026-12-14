@@ -225,6 +225,10 @@ Synthetic provider responses exercise the adapter. Wider enrollment requires
 verification from a controlled provider account.
 [Private qualification contract](central/README.md#private-linear-mcp-qualification).
 
+Fireflies MCP has a separate confidential OAuth profile. It exposes one privately
+qualified metadata read of a bound transcript.
+[Fireflies qualification contract](central/README.md#private-fireflies-mcp-qualification).
+
 ## Vercel MCP private project-read candidate
 
 The `vercel_mcp` profile uses an HTTPS Client ID Metadata Document, PKCE,

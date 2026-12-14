@@ -948,3 +948,22 @@ board items. Keep registrations, callbacks and credential custody separate
 from other connector grants.
 
 See the [21 October per-provider activation gates](../../../docs/central-oauth-activation-2026-10-21.md) before enabling an OAuth descriptor. Existing broker configuration and legacy lifecycle receipts do not qualify the new central custody and execution path.
+
+### Private Fireflies MCP qualification
+
+Register a confidential OAuth application with the HTTPS broker's
+`/v1/oauth/fireflies_mcp/callback`. Configure the `fireflies_mcp` provider with
+issuer `https://api.fireflies.ai/`, its published authorization, token and
+revocation endpoints, resource `https://api.fireflies.ai/mcp`, PKCE S256, and
+exactly `askfred.read`. Set both endpoint authentication methods to
+`client_secret_post` and use a private file for the client secret.
+[Fireflies authorization server metadata](https://api.fireflies.ai/.well-known/oauth-authorization-server).
+
+The signed `fireflies-mcp` trial fixes one owner's installation, recipient,
+expiry, and transcript ID. Set that ID in the connection's `transcript_id`
+configuration. The only operation, `files.fireflies_mcp.transcripts.get`,
+accepts empty arguments and returns the matching transcript ID and title.
+Use a synthetic transcript to verify the actual grant, response shape, and
+provider-side rejection of both revoked credentials. Broker-side revocation
+sends the refresh token and access token to the pinned endpoint.
+[Fireflies MCP tool reference](https://guide.fireflies.ai/articles/8272956938-learn-about-the-fireflies-mcp-server-model-context-protocol).
