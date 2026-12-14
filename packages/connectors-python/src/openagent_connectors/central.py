@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from base64 import urlsafe_b64encode
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
@@ -9,7 +10,8 @@ from datetime import datetime, timezone
 from hashlib import sha256
 import json
 from pathlib import Path
-from time import monotonic
+from secrets import token_bytes, token_urlsafe
+from time import monotonic, time
 from typing import Any, Literal, NotRequired, TypedDict, cast
 
 from .runner import ConnectorError, ConnectorRunner
@@ -104,6 +106,25 @@ class CentralConnection(TypedDict):
     status: Literal["pending", "connected", "disconnected", "failed", "revoked"]
     authorization_url: NotRequired[str]
     qualification_id: NotRequired[str]
+
+
+class CentralCancelCreateResult(TypedDict):
+    canceled: Literal[True]
+    connection_id: NotRequired[str]
+
+
+def new_create_attempt_id() -> str:
+    """Generate an opaque enrollment attempt ID to persist before Create."""
+    return token_urlsafe(32)
+
+
+def new_timed_create_attempt_id() -> str:
+    """Opt into bounded Create with long-lived CancelCreate reconciliation."""
+    issued = int(time())
+    if not 0 < issued <= 253402297199:
+        raise ConnectorError("connection_attempt_expired")
+    raw = issued.to_bytes(8, "big") + token_bytes(32)
+    return "t1." + urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
 
 
 class CentralElicitationOption(TypedDict):
@@ -225,7 +246,8 @@ class CentralConnectorClient:
         return cast(CentralResourceInput, result)
 
     async def create(self, recipient: CentralRecipient, *, catalog_id: str, contract_sha256: str,
-                     operations: Sequence[str], config: Mapping[str, Any] | None = None) -> CentralConnection:
+                     operations: Sequence[str], config: Mapping[str, Any] | None = None,
+                     attempt_id: str | None = None) -> CentralConnection:
         """Start a new connection for an explicitly approved operation set."""
         catalog = await self.catalog(fresh=True)
         descriptor = next((item for item in catalog["connectors"] if item["item"]["id"] == catalog_id), None)
@@ -240,7 +262,18 @@ class CentralConnectorClient:
         }
         if config is not None:
             params["config"] = dict(config)
+        if attempt_id is not None:
+            params["attempt_id"] = attempt_id
         return cast(CentralConnection, await self._runner.call("central.create", params))
+
+    async def cancel_create(self, recipient: CentralRecipient, *, catalog_id: str, contract_sha256: str,
+                            attempt_id: str) -> CentralCancelCreateResult:
+        """Close one exact attempt without fetching the current catalog or its setup config."""
+        payload = {
+            "recipient": recipient.to_wire(), "catalog_id": catalog_id,
+            "contract_sha256": contract_sha256, "attempt_id": attempt_id,
+        }
+        return cast(CentralCancelCreateResult, await self._runner.call("central.cancel_create", payload))
 
     async def _connection_action(self, action: str, recipient: CentralRecipient,
                                  connection_id: str) -> CentralConnection:

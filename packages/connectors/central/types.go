@@ -55,6 +55,7 @@ type qualificationRequest struct {
 }
 
 type CreateRequest struct {
+	AttemptID       string          `json:"attempt_id,omitempty"`
 	QualificationID string          `json:"qualification_id,omitempty"`
 	CatalogID       string          `json:"catalog_id"`
 	ContractSHA256  string          `json:"contract_sha256"`

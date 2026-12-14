@@ -87,6 +87,12 @@ func DispatchRunner(ctx context.Context, client *Client, method string, raw json
 			return nil, auth.ErrDenied
 		}
 		return client.Create(ctx, request)
+	case "central.cancel_create":
+		var attempt CreateAttempt
+		if strictJSON(raw, &attempt) != nil {
+			return nil, auth.ErrDenied
+		}
+		return client.CancelCreate(ctx, attempt)
 	case "central.invoke":
 		var params struct {
 			ConnectionID string        `json:"connection_id"`

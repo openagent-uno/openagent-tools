@@ -1,5 +1,5 @@
 {
-  "version": "0.1.27",
+  "version": "0.1.28",
   "connectors": [
     {
       "id": "onedrive",
@@ -248,6 +248,22 @@
       "provider": "environment-canada",
       "readTools": [
         "files.environment_canada.observations.get_latest"
+      ],
+      "agentTools": [],
+      "available": false,
+      "unavailableReason": "Central execution requires a qualified service."
+    },
+    {
+      "id": "smhi",
+      "name": "SMHI",
+      "description": "Read one forecast step for a public point in the SMHI forecast area. Data from SMHI.",
+      "category": "Data",
+      "auth": "none",
+      "icon": "cloud",
+      "capability": "files",
+      "provider": "smhi",
+      "readTools": [
+        "files.smhi.forecast.get_point"
       ],
       "agentTools": [],
       "available": false,
