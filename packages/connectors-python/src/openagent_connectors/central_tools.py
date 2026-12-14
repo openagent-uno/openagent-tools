@@ -116,10 +116,12 @@ def _accepts_argument_names(schema: Mapping[str, Any], arguments: Mapping[str, A
     return True
 
 
-def _read_error(code: str, *, message: str | None = None, status: str | None = None) -> dict[str, Any]:
+def _read_error(code: str, *, mcp: bool, message: str | None = None, status: str | None = None) -> dict[str, Any]:
     details = {"error": code}
     if status is not None:
         details["status"] = status
+    if not mcp:
+        return details
     return {**ToolResult.text(message or code, structured=details, is_error=True).to_wire(), **details}
 
 
@@ -294,25 +296,28 @@ class CentralReadToolSource(Generic[Context, Definition]):
             return {"invocation_id": invocation_id, "status": "failed", "result_available": False}
         return outcome
 
-    async def call_tool(self, name: str, arguments: Mapping[str, Any], context: Context) -> Any:
+    async def call_tool(self, name: str, arguments: Mapping[str, Any], context: Context, *, mcp_errors: bool = True) -> Any:
+        def read_error(code: str, *, message: str | None = None, status: str | None = None) -> dict[str, Any]:
+            return _read_error(code, mcp=mcp_errors, message=message, status=status)
+
         if "connection_id" in arguments:
-            return _read_error("invocation_not_admitted")
+            return read_error("invocation_not_admitted")
         try:
             bound = (await self._bindings(context)).get(name)
             if bound is None:
-                return _read_error("invocation_not_admitted")
+                return read_error("invocation_not_admitted")
             if not _accepts_argument_names(bound.operation["inputSchema"], arguments):
-                return _read_error("invalid_arguments", message="Use the property names and required fields from the tool's input schema.")
+                return read_error("invalid_arguments", message="Use the property names and required fields from the tool's input schema.")
             operation = bound.operation["name"]
             if operation in self._interactive_operations:
                 if _INTERACTIVE_WORKSPACE_OPERATIONS[operation] != (
                     bound.grant.connection["catalog_id"], bound.operation.get("provider"),
                 ):
-                    return _read_error("invocation_not_admitted")
+                    return read_error("invocation_not_admitted")
                 bound = deepcopy(bound)
                 outcome = await self._invoke_interactive(name, bound, arguments, context)
                 if not await self._same_grant(name, bound, context):
-                    return _read_error("invocation_not_admitted")
+                    return read_error("invocation_not_admitted")
             else:
                 outcome = await self._client.invoke(
                     bound.recipient, bound.grant.connection, invocation_id=uuid4().hex,
@@ -321,13 +326,13 @@ class CentralReadToolSource(Generic[Context, Definition]):
                 # Consent, recipient and account selection can change during a read.
                 current = (await self._bindings(context)).get(name)
                 if current is None or current.recipient != bound.recipient:
-                    return _read_error("invocation_not_admitted")
+                    return read_error("invocation_not_admitted")
         except ConnectorError as exc:
-            return _read_error(exc.code)
+            return read_error(exc.code)
         except _DecisionUnavailable:
-            return _read_error("connector_decision_unavailable")
+            return read_error("connector_decision_unavailable")
         except PermissionError:
-            return _read_error("invocation_not_admitted")
+            return read_error("invocation_not_admitted")
         if outcome["status"] != "succeeded" or not outcome["result_available"]:
-            return _read_error("connector_result_unavailable", status=outcome["status"])
+            return read_error("connector_result_unavailable", status=outcome["status"])
         return outcome["result"].get("data")

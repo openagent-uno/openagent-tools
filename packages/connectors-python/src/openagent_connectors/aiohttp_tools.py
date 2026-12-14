@@ -83,7 +83,7 @@ def mount_read_tool_routes(
             context = await authorize(request, "invoke", tool)
         except PermissionError:
             return _failure("connectors_forbidden", 403)
-        result = await source.call_tool(tool, body["arguments"], context)
+        result = await source.call_tool(tool, body["arguments"], context, mcp_errors=False)
         return web.json_response({"protocol": READ_TOOL_PROTOCOL, "result": result}, headers=_NO_STORE)
 
     app.router.add_get(prefix, discover, allow_head=False)

@@ -325,6 +325,11 @@ uses `decline`. Closing the form can return `cancel`. Both `decline` and
 `cancel` have no index. If the host disconnects or cannot authenticate the
 answer, close the wait and fail it without returning a choice.
 
+Direct tool calls return MCP `isError` results on failure so the host can
+record the actual outcome. Existing callers of the private HTTP read-tool
+facade continue to receive the v1 error object with `error` and optional
+`status`. Successful results use the same payload in both paths.
+
 An embedding host using Core's public decision contract can adapt the prompt
 without coupling its tool source to Core:
 
