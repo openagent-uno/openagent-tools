@@ -2,6 +2,8 @@ export interface SearchResult {
   title: string;
   url: string;
   description: string;
+  thumbnail?: string;
+  source?: string;
   fullContent: string;
   contentPreview: string;
   wordCount: number;
@@ -23,6 +25,33 @@ export interface SearchOptions {
   query: string;
   numResults?: number;
   timeout?: number;
+  country?: string;
+  language?: string;
+  kind?: 'web' | 'images';
+  signal?: AbortSignal;
+}
+
+export interface ProductOffer {
+  price?: string;
+  lowPrice?: string;
+  highPrice?: string;
+  priceCurrency?: string;
+  availability?: string;
+  url?: string;
+}
+
+export interface Product {
+  name?: string;
+  brand?: string;
+  sku?: string;
+  images: string[];
+  offers: ProductOffer[];
+}
+
+export interface WebAttachment {
+  mimeType: string;
+  data: string;
+  filename?: string;
 }
 
 /** A raster image response, identified by its magic bytes and bounded in bytes and pixels. */
@@ -43,12 +72,22 @@ export interface ExtractedPage {
   title: string | null;
   /** Present only when the guarded HTTP response was a supported raster image. */
   image?: PageImage;
+  pdf?: WebAttachment;
+  office?: WebAttachment;
+  product?: Product;
+  images?: string[];
+  finalUrl?: string;
+  truncated?: boolean;
 }
 
 export interface ContentExtractionOptions {
   url: string;
   timeout?: number;
   maxContentLength?: number;
+  signal?: AbortSignal;
+  render?: boolean;
+  includePdf?: boolean;
+  includeOffice?: boolean;
 }
 
 export interface WebSearchToolInput {

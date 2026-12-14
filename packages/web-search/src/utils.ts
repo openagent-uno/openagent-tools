@@ -2,6 +2,24 @@
  * Utility functions for the web search MCP server
  */
 
+import { isIP } from 'node:net';
+import { isNonPublicAddress } from './url-guard.js';
+
+/** Normalize untrusted metadata. Fetches still validate DNS and every redirect. */
+export function resultUrl(value: unknown, base?: string): string | undefined {
+  if (typeof value !== 'string' || !value.trim() || value.length > 4096) return;
+  try {
+    const url = new URL(value, base);
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return;
+    const host = url.hostname.replace(/^\[|\]$|\.$/g, '');
+    if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')) return;
+    if (isIP(host) && isNonPublicAddress(host)) return;
+    return url.href;
+  } catch {
+    return;
+  }
+}
+
 export function cleanText(text: string, maxLength: number = 10000): string {
   return text
     .replace(/\s+/g, ' ') // Replace multiple whitespace with single space
@@ -58,4 +76,4 @@ export function isPdfUrl(url: string): boolean {
     // If URL parsing fails, check the raw string as fallback
     return url.toLowerCase().endsWith('.pdf');
   }
-} 
+}

@@ -1,0 +1,14 @@
+[build-system]
+requires = ["hatchling==1.33.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "openagent-web"
+version = "0.1.0"
+description = "Scoped web tools for an authorized capability catalog"
+requires-python = ">=3.11"
+license = "MIT"
+dependencies = ["aiohttp>=3.11,<4"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/openagent_web"]

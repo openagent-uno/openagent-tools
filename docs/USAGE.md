@@ -41,6 +41,7 @@ After installing the matching package, configure an MCP client to launch one of:
 | Editor | `openagent-editor-mcp` |
 | Shell | `openagent-shell-mcp` |
 | Web search | `openagent-web-search-mcp` |
+| [Private Web v1](../packages/web-search/docs/service.md) | `openagent-web-service` with a private client file and separately provisioned browser |
 
 The first three can also be started as `python -m openagent_filesystem`,
 `python -m openagent_editor`, `python -m openagent_shell`. The MCP client owns the

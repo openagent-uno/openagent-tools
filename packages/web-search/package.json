@@ -1,12 +1,13 @@
 {
   "name": "openagent-web-search-mcp",
-  "version": "1.0.0-beta.6",
+  "version": "1.0.0-beta.7",
   "description": "Web search MCP server with multi-engine search and content extraction (no API key needed)",
   "license": "MIT",
   "type": "module",
   "main": "dist/index.js",
   "bin": {
-    "openagent-web-search-mcp": "dist/index.js"
+    "openagent-web-search-mcp": "dist/index.js",
+    "openagent-web-service": "dist/serve.js"
   },
   "scripts": {
     "start": "npm run build && node dist/index.js",
@@ -19,8 +20,6 @@
     "@modelcontextprotocol/sdk": "^1.32.0",
     "axios": "^1.20.0",
     "cheerio": "^1.0.0-rc.12",
-    "p-limit": "^6.2.0",
-    "p-retry": "^6.2.1",
     "playwright": "^1.48.0",
     "zod": "^4.6.7"
   },
@@ -30,6 +29,7 @@
   },
   "files": [
     "dist/",
+    "docs/",
     "README.md",
     "LICENSE"
   ]

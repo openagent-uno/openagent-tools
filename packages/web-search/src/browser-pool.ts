@@ -1,141 +1,108 @@
-import { chromium, firefox, webkit, Browser } from 'playwright';
+import { chromium, firefox, webkit, type Browser } from 'playwright';
 import { resolveChromiumExecutable } from './browser-executable.js';
+import { browserEgress } from './browser-network.js';
+import type { UrlGuardOptions } from './url-guard.js';
+
+interface PoolOptions {
+  urlGuard?: UrlGuardOptions;
+  idleMs?: number;
+  interactive?: boolean;
+  timeoutMs?: number;
+}
 
 export class BrowserPool {
-  private browsers: Map<string, Browser> = new Map();
-  private launches: Map<string, Promise<Browser>> = new Map();
+  private readonly browsers = new Map<string, Browser>();
+  private readonly launches = new Map<string, Promise<Browser>>();
+  private readonly browserTypes: string[];
+  private readonly headless: boolean;
+  private network?: ReturnType<typeof browserEgress>;
+  private idle?: NodeJS.Timeout;
   private closing: Promise<void> | null = null;
-  private maxBrowsers: number;
-  private browserTypes: string[];
   private currentBrowserIndex = 0;
-  private headless: boolean;
-  private lastUsedBrowserType: string = '';
+  private lastUsedBrowserType = '';
 
-  constructor() {
-    // Read configuration from environment variables
-    this.maxBrowsers = parseInt(process.env.MAX_BROWSERS || '3', 10);
-    this.headless = process.env.BROWSER_HEADLESS !== 'false'; // Default to true
-    
-    // Configure browser types based on environment
-    const browserTypesEnv = process.env.BROWSER_TYPES || 'chromium';
-    this.browserTypes = browserTypesEnv.split(',').map(type => type.trim());
-    
-    console.log(`[BrowserPool] Configuration: maxBrowsers=${this.maxBrowsers}, headless=${this.headless}, types=${this.browserTypes.join(',')}`);
+  constructor(private readonly options: PoolOptions = {}) {
+    this.headless = options.interactive || process.env.BROWSER_HEADLESS !== 'false';
+    const types = (process.env.BROWSER_TYPES || 'chromium').split(',').map(type => type.trim());
+    const maximum = Math.max(1, Number.parseInt(process.env.MAX_BROWSERS || '3', 10) || 3);
+    // Bound the rotation up front. Evicting the oldest process on launch
+    // could terminate another caller's active context.
+    this.browserTypes = options.interactive ? ['chromium'] : [...new Set(types)].slice(0, maximum);
+  }
+
+  private scheduleIdleShutdown() {
+    clearTimeout(this.idle);
+    this.idle = setTimeout(() => {
+      const active = [...this.browsers.values()].some(browser => browser.contexts().length);
+      if (active || this.launches.size) this.scheduleIdleShutdown();
+      else void this.closeAll();
+    }, this.options.idleMs ?? 60_000);
+    this.idle.unref();
   }
 
   async getBrowser(): Promise<Browser> {
     if (this.closing) await this.closing;
-    // Rotate between browser types for variety
-    const browserType = this.browserTypes[this.currentBrowserIndex % this.browserTypes.length];
-    this.currentBrowserIndex++;
+    this.scheduleIdleShutdown();
+    const browserType = this.browserTypes[this.currentBrowserIndex++ % this.browserTypes.length];
     this.lastUsedBrowserType = browserType;
-
     const pending = this.launches.get(browserType);
     if (pending) return pending;
     const previous = this.browsers.get(browserType);
     if (previous?.isConnected()) return previous;
-    // Publish ownership before another acquisition can race the launch. A
-    // map entry containing only completed launches loses all but the last
-    // browser when a batch reaches this point concurrently.
     const launch = this.launchBrowser(browserType, previous);
     this.launches.set(browserType, launch);
     try {
       return await launch;
     } finally {
-      if (this.launches.get(browserType) === launch) this.launches.delete(browserType);
+      this.launches.delete(browserType);
     }
   }
 
-  private async launchBrowser(browserType: string, previous?: Browser): Promise<Browser> {
-    if (previous) {
-      this.browsers.delete(browserType);
-      await previous.close().catch(error => console.error('Error closing disconnected browser:', error));
-    }
-    // Launch new browser
-    console.log(`[BrowserPool] Launching new ${browserType} browser`);
-    
-    const launchOptions = {
+  private async launchBrowser(browserType: string, previous?: Browser) {
+    this.browsers.delete(browserType);
+    await previous?.close().catch(() => {});
+    this.network ??= browserEgress(this.options.urlGuard ?? {});
+    const { server } = await this.network;
+    const settings = {
       headless: this.headless,
-      args: [
-        '--no-sandbox',
-        '--disable-blink-features=AutomationControlled',
-        '--disable-dev-shm-usage',
-        '--disable-gpu',
-        '--no-first-run',
-        '--no-default-browser-check',
-        '--disable-default-apps',
-        '--disable-extensions',
-        '--disable-background-timer-throttling',
-        '--disable-backgrounding-occluded-windows',
-        '--disable-renderer-backgrounding',
-        '--disable-features=TranslateUI',
-        '--disable-ipc-flooding-protection',
-      ],
+      // Never pass provider or service credentials to a child browser process.
+      env: Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+        ['PATH', 'HOME', 'TMPDIR', 'LANG', 'DISPLAY', 'XAUTHORITY', 'SYSTEMROOT', 'TEMP', 'TMP'].includes(key))),
+      proxy: { server, bypass: '<-loopback>' },
+      timeout: this.options.timeoutMs,
     };
-
     let browser: Browser;
-    try {
-      switch (browserType) {
-        case 'chromium':
-          {
-            const executablePath = resolveChromiumExecutable();
-            browser = await chromium.launch({
-              ...launchOptions,
-              ...(executablePath ? { executablePath } : {}),
-            });
-          }
-          break;
-        case 'firefox':
-          browser = await firefox.launch(launchOptions);
-          break;
-        case 'webkit':
-          browser = await webkit.launch(launchOptions);
-          break;
-        default:
-          {
-            const executablePath = resolveChromiumExecutable();
-            browser = await chromium.launch({
-              ...launchOptions,
-              ...(executablePath ? { executablePath } : {}),
-            });
-          }
-      }
-
-      this.browsers.set(browserType, browser);
-      
-      // Clean up old browsers if we have too many
-      if (this.browsers.size > this.maxBrowsers) {
-        const oldestBrowser = this.browsers.entries().next().value;
-        if (oldestBrowser) {
-          try {
-            await oldestBrowser[1].close();
-          } catch (error) {
-            console.error(`[BrowserPool] Error closing old browser:`, error);
-          }
-          this.browsers.delete(oldestBrowser[0]);
-        }
-      }
-
-      return browser;
-    } catch (error) {
-      console.error(`[BrowserPool] Failed to launch ${browserType} browser:`, error);
-      throw error;
+    if (browserType === 'firefox') {
+      browser = await firefox.launch(settings);
+    } else if (browserType === 'webkit') {
+      browser = await webkit.launch(settings);
+    } else {
+      browser = await chromium.launch({
+        ...settings,
+        executablePath: resolveChromiumExecutable(),
+        chromiumSandbox: true,
+        args: [
+          '--disable-quic',
+          '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+          '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
+        ],
+      });
     }
+    this.browsers.set(browserType, browser);
+    return browser;
   }
 
   async closeAll(): Promise<void> {
     if (this.closing) return this.closing;
-    const closing = (async () => {
-      // A launch already belongs to this pool even before Playwright returns.
+    clearTimeout(this.idle);
+    this.closing = (async () => {
       await Promise.allSettled([...this.launches.values()]);
-      const browsers = new Set(this.browsers.values());
-      console.log(`[BrowserPool] Closing ${browsers.size} browsers`);
-      await Promise.all([...browsers].map(browser => browser.close().catch(error =>
-        console.error('Error closing browser:', error))));
+      await Promise.allSettled([...this.browsers.values()].map(browser => browser.close()));
       this.browsers.clear();
+      await this.network?.then(proxy => proxy.close(), () => {});
+      this.network = undefined;
     })();
-    this.closing = closing;
-    try { await closing; } finally { this.closing = null; }
+    try { await this.closing; } finally { this.closing = null; }
   }
 
   getLastUsedBrowserType(): string {

@@ -31,6 +31,7 @@ import { lookup as dnsLookup } from 'node:dns/promises';
 import type { LookupAddress } from 'node:dns';
 import { isIP } from 'node:net';
 import axios, { AxiosRequestConfig, AxiosResponse } from 'axios';
+import { abortable } from './browser-abort.js';
 
 export class BlockedUrlError extends Error {
   readonly code = 'blocked_url';
@@ -233,8 +234,9 @@ async function resolvePublicAddresses(
   return addresses;
 }
 
-/** Parse *rawUrl* and require http(s) to a public destination. */
-export async function assertPublicHttpUrl(rawUrl: string, options: UrlGuardOptions = {}): Promise<URL> {
+/** Return the validated addresses so the browser transport can dial them directly. */
+export async function resolvePublicHttpUrl(rawUrl: string, options: UrlGuardOptions = {}, signal?: AbortSignal) {
+  signal?.throwIfAborted();
   let url: URL;
   try {
     url = new URL(rawUrl);
@@ -244,8 +246,16 @@ export async function assertPublicHttpUrl(rawUrl: string, options: UrlGuardOptio
   if (url.protocol !== 'http:' && url.protocol !== 'https:') {
     throw new BlockedUrlError(rawUrl, `scheme ${url.protocol} is not http or https`);
   }
-  await resolvePublicAddresses(hostOf(url), rawUrl, options);
-  return url;
+  if (url.username || url.password) {
+    throw new BlockedUrlError(url.origin, 'credentials in a URL are forbidden');
+  }
+  const addresses = await abortable(resolvePublicAddresses(hostOf(url), rawUrl, options), signal);
+  return { url, addresses };
+}
+
+/** Parse *rawUrl* and require http(s) to a public destination. */
+export async function assertPublicHttpUrl(rawUrl: string, options: UrlGuardOptions = {}, signal?: AbortSignal): Promise<URL> {
+  return (await resolvePublicHttpUrl(rawUrl, options, signal)).url;
 }
 
 /**
@@ -253,9 +263,9 @@ export async function assertPublicHttpUrl(rawUrl: string, options: UrlGuardOptio
  * guard — the connection is pinned to them. Axios adapts an async lookup to
  * Node's callback form, including the `all: true` that happy-eyeballs uses.
  */
-export function guardedLookup(options: UrlGuardOptions = {}) {
+export function guardedLookup(options: UrlGuardOptions = {}, signal?: AbortSignal) {
   return async (hostname: string, lookupOptions: object): Promise<[Array<{ address: string; family: 4 | 6 }>]> => {
-    const addresses = await resolvePublicAddresses(hostname, hostname, options);
+    const addresses = await abortable(resolvePublicAddresses(hostname, hostname, options), signal);
     const wanted = Number((lookupOptions as { family?: unknown }).family) || 0;
     const usable = wanted ? addresses.filter((entry) => entry.family === wanted) : addresses;
     if (usable.length === 0) {
@@ -292,7 +302,8 @@ export async function fetchPublicPage(
   const maxContentLength = typeof requested === 'number' && Number.isFinite(requested) && requested >= 0
     ? Math.floor(requested)
     : DEFAULT_MAX_RESPONSE_BYTES;
-  let current = await assertPublicHttpUrl(rawUrl, options);
+  const signal = config.signal instanceof AbortSignal ? config.signal : undefined;
+  let current = await assertPublicHttpUrl(rawUrl, options, signal);
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     let response: AxiosResponse;
     try {
@@ -301,7 +312,7 @@ export async function fetchPublicPage(
         maxContentLength,
         maxRedirects: 0,
         proxy: false,
-        lookup: guardedLookup(options),
+        lookup: guardedLookup(options, signal),
       });
     } catch (error) {
       // A refusal from the pinned lookup arrives wrapped in an AxiosError;
@@ -325,7 +336,7 @@ export async function fetchPublicPage(
     if (typeof location !== 'string' || location === '') {
       throw new Error(`Redirect ${response.status} from ${current.href} has no Location header`);
     }
-    current = await assertPublicHttpUrl(new URL(location, current).href, options);
+    current = await assertPublicHttpUrl(new URL(location, current).href, options, signal);
   }
   throw new Error(`Too many redirects (more than ${MAX_REDIRECTS}) starting at ${rawUrl}`);
 }

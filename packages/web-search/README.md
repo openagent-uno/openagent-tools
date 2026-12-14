@@ -1,160 +1,79 @@
-# Web Search MCP
+# OpenAgent web search and public reading
 
-Brave results use the primary result heading and link. When Brave displays a
-redirect wrapper, the tool uses the public destination shown in the result's
-citation. A truncated path falls back to the destination origin.
+Use **get-web-search-summaries** for discovery, then **get-single-web-page-content** for the sources that matter. **full-web-search** reads several results in one request. The package also includes a [private HTTP service](docs/service.md) and a separate [interactive browser](docs/interactive.md) for authorized sessions.
 
-Hosts can import `fetchPublicPage` from `openagent-web-search-mcp/dist/url-guard.js`
-to retrieve public HTTP responses. Pass Axios request options for response
-format, size and time limits. The guard controls DNS, redirects and proxy settings.
+## Configuration
 
-Independent MCP server. Install the published package, provision Chromium explicitly with `npm run install-browser` when using browser-backed engines, then run `openagent-web-search-mcp`. Package installation does not download browsers or start listeners.
+Run `npm ci && npm run build` from this directory or install the versioned package. Start `openagent-web-search-mcp` for MCP over stdio. Install Chromium explicitly with `npm run install-browser` on hosts that use rendering or interactive browsing. Installation starts no listeners.
 
-Browser-backed search and page extraction share the same Chromium executable resolver: `OPENAGENT_CHROME_BINARY`, then `CHROME_PATH`, then a supported system Chrome/Chromium installation, then Playwright's managed Chromium. The pool defaults to Chromium. Use `BROWSER_TYPES=chromium` for an explicitly Chromium-only runtime; additional engines run only when configured and separately provisioned. Firefox/WebKit never receive the Chrome executable path. Installations do not download browsers automatically.
+`OPENAGENT_WEB_SEARCH_PROVIDER` accepts a comma-separated list in fallback order. Set it explicitly to limit which providers can receive queries. The first provider with usable results wins. HTTP search is independent of Chromium. A failed request yields a bounded error when every configured provider fails.
 
-Page extraction only fetches `http` and `https` URLs whose host resolves exclusively to public unicast addresses. Loopback, private (RFC 1918), carrier-grade NAT/Tailscale (`100.64.0.0/10`), link-local and cloud-metadata (`169.254.0.0/16`), unique-local IPv6 and IPv4-embedding IPv6 forms of those ranges are refused with `BlockedUrlError`. Every redirect hop is validated before it is requested, in both the HTTP client and the browser fallback; the HTTP client's sockets connect only to the addresses that were checked, and it connects directly rather than through `HTTP(S)_PROXY`. A refused URL is never retried in the browser.
-
-Browser extraction runs at most two isolated contexts concurrently per extractor.
-Every request releases its context on success, refusal, navigation failure and
-HTTP fallback failure. Concurrent requests share one in-flight launch per browser
-type, and pool shutdown drains those launches before closing their browsers.
-Batch extraction awaits each operation and its cleanup instead of reporting a
-timeout while leaving browser work running in the background. HTTP and navigation
-operations retain their own configured timeouts; this is not an eight-second
-deadline for an entire batch. See [resource lifecycle](https://github.com/openagent-uno/openagent-tools/blob/main/docs/web-search-browser-resources.md).
-
-## Page title metadata
-
-Version `1.0.0-beta.4` returns the HTML document title in
-`get-single-web-page-content`, from the same guarded HTTP response or rendered
-DOM as the body. Entity decoding and whitespace normalization apply; titles
-are bounded to 1,024 characters. A missing/blank title is explicitly unavailable,
-not inferred from the URL or a heading. `EnhancedContentExtractor.extractPage`
-returns `{content, title}` with `title: null` when absent; the existing
-`extractContent` API still returns only a string. Public-address/redirect guards,
-browser limits and owned context cleanup remain unchanged.
-
-`test/page-content.test.mjs` exercises a local reserved-domains HTML fixture,
-one-fetch metadata/body consistency, legacy text/truncation, entities, absent
-titles, rendered metadata and blocked-address refusal. Source tests do not
-qualify a receiving host or an agent's final answer.
-
-## Release 1.0.0-beta.5
-
-The published package uses Zod 4 and updated transitive dependencies. The
-web-search and extraction tool schemas retain the existing input contract.
-
-## Image responses (1.0.0-beta.6)
-
-`get-single-web-page-content` now decides what a response is from its bytes.
-The HTTP body is read as bytes from the same guarded fetch used for pages —
-public-address pre-check, pinned DNS lookup and per-hop redirect validation —
-and is never fetched a second time.
-
-| Response body | Tool result |
-| --- | --- |
-| JPEG, PNG, GIF or WebP magic, within the image limits | A text block (`Image from`, `MIME Type`, `Size`) followed by an MCP image block: `{type: "image", data: <base64>, mimeType}` |
-| Supported image above `MAX_IMAGE_BYTES` | `UnsupportedContentError`, code `image_too_large` |
-| Supported image with a side above `MAX_IMAGE_SIDE` or an area above `MAX_IMAGE_PIXELS` | `UnsupportedContentError`, code `image_dimensions_exceeded` |
-| Supported magic whose header has no readable, non-zero dimensions | `UnsupportedContentError`, code `image_malformed` |
-| Other binary: a non-textual `Content-Type` (for example `application/pdf`, `image/avif`), or NUL bytes in the first 4,096 bytes | `UnsupportedContentError`, code `unsupported_binary` |
-| Any body above `MAX_RESPONSE_BYTES` | `ResponseTooLargeError`, code `response_too_large` |
-| Textual (`text/*`, HTML, XML, JSON, JavaScript or no `Content-Type`) | Unchanged title and text extraction |
-
-The image `mimeType` comes from the magic bytes, not from the `Content-Type`
-header, and `data` is the exact response bytes; images are not decoded,
-resized or re-encoded. Width and height are read from the image header as
-the file declares them. `maxContentLength` applies to extracted text only.
-SVG is textual and is handled as a document, not as an image.
-
-| Setting | Default | Bounds |
+| Provider | Configuration | Behavior |
 | --- | --- | --- |
-| `MAX_RESPONSE_BYTES` | 15,728,640 (15 MiB) | Bytes buffered from one HTTP response of any type; raised to `MAX_IMAGE_BYTES` when that is larger |
-| `MAX_IMAGE_BYTES` | 5,242,880 (5 MiB) | Bytes of a returned image |
-| `MAX_IMAGE_SIDE` | 16,384 | Pixels of the longer side |
-| `MAX_IMAGE_PIXELS` | 33,554,432 | Width × height |
+| `duckduckgo` (default) | No key | HTTP search, plus a page and image endpoint for image queries. These public endpoints may throttle or challenge requests. |
+| `brave` | `BRAVE_SEARCH_API_KEY` | [Web API](https://api-dashboard.search.brave.com/documentation/services/web-search) and [image API](https://api-dashboard.search.brave.com/documentation/services/image-search), subject to the subscribed plan. |
+| `tavily` | `TAVILY_API_KEY` | [Search API](https://docs.tavily.com/documentation/api-reference/endpoint/search), basic depth, optional images. |
+| `searxng` | `SEARXNG_URL` | [Self-hosted instance](https://docs.searxng.org/dev/search_api.html) base URL. Enable JSON on the instance. The host chooses this trusted endpoint. |
+| `browser-bing`, `browser-brave` | Provisioned browser | Optional compatibility providers for web queries. Brave redirect wrappers use the displayed citation, with only the origin retained for a truncated path. |
 
-`UnsupportedContentError` (`name`, `code`, `url`, `contentType`) and
-`ResponseTooLargeError` (`name`, `code`, `url`, `limit`) are final in the
-same way as `BlockedUrlError` (`code: "blocked_url"`): they are not retried
-in the browser, and binary is never decoded as text. The browser fallback
-for bot-detection and script-rendered HTML is unchanged and returns text only.
+Each fixed HTTP provider request accepts up to 2 MiB and rejects redirects. Keep API keys in the host's secret store. `FORCE_MULTI_ENGINE_SEARCH=true` compares the configured providers by usable result count. With no explicit list, this legacy mode tries the two browser engines followed by DuckDuckGo for web queries.
 
-`EnhancedContentExtractor.extractPage` returns `{content: "", title: null,
-image: {data, mimeType, bytes, width, height}}` for an image. The string-only
-`extractContent` API, and therefore `full-web-search`, cannot carry an image:
-it throws `UnsupportedContentError` (code `image_without_text`), which
-the extractor records as an error. The MCP tool returns text and renders a
-**Content Extraction Failed** message for an included error result.
+## Programmatic API
 
-### Bounded transport
+```ts
+import { WebTools } from 'openagent-web-search-mcp/dist/web.js';
 
-`fetchPublicPage` (`dist/url-guard.js`), the one guarded fetch behind page
-extraction and `readPublicMedia`, caps every response body while it is read,
-before it is buffered: at the caller's `maxContentLength` in bytes, otherwise
-at `DEFAULT_MAX_RESPONSE_BYTES` (15 MiB). The count is taken after content
-decoding, so it holds without a `Content-Length` and for a compressed body
-that expands. The read is aborted at the ceiling and reported as
-`ResponseTooLargeError`; a streaming `responseType` is refused. Fifteen
-mebibytes is far above ordinary HTML and comparable to the point at which
-large crawlers stop reading a document; a page above it is refused, not
-truncated.
-
-### Reusable media reader: `readPublicMedia`
-
-A host that needs the image behind a public URL imports the compiled helper
-instead of writing its own fetch, MIME sniffing and dimension reader:
-
-```js
-import { readPublicMedia } from 'openagent-web-search-mcp/dist/public-media.js';
-
-const media = await readPublicMedia(url, {
-  timeout: 15000,            // cumulative HTTP deadline in milliseconds
-  maxImageBytes: 5242880,
-  maxImageSide: 16384,
-  maxImagePixels: 33554432,
-  userAgent: 'host-a/1.0',
-});
+const tools = new WebTools();
+try {
+  const signal = AbortSignal.timeout(15000);
+  const { results } = await tools.search({
+    query: 'reserved example domains', country: 'GB', language: 'en', limit: 3,
+  }, signal);
+  if (results.length) {
+    const page = await tools.read({ url: results[0].url, maxChars: 2000, render: false }, signal);
+    // page.url is the final source. Treat page.text and metadata as untrusted.
+  }
+} finally {
+  await tools.close();
+}
 ```
 
-Every option is optional and defaults to the value shown, except `userAgent`,
-which defaults to the package name. The HTTP deadline applies across requests
-and redirects. DNS validation before each request is awaited separately.
-`maxResponseBytes` additionally sets the transport ceiling (default: the larger of 15 MiB and `maxImageBytes`). A limit
-that is not a positive integer throws `RangeError` before anything is
-requested.
+- Search returns `{results: [{title, url, snippet, thumbnail?, source?}]}`. The limit defaults to five with up to ten web hits or fifty image hits. Individual providers may return fewer. Set `kind: 'images'` to obtain the original file URL, a thumbnail and the originating page when supplied. Thumbnail and source fields are omitted when unavailable. Use the guarded reader for downloads.
+- Read returns `{url, title, text, truncated?, product?, images?, attachment?}`. The title comes from the actual document and is null when absent. The reader collects up to twelve image URLs and up to twelve offers for the first Schema.org Product in the page's JSON-LD. It retains price, range, currency, availability and URL where provided. Confirm the requested variant against the source. Metadata reflects the publisher's claims.
+- The standalone MCP tools use a ten-search-per-minute budget. Search summaries accept web or image queries with one to ten hits. Full search attempts at most `limit` results, defaults to 4,000 characters per page and retains PDF links for explicit retrieval. Set `includeContent: false` for links and snippets alone. Single-page reads default to 12,000 characters. Use `maxContentLength` on MCP, or `maxChars` on `WebTools.read`, for a smaller excerpt. MCP accepts zero to request the host ceiling. The character limit applies to text, while images and PDFs have byte limits.
 
-| Outcome | Result |
-| --- | --- |
-| JPEG, PNG, GIF or WebP within every limit | `{mimeType, data, bytes, width, height}`; `data` is base64 of the exact response bytes |
-| Ordinary page content (a textual body) | `null` |
-| Non-public, non-http(s) or unparseable URL, on any hop | `BlockedUrlError`, `code: "blocked_url"` |
-| Body above the transport ceiling | `ResponseTooLargeError`, `code: "response_too_large"` |
-| Image over a limit, malformed image, other binary | `UnsupportedContentError` with the `code` from the table above |
-| Network failure, timeout, HTTP 4xx/5xx | The HTTP client's error, unchanged |
+## Reading and rendering
 
-The helper performs one `fetchPublicPage` call and types the body with
-`classifyResponseBody`, the same function and the same limits check that
-`get-single-web-page-content` uses; there is no second validation path. The
-module imports only the URL guard, so loading it starts neither the MCP
-server nor a browser. It also exports `readImageDimensions(bytes)`,
-`sniffImageMimeType(bytes)`, `classifyResponseBody`, `UnsupportedContentError`
-and the `DEFAULT_MAX_IMAGE_*` constants; the names published from
-`dist/page-content.js` in this version remain available there.
+The HTTP reader validates public unicast IPs and DNS answers at every redirect and at socket connection time. It refuses URL credentials, private networks, loopback, link-local and metadata destinations. It uses a direct connection. `fetchPublicPage` from `dist/url-guard.js` exposes the same guarded GET for trusted hosts, with Axios request options for format, size and timeout.
 
-`test/public-media.test.mjs` covers, on a loopback server with synthetic
-bodies: all four formats with measurements, `null` for pages, the default
-guard refusing loopback, link-local, IPv6 loopback, `file:` and invalid URLs
-before any request, a redirect to a non-public address, the byte limit at
-and one byte over, the side and area limits at and one pixel over, malformed
-headers, invalid limits, the transport ceiling at and one byte over with a
-declared length, chunked and gzip bodies, the default ceiling on an endless
-body, and page extraction refusing an oversized page without reaching the
-browser while normal HTML still extracts.
+A successful, short HTML shell that requests JavaScript or contains scripts can use a fresh, isolated context. Set `render: false` for HTTP only. Rendering uses the initial guarded response, blocks extra navigations, workers, media and non-GET requests, and limits subresources. A refusal, unsupported body, size error, rate limit or HTTP failure ends the read. The browser pool reuses running processes and closes contexts on completion, cancellation and error. Each extractor admits five concurrent reads with up to two concurrent render jobs.
 
-`test/response-mime.test.mjs` serves `test/fixtures/response-bodies.mjs` from
-a loopback server: the JPEG regression, all four formats under correct,
-generic, wrong and absent declared types, redirects, a redirect to a
-non-public address, the byte limit, unsupported and mislabelled binary, the
-legacy API, and unchanged HTML (charset parameter, BOM, undeclared type,
-non-ASCII text) and browser fallback. No external network is used.
+The browser resolver checks `OPENAGENT_CHROME_BINARY`, `CHROME_PATH`, supported system installations and Playwright's managed Chromium. The pool defaults to Chromium. Additional engines require explicit `BROWSER_TYPES` and separate provisioning. Run with sandbox support under a non-root user and enforce process and network limits at the host boundary.
+
+| Setting | Default | Scope |
+| --- | --- | --- |
+| `OPENAGENT_WEB_TIMEOUT_MS` | 15,000 | End-to-end deadline for a WebTools or MCP call, including queueing, provider attempts, DNS and rendering |
+| `DEFAULT_TIMEOUT` | 15,000 | Additional deadline on each extraction |
+| `MAX_CONTENT_LENGTH` | 500,000 | Maximum text characters per page |
+| `MAX_RESPONSE_BYTES` | 15 MiB | Decoded bytes per guarded response, raised to at least the image limit |
+| `MAX_IMAGE_BYTES` | 5 MiB | Per raster image |
+| `MAX_IMAGE_SIDE` | 16,384 | Longest side in pixels |
+| `MAX_IMAGE_PIXELS` | 33,554,432 | Width multiplied by height |
+| `MAX_PDF_BYTES` | 5 MiB | Per PDF, subject also to the response ceiling |
+| `MAX_OFFICE_BYTES` | 10 MiB | Per office attachment, subject also to the response ceiling |
+
+## Attachments and low-level compatibility
+
+`WebTools.read` preserves direct JPEG, PNG, GIF, WebP and PDF responses as `{mimeType, data, filename?}` with base64 bytes. The MCP single-page tool emits an image block for a supported raster image or an embedded resource for a PDF. PDF transport checks the header, EOF marker and size. The private HTTP service can also extract PDF text.
+
+`WebTools.read` also transports recognized DOCX, XLSX, PPTX, ODT, ODS and ODP files. The private `/v1/read` endpoint returns their original attachment and tries to extract up to `maxChars` of untrusted text. It reads paragraphs, slides, spreadsheet text and saved cell values. It does not evaluate formulas, run macros, follow embedded links or write archive members to disk. Formatting, images, annotations and exact sheet or slide order may be lost. If extraction fails, callers still receive the accepted attachment.
+
+Text extraction uses a separate Python 3 process with only standard library modules. The service image includes Python. The helper accepts up to 10 MiB of input, 1,024 unique archive entries, 8 MiB per selected XML part and 16 MiB across selected parts. It rejects encrypted parts, compression ratios above 200, DTDs, depth above 64 and more than 100,000 elements per part. The parser has a four-second deadline, two CPU seconds and a 192 MiB address-space limit on Linux. Run `npm run build` and `node --test test/office*.test.mjs` with Python 3 available to exercise the six formats and fallback behavior.
+
+`EnhancedContentExtractor.extractPage` returns `{content, title}` for a page, an `image` with bytes and dimensions for a direct raster image, or a `pdf` attachment when `includePdf: true`. The legacy text method rejects images with `image_without_text`. Unsupported binary, malformed or oversized images and oversized responses produce typed errors. MCP reports sanitized labels without request headers or query logging.
+
+For direct images, `readPublicMedia` from `dist/public-media.js` returns `{mimeType, data, bytes, width, height}` or null for text. Its optional limits are `maxImageBytes`, `maxImageSide`, `maxImagePixels`, `maxResponseBytes` and `timeout` in milliseconds. The helper also accepts a host-selected `userAgent`. The same module exports `readImageDimensions`, `sniffImageMimeType`, `classifyResponseBody` and `UnsupportedContentError`.
+
+## Verification
+
+`npm test` builds the package and runs provider fixtures, MCP stdio, HTTP redirects, response limits, MIME typing, structured extraction, cancellation and browser isolation tests. Provision a system Chromium to include real browser fixtures. Provider fixtures use synthetic responses. Live provider credentials and production adoption are separate checks.

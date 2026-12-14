@@ -1,5 +1,7 @@
 # Independent OpenAgent tools
 
+- [Shared Web v1](../packages/web-search/docs/service.md) covers search, public content, browser sessions, operator controls and client adapters.
+
 - [Browser lifecycle and permission verification](browser-reference-reliability.md)
   covers exact supervised endpoint recovery, tab handle retirement and
   context-bound revocation in device-tools b20.
