@@ -20,6 +20,7 @@ import (
 
 	"github.com/openagent-uno/openagent-tools/packages/connectors/definitions"
 	"github.com/openagent-uno/openagent-tools/packages/connectors/domain"
+	"github.com/openagent-uno/openagent-tools/packages/connectors/oauth"
 )
 
 type reviewedAuthentication struct {
@@ -487,6 +488,21 @@ func (a *ReviewedBatchAdapter) Operations() []domain.Operation {
 	return out
 }
 
+func (a *ReviewedBatchAdapter) OperationsForConnection(connection domain.Connection) []domain.Operation {
+	operations := a.Operations()
+	if a.Provider() != oauth.PostHogAPIProvider || len(connection.Config) == 0 || string(bytes.TrimSpace(connection.Config)) == "{}" {
+		return operations
+	}
+	if boundPostHogProject(connection.Config).id != "" {
+		for _, operation := range operations {
+			if operation.Name == PostHogProjectGet {
+				return []domain.Operation{PostHogBoundProjectRead(operation)}
+			}
+		}
+	}
+	return nil
+}
+
 type reviewedCursor struct {
 	CredentialBinding string `json:"credential_binding"`
 	Signature         string `json:"signature"`
@@ -518,14 +534,35 @@ func (a *ReviewedBatchAdapter) prepare(inv domain.Invocation, authenticate bool)
 	if !ok {
 		return inv, op, "", domain.ErrUnsupported
 	}
-	if inv.ID == "" || inv.Operation.Provider != a.Provider() || inv.Operation.Capability != a.Capability() || inv.Operation.Risk != domain.RiskRead || inv.Operation.Mode != domain.OperationTyped || inv.Connection.Provider != a.Provider() || inv.Connection.Validate(inv.Principal.WorkspaceID, a.Capability()) != nil || inv.Principal.BoundConnectionID != "" && inv.Principal.BoundConnectionID != inv.Connection.ID || len(inv.Connection.Config) > 0 && string(bytes.TrimSpace(inv.Connection.Config)) != "{}" || !domain.GrantsScopes(inv.Connection.Scopes, op.scopes) {
+	if inv.ID == "" || inv.Operation.Provider != a.Provider() || inv.Operation.Capability != a.Capability() || inv.Operation.Risk != domain.RiskRead || inv.Operation.Mode != domain.OperationTyped || inv.Connection.Provider != a.Provider() || inv.Connection.Validate(inv.Principal.WorkspaceID, a.Capability()) != nil || inv.Principal.BoundConnectionID != "" && inv.Principal.BoundConnectionID != inv.Connection.ID || !domain.GrantsScopes(inv.Connection.Scopes, op.scopes) {
 		return inv, op, "", domain.ErrDenied
+	}
+	var postHog postHogProject
+	if len(inv.Connection.Config) > 0 && string(bytes.TrimSpace(inv.Connection.Config)) != "{}" {
+		if a.Provider() != oauth.PostHogAPIProvider || inv.Operation.Name != PostHogProjectGet ||
+			len(inv.Connection.Scopes) != 1 || inv.Connection.Scopes[0] != oauth.PostHogAPIProjectScope {
+			return inv, op, "", domain.ErrDenied
+		}
+		postHog = boundPostHogProject(inv.Connection.Config)
+		if postHog.id == "" {
+			return inv, op, "", domain.ErrInvalidArguments
+		}
 	}
 	if len(inv.Arguments) == 0 || int64(len(inv.Arguments)) > a.definition.Manifest.MaxRequestBytes {
 		return inv, op, "", domain.ErrInvalidArguments
 	}
 	v, e := microsoftGraphJSON(inv.Arguments)
-	if e != nil || !op.publicSchema.valid(v) {
+	if e != nil {
+		return inv, op, "", domain.ErrInvalidArguments
+	}
+	if postHog.id != "" {
+		args, ok := v.(map[string]any)
+		if !ok || len(args) != 0 {
+			return inv, op, "", domain.ErrInvalidArguments
+		}
+		v = map[string]any{"organization_id": postHog.organization, "project_id": postHog.id}
+	}
+	if !op.publicSchema.valid(v) {
 		return inv, op, "", domain.ErrInvalidArguments
 	}
 	args := v.(map[string]any)
@@ -587,6 +624,18 @@ func (a *ReviewedBatchAdapter) Invoke(ctx context.Context, inv domain.Invocation
 	if inv.Credential.IsNone() {
 		return domain.Result{}, domain.ErrDenied
 	}
+	var postHog postHogProject
+	if a.Provider() == oauth.PostHogAPIProvider {
+		postHog = boundPostHogProject(inv.Connection.Config)
+		if err := inv.Credential.WithSecret(time.Now(), func(kind domain.CredentialKind, _ []byte) error {
+			if (postHog.id != "") != (kind == domain.CredentialOAuth2Bearer) {
+				return domain.ErrDenied
+			}
+			return nil
+		}); err != nil {
+			return domain.Result{}, domain.ErrDenied
+		}
+	}
 	capture := &reviewedCaptureDoer{next: a.http.doer, maximum: a.definition.Manifest.MaxResponseBytes, credential: inv.Credential}
 	engine := *a.http
 	engine.doer = capture
@@ -647,6 +696,13 @@ func (a *ReviewedBatchAdapter) Invoke(ctx context.Context, inv domain.Invocation
 	clean, ok := op.projection.project(v)
 	if !ok {
 		return fail()
+	}
+	if postHog.id != "" {
+		selected := postHog.projectResult(v)
+		if selected == nil {
+			return fail()
+		}
+		clean = selected
 	}
 	var next string
 	if op.contract.Pagination.Mode == "cursor" {

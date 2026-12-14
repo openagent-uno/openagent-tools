@@ -120,7 +120,13 @@ func (r *Runtime) Tools(binding Binding) ([]domain.Operation, error) {
 		}
 	}
 	tools := []domain.Operation{}
-	for _, tool := range adapter.Operations() {
+	var operations []domain.Operation
+	if policy, ok := adapter.(domain.ConnectionOperationPolicy); ok {
+		operations = policy.OperationsForConnection(binding.Connection)
+	} else {
+		operations = adapter.Operations()
+	}
+	for _, tool := range operations {
 		scopesGranted := domain.GrantsScopes(binding.Connection.Scopes, tool.RequiredScopes)
 		if policy, ok := adapter.(domain.OperationScopePolicy); ok {
 			scopesGranted = policy.OperationScopesGranted(binding.Connection.Scopes, tool.Name)

@@ -40,6 +40,7 @@ const notionMCPQualificationCatalogID = "notion-mcp"
 const notionAPIQualificationCatalogID = "notion-api"
 const miroAPIQualificationCatalogID = "miro-api"
 const asanaAPIQualificationCatalogID = "asana-api"
+const postHogAPIQualificationCatalogID = "posthog"
 const linearMCPQualificationCatalogID = "linear-mcp"
 const mondayMCPQualificationCatalogID = "monday-mcp"
 const mondayAPIQualificationCatalogID = "monday-api"
@@ -83,6 +84,8 @@ var qualificationProfiles = map[string]qualificationProfile{
 		[]string{oauth.AtlassianMCPReadScope}, "files.atlassian_mcp.issues.get"),
 	asanaAPIQualificationCatalogID: readQualification(oauth.AsanaAPIProvider, "asana", domain.Files,
 		[]string{oauth.AsanaAPITasksScope}, "files.asana_api.tasks.get"),
+	postHogAPIQualificationCatalogID: readQualification(oauth.PostHogAPIProvider, "", domain.Files,
+		[]string{oauth.PostHogAPIProjectScope}, providers.PostHogProjectGet),
 	miroAPIQualificationCatalogID: readQualification(oauth.MiroAPIProvider, oauth.MiroMCPProvider, domain.Files,
 		[]string{oauth.MiroAPIBoardsScope}, "files.miro_api.boards.get"),
 	notionAPIQualificationCatalogID: readQualification(oauth.NotionAPIProvider, "notion", domain.Files,
@@ -128,6 +131,9 @@ func validQualification(q QualificationAdmission) bool {
 }
 
 func (q QualificationAdmission) validResource() bool {
+	if q.CatalogID == postHogAPIQualificationCatalogID {
+		return providers.ValidPostHogProjectRef(q.ResourceID)
+	}
 	if q.CatalogID == asanaAPIQualificationCatalogID {
 		return providers.ValidAsanaAPITaskGID(q.ResourceID)
 	}
@@ -157,7 +163,7 @@ func (q QualificationAdmission) permitsConfig(config json.RawMessage) bool {
 		key = "page_id"
 	case asanaAPIQualificationCatalogID:
 		key = "task_gid"
-	case vercelMCPQualificationCatalogID:
+	case vercelMCPQualificationCatalogID, postHogAPIQualificationCatalogID:
 		key = "project_ref"
 	default:
 		return true
@@ -169,7 +175,7 @@ func (q QualificationAdmission) permitsConfig(config json.RawMessage) bool {
 func (q QualificationAdmission) permitsArguments(raw json.RawMessage) bool {
 	var args map[string]json.RawMessage
 	switch q.CatalogID {
-	case asanaAPIQualificationCatalogID, mondayAPIQualificationCatalogID, miroAPIQualificationCatalogID, notionAPIQualificationCatalogID, vercelMCPQualificationCatalogID:
+	case asanaAPIQualificationCatalogID, mondayAPIQualificationCatalogID, miroAPIQualificationCatalogID, notionAPIQualificationCatalogID, vercelMCPQualificationCatalogID, postHogAPIQualificationCatalogID:
 		return strict(raw, &args) && args != nil && len(args) == 0
 	case mondayMCPQualificationCatalogID:
 		// Match exact decimal JSON against the signed resource. This also rejects
@@ -234,7 +240,8 @@ func qualificationProviderAllowed(catalogID string, providers map[string]oauth.P
 		return (mcp.ID == "" || mcp.AppID != p.AppID && mcp.ClientID != p.ClientID) &&
 			oauth.SupportsGrantRevocation(p) && (oauth.Engine{}).ValidateConfiguration(p) == nil
 	}
-	if catalogID == asanaAPIQualificationCatalogID || catalogID == mondayAPIQualificationCatalogID || catalogID == miroAPIQualificationCatalogID {
+	if catalogID == asanaAPIQualificationCatalogID || catalogID == mondayAPIQualificationCatalogID || catalogID == miroAPIQualificationCatalogID ||
+		catalogID == postHogAPIQualificationCatalogID {
 		return oauth.SupportsGrantRevocation(p) && (oauth.Engine{}).ValidateConfiguration(p) == nil
 	}
 	// Workspace MCP already checks Google OAuth targets in the engine. Apply the
@@ -283,6 +290,9 @@ func prepareQualifications(gmail *QualificationAdmission, configured []Qualifica
 			continue
 		}
 		d, ok := registry.Lookup(rule.CatalogID)
+		if ok && rule.CatalogID == postHogAPIQualificationCatalogID {
+			d = privatePostHogDescriptor(d)
+		}
 		if !ok || !qualificationDescriptor(d) || !qualificationProviderAllowed(rule.CatalogID, providers) {
 			return nil, auth.ErrDenied
 		}
@@ -297,6 +307,29 @@ func prepareQualifications(gmail *QualificationAdmission, configured []Qualifica
 		trials[rule.CatalogID] = qualificationTrial{rule, private}
 	}
 	return trials, nil
+}
+
+// Compose the private OAuth surface from the existing reviewed token read.
+// The shared signed registry still publishes the original token contract.
+func privatePostHogDescriptor(d Descriptor) Descriptor {
+	if d.Item.Auth != "token" {
+		return Descriptor{}
+	}
+	for _, operation := range d.Operations {
+		if operation.Name != providers.PostHogProjectGet {
+			continue
+		}
+		operation = providers.PostHogBoundProjectRead(operation)
+		d.Item.Auth = "oauth"
+		d.Item.Description = operation.Description
+		d.Item.Available = false
+		d.Item.ReadTools, d.Item.AgentTools = []string{operation.Name}, []string{}
+		d.Operations = []domain.Operation{operation}
+		d.Setup = Setup{Mode: "oauth", CredentialCustody: "service", Execution: "service", Interaction: "hosted"}
+		d.ContractSHA256 = ""
+		return d
+	}
+	return Descriptor{}
 }
 
 func (q qualificationTrial) admits(installation string, recipient Recipient, now time.Time) bool {

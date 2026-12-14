@@ -735,6 +735,34 @@ returns `unsupported`. Provider acceptance requires a controlled account.
 · [Atlassian MCP domain policy](https://support.atlassian.com/security-and-access-policies/docs/available-atlassian-mcp-server-domains/)
 · [v2 getJiraIssue result evidence](https://github.com/atlassian/atlassian-mcp-server/issues/275).
 
+### Private PostHog REST qualification
+
+Use a separate US Cloud OAuth application or a public dynamically registered
+client with exactly `project:read`. Configure provider `posthog` with S256
+PKCE, no secret file, and `none` for both token and revocation client
+authentication. Register the broker's `/v1/oauth/posthog/callback`.
+The fixed targets are `https://us.posthog.com/oauth/authorize/`,
+`https://us.posthog.com/oauth/token/`, and
+`https://us.posthog.com/oauth/revoke/`.
+
+Add a `qualifications` rule for `posthog` with an expiry within 24 hours,
+scoped to one approved installation and recipient. The rule's `resource_id` and the
+connection's `config.project_ref` must match exactly as
+`<lowercase organization UUID>/<positive decimal project ID>`. The
+private catalog exposes only `files.posthog.projects.get` with empty
+arguments. The runtime supplies both path segments from the verified
+binding and keeps only the returned project ID and name after matching
+the response to the selected organization and project.
+
+Explicit disconnect revokes the refresh and access tokens before reporting
+provider revocation confirmed. Keep the OAuth trial private until a
+provider-backed owner authorization, read and revocation are qualified.
+The public `posthog` descriptor and existing personal API token flows
+keep their existing contract.
+
+[PostHog OAuth](https://posthog.com/docs/api/oauth) ·
+[PostHog projects API](https://posthog.com/docs/api/projects)
+
 ### Private Asana REST qualification
 
 Create a separate OAuth app for the Asana Platform API. In the developer

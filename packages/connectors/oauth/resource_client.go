@@ -24,6 +24,12 @@ const (
 	AsanaAPIToken             = "https://app.asana.com/-/oauth_token"
 	AsanaAPIRevoke            = "https://app.asana.com/-/oauth_revoke"
 	asanaAPITokenInfo         = "https://app.asana.com/-/token_info"
+	PostHogAPIProvider        = "posthog"
+	PostHogAPIProjectScope    = "project:read"
+	PostHogAPIIssuer          = "https://us.posthog.com"
+	PostHogAPIAuthorize       = PostHogAPIIssuer + "/oauth/authorize/"
+	PostHogAPIToken           = PostHogAPIIssuer + "/oauth/token/"
+	PostHogAPIRevoke          = PostHogAPIIssuer + "/oauth/revoke/"
 	AirtableMCPProvider       = "airtable_mcp"
 	AirtableMCPIssuer         = "https://airtable.com/oauth2/v1"
 	AirtableMCPResource       = "https://mcp.airtable.com"
@@ -111,6 +117,17 @@ func resourceOAuthClient(id string) (resourceClientProfile, bool) {
 			authMethod:       clientSecretPost,
 			refresh:          true,
 		}, true
+	case PostHogAPIProvider:
+		return resourceClientProfile{
+			authorizationURL: PostHogAPIAuthorize,
+			tokenURL:         PostHogAPIToken,
+			revocationURL:    PostHogAPIRevoke,
+			scope:            PostHogAPIProjectScope,
+			authMethod:       PublicClientAuth,
+			revocationAuth:   PublicClientAuth,
+			refresh:          true,
+			requireScope:     true,
+		}, true
 	case MondayAPIProvider:
 		return resourceClientProfile{
 			authorizationURL: MondayStaticIssuer + "/oauth2/authorize",
@@ -189,10 +206,11 @@ func (p Provider) IsMondayOAuth21App() bool {
 	return p.ID == MondayAPIProvider || p.IsMondayStaticApp()
 }
 
-// RequiresPrivateQualification covers resource-bound clients and the
-// reviewed Monday apps that do not send an OAuth resource indicator.
+// RequiresPrivateQualification covers OAuth clients that need a broker-owned
+// admission, including reviewed clients without an OAuth resource indicator.
 func (p Provider) RequiresPrivateQualification() bool {
-	return p.Resource != "" || p.IsMondayOAuth21App() || p.ID == NotionAPIProvider || p.ID == MiroAPIProvider || p.ID == AsanaAPIProvider
+	return p.Resource != "" || p.IsMondayOAuth21App() || p.ID == NotionAPIProvider || p.ID == MiroAPIProvider || p.ID == AsanaAPIProvider ||
+		p.ID == PostHogAPIProvider
 }
 
 // SupportsGrantRevocation requires explicit evidence at the revocation
@@ -219,6 +237,13 @@ func SupportsGrantRevocation(p Provider) bool {
 }
 
 func validOAuthClient(p Provider, scopes []string) bool {
+	if p.ID == PostHogAPIProvider {
+		callback, ok := cleanMetadataURL(p.RedirectURI)
+		if !ok || callback.Path != "/v1/oauth/posthog/callback" || !validAPIOnlyToken(p.ClientID) ||
+			p.RevocationURL != PostHogAPIRevoke || p.RevocationEndpointAuthMethod != PublicClientAuth {
+			return false
+		}
+	}
 	if p.ID == MiroAPIProvider {
 		return p.TokenEndpointAuthMethod == clientSecretPost && p.SecretFile != "" && !p.PKCE &&
 			p.MCPAppMode == "" && p.Resource == "" && len(p.Scopes) == 1 && p.Scopes[0] == MiroAPIBoardsScope &&

@@ -408,6 +408,12 @@ type Adapter interface {
 	Invoke(context.Context, Invocation) (Result, error)
 }
 
+// ConnectionOperationPolicy lets an adapter narrow its typed operation surface
+// for a resource-bound connection while keeping its general catalog unchanged.
+type ConnectionOperationPolicy interface {
+	OperationsForConnection(Connection) []Operation
+}
+
 // OperationScopePolicy lets a reviewed provider express documented scope
 // implications for its own compiled operations. Hosts retain their local grants;
 // adapters without this optional policy keep exact RequiredScopes matching.
