@@ -1,5 +1,5 @@
 {
-  "version": "0.1.24",
+  "version": "0.1.25",
   "connectors": [
     {
       "id": "onedrive",
@@ -200,6 +200,22 @@
       "provider": "pegel_online",
       "readTools": [
         "files.pegel_online.water_level.get"
+      ],
+      "agentTools": [],
+      "available": false,
+      "unavailableReason": "Central execution requires a qualified service."
+    },
+    {
+      "id": "nws",
+      "name": "National Weather Service",
+      "description": "Read the latest reported conditions and observation time for a public US weather station. Data from api.weather.gov.",
+      "category": "Data",
+      "auth": "none",
+      "icon": "cloud",
+      "capability": "files",
+      "provider": "nws",
+      "readTools": [
+        "files.nws.observations.get_latest"
       ],
       "agentTools": [],
       "available": false,
