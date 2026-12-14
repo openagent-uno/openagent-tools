@@ -81,7 +81,7 @@ func TestLoadServiceAllCatalogEntriesAreDisabledByDefault(t *testing.T) {
 	if strictJSON(snapshot.Payload, &catalog) != nil {
 		t.Fatal("invalid generated catalog")
 	}
-	if len(catalog.Connectors) != 134 || len(catalog.Connectors) != len(connectors.Catalog()) {
+	if len(catalog.Connectors) != 135 || len(catalog.Connectors) != len(connectors.Catalog()) {
 		t.Fatalf("compiled catalog coverage changed: %d", len(catalog.Connectors))
 	}
 	for _, descriptor := range catalog.Connectors {
@@ -127,11 +127,22 @@ func TestLoadServiceExplicitQualificationDoesNotEnableOtherEntries(t *testing.T)
 	}
 }
 
-func TestLoadServiceUSGSEarthquakesRequiresExplicitQualification(t *testing.T) {
-	id := providers.USGSEarthquakesProvider
+func TestLoadServiceKeylessReadRequiresExplicitQualification(t *testing.T) {
+	for provider, operation := range map[string]string{
+		providers.USGSEarthquakesProvider: providers.USGSEarthquakesRead,
+		providers.SMHIProvider:            providers.SMHIForecastRead,
+	} {
+		t.Run(provider, func(t *testing.T) {
+			assertQualifiedKeylessRead(t, provider, operation)
+		})
+	}
+}
+
+func assertQualifiedKeylessRead(t *testing.T, id, expectedOperation string) {
+	t.Helper()
 	card, ok := connectors.Lookup(id)
 	if !ok || card.Auth != "none" || card.Available {
-		t.Fatal("the SDK exposed an unqualified USGS connector")
+		t.Fatal("the SDK exposed an unqualified connector")
 	}
 	f := newServiceConfigFixture(t)
 	defaults := BuildDescriptors(f.runtime, nil, nil)
@@ -151,9 +162,9 @@ func TestLoadServiceUSGSEarthquakesRequiresExplicitQualification(t *testing.T) {
 			t.Fatalf("qualification enabled the wrong connector: %s", item.Item.ID)
 		}
 		if item.Item.ID == id && (candidate.Setup.Mode != "none" || candidate.Setup.Interaction != "none" ||
-			len(candidate.Operations) != 1 || candidate.Operations[0].Name != providers.USGSEarthquakesRead ||
+			len(candidate.Operations) != 1 || candidate.Operations[0].Name != expectedOperation ||
 			candidate.Operations[0].Risk != domain.RiskRead || candidate.Operations[0].Mode != domain.OperationTyped) {
-			t.Fatal("invalid qualified USGS connector contract")
+			t.Fatal("invalid qualified credential-free connector contract")
 		}
 	}
 }

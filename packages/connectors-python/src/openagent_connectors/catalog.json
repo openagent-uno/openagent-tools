@@ -254,6 +254,22 @@
       "unavailableReason": "Central execution requires a qualified service."
     },
     {
+      "id": "smhi",
+      "name": "SMHI",
+      "description": "Read one forecast step for a public point in the SMHI forecast area. Data from SMHI.",
+      "category": "Data",
+      "auth": "none",
+      "icon": "cloud",
+      "capability": "files",
+      "provider": "smhi",
+      "readTools": [
+        "files.smhi.forecast.get_point"
+      ],
+      "agentTools": [],
+      "available": false,
+      "unavailableReason": "Central execution requires a qualified service."
+    },
+    {
       "id": "exa",
       "name": "Exa",
       "description": "Search the public web and fetch page content through Exa's keyless MCP service. Provider free-use limits apply.",

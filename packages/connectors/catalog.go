@@ -107,6 +107,11 @@ var catalogEntries = []CatalogEntry{
 		ReadTools: []string{providers.EnvironmentCanadaObservationRead}, AgentTools: []string{},
 	}},
 	{Item: Item{
+		ID: providers.SMHIProvider, Name: "SMHI", Description: "Read one forecast step for a public point in the SMHI forecast area. Data from SMHI.",
+		Category: "Data", Auth: "none", Icon: "cloud", Capability: "files", Provider: providers.SMHIProvider,
+		ReadTools: []string{providers.SMHIForecastRead}, AgentTools: []string{},
+	}},
+	{Item: Item{
 		ID: "exa", Name: "Exa", Description: "Search the public web and fetch page content through Exa's keyless MCP service. Provider free-use limits apply.",
 		Category: "Data", Auth: "none", Icon: "search", Capability: "files", Provider: "exa",
 		ReadTools: []string{"files.exa.search", "files.exa.fetch"}, AgentTools: []string{},
@@ -308,7 +313,8 @@ func Catalog() []CatalogEntry {
 			items[i].UnavailableReason = items[i].Name + " is available only through a private qualification."
 		}
 		if items[i].ID == providers.USGSEarthquakesProvider || items[i].ID == providers.PegelOnlineID || items[i].ID == providers.NWSProvider ||
-			items[i].ID == providers.DWDWeatherWarningsProvider || items[i].ID == providers.EnvironmentCanadaProvider {
+			items[i].ID == providers.DWDWeatherWarningsProvider || items[i].ID == providers.EnvironmentCanadaProvider ||
+			items[i].ID == providers.SMHIProvider {
 			items[i].Available = false
 			items[i].UnavailableReason = "Central execution requires a qualified service."
 		}

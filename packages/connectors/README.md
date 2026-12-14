@@ -157,6 +157,26 @@ bypass header. Services should keep aggregate traffic below the published
 threshold of 86,400 requests per day unless they coordinate with MSC.
 [MSC Open Data usage policy](https://eccc-msc.github.io/open-data/usage-policy/readme_en/).
 
+## SMHI point forecast candidate
+
+`smhi` has auth mode `none` and is unavailable until a Central service
+explicitly qualifies it. `files.smhi.forecast.get_point` accepts one finite
+WGS84 latitude and longitude for a public point. It sends a single HTTPS
+GET to `opendata-download-metfcst.smhi.se` with the SNOW1gv1 point path,
+longitude first and coordinates rounded to at most six decimals. The
+request fixes the forecast to one step and three fields. It has a 12 second
+timeout and a 16 KiB response limit, with retries and redirects disabled.
+A 404 is reported as a point lookup error. [SMHI SNOW1gv1 API examples](https://opendata.smhi.se/metfcst/snow1gv1/examples)
+
+The typed result contains the forecast creation, reference and validity times
+in UTC, with available air temperature in Celsius, wind speed in metres per
+second and the SMHI weather symbol code. Missing measurements are omitted.
+The result credits SMHI, links to CC BY 4.0 and indicates that the forecast
+fields were selected and timestamps normalized. Retain that attribution
+and transformation notice when displaying the data, and respect the
+provider's cache directives. [SMHI open data terms](https://www.smhi.se/data/om-smhis-data/villkor-for-anvandning)
+· [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
+
 ## Google Workspace MCP read-only adapters
 
 The separate `google-drive-mcp` entry exposes title search and metadata by
