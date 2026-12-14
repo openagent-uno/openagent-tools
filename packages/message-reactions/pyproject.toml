@@ -1,0 +1,12 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "openagent-message-reactions"
+version = "0.1.0b1"
+description = "Session-scoped reaction capability for conversation hosts"
+requires-python = ">=3.11"
+
+[tool.setuptools.package-data]
+openagent_message_reactions = ["tool.json"]

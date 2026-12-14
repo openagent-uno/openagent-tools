@@ -7,6 +7,7 @@ Tools is independent of the reasoning engine and any embedding application.
 
 | Directory / distribution | Responsibility and communication |
 | --- | --- |
+| [Message reactions](../packages/message-reactions/README.md) | Scoped conversation feedback, Python and JavaScript |
 | `packages/tool-protocol/` / `openagent-tool-protocol` | Neutral manifests, risk classification, full ToolResult and optional MCP transport |
 | `packages/mcp-client/` / `openagent-mcp-client` | Independent operation-scoped official MCP SDK client; typed errors, bounded catalogs and cancellation preservation |
 | [`packages/media-inspector/`](../packages/media-inspector/README.md) / `openagent-media-inspector` | Private HTTP and direct Python media previews from authorized bytes and a separate allowlisted sharing-link gateway; no agent loop, provider credential or document store |
