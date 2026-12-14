@@ -86,6 +86,8 @@ var qualificationProfiles = map[string]qualificationProfile{
 		[]string{oauth.AsanaAPITasksScope}, "files.asana_api.tasks.get"),
 	postHogAPIQualificationCatalogID: readQualification(oauth.PostHogAPIProvider, "", domain.Files,
 		[]string{oauth.PostHogAPIProjectScope}, providers.PostHogProjectGet),
+	oauth.DigitalOceanProvider: readQualification(oauth.DigitalOceanProvider, "", domain.Files,
+		[]string{oauth.DigitalOceanProjectScope}, providers.DigitalOceanProjectOperation),
 	oauth.TodoistProvider: readQualification(oauth.TodoistProvider, "", domain.Files,
 		[]string{oauth.TodoistReadScope}, providers.TodoistProjectOperation),
 	miroAPIQualificationCatalogID: readQualification(oauth.MiroAPIProvider, oauth.MiroMCPProvider, domain.Files,
@@ -139,6 +141,9 @@ func (q QualificationAdmission) validResource() bool {
 	if q.CatalogID == oauth.TodoistProvider {
 		return providers.ValidTodoistProjectID(q.ResourceID)
 	}
+	if q.CatalogID == oauth.DigitalOceanProvider {
+		return providers.ValidDigitalOceanProjectID(q.ResourceID)
+	}
 	if q.CatalogID == asanaAPIQualificationCatalogID {
 		return providers.ValidAsanaAPITaskGID(q.ResourceID)
 	}
@@ -166,7 +171,7 @@ func (q QualificationAdmission) permitsConfig(config json.RawMessage) bool {
 		key = "board_id"
 	case notionAPIQualificationCatalogID:
 		key = "page_id"
-	case oauth.TodoistProvider:
+	case oauth.TodoistProvider, oauth.DigitalOceanProvider:
 		key = "project_id"
 	case asanaAPIQualificationCatalogID:
 		key = "task_gid"
@@ -182,7 +187,7 @@ func (q QualificationAdmission) permitsConfig(config json.RawMessage) bool {
 func (q QualificationAdmission) permitsArguments(raw json.RawMessage) bool {
 	var args map[string]json.RawMessage
 	switch q.CatalogID {
-	case asanaAPIQualificationCatalogID, mondayAPIQualificationCatalogID, miroAPIQualificationCatalogID, notionAPIQualificationCatalogID, vercelMCPQualificationCatalogID, postHogAPIQualificationCatalogID, oauth.TodoistProvider:
+	case asanaAPIQualificationCatalogID, mondayAPIQualificationCatalogID, miroAPIQualificationCatalogID, notionAPIQualificationCatalogID, vercelMCPQualificationCatalogID, postHogAPIQualificationCatalogID, oauth.TodoistProvider, oauth.DigitalOceanProvider:
 		return strict(raw, &args) && args != nil && len(args) == 0
 	case mondayMCPQualificationCatalogID:
 		// Match exact decimal JSON against the signed resource. This also rejects
@@ -248,7 +253,7 @@ func qualificationProviderAllowed(catalogID string, providers map[string]oauth.P
 			oauth.SupportsGrantRevocation(p) && (oauth.Engine{}).ValidateConfiguration(p) == nil
 	}
 	if catalogID == asanaAPIQualificationCatalogID || catalogID == mondayAPIQualificationCatalogID || catalogID == miroAPIQualificationCatalogID ||
-		catalogID == postHogAPIQualificationCatalogID || catalogID == oauth.TodoistProvider {
+		catalogID == postHogAPIQualificationCatalogID || catalogID == oauth.TodoistProvider || catalogID == oauth.DigitalOceanProvider {
 		return oauth.SupportsGrantRevocation(p) && (oauth.Engine{}).ValidateConfiguration(p) == nil
 	}
 	// Workspace MCP already checks Google OAuth targets in the engine. Apply the
@@ -273,33 +278,33 @@ func exactQualificationScopes(expected, actual []string) bool {
 	return true
 }
 
-// Todoist keeps its manual-token descriptor in both public feeds. Derive
-// OAuth from the executing adapter only while constructing the private trial.
-func todoistPrivateDescriptor(executor Executor, public Descriptor) (Descriptor, bool) {
+// Derive the private OAuth operation from the executing adapter while keeping
+// the manual-token descriptor in both public feeds.
+func boundPrivateOAuthDescriptor(executor Executor, public Descriptor, provider, operation, description string) (Descriptor, bool) {
 	catalog, ok := executor.(interface {
 		Operations(string) []domain.Operation
 	})
-	if !ok || public.Item.Provider != oauth.TodoistProvider || public.Item.Auth != "token" {
+	if !ok || public.Item.Provider != provider || public.Item.Auth != "token" {
 		return Descriptor{}, false
 	}
-	item := public.Item
-	item.Auth, item.Description = "oauth", "Read the name of one selected Todoist project."
-	item.Available, item.UnavailableReason = false, ""
-	item.SetupURL, item.SetupInstructions = "", ""
-	item.ReadTools, item.AgentTools = []string{providers.TodoistProjectOperation}, []string{}
-	private := Descriptor{
-		Item:  item,
-		Setup: Setup{Mode: "oauth", CredentialCustody: "service", Execution: "service", Interaction: "hosted"},
-	}
-	for _, op := range catalog.Operations(item.Provider) {
-		if op.Name == providers.TodoistProjectOperation {
-			private.Operations = append(private.Operations, op)
+	for _, op := range catalog.Operations(provider) {
+		if op.Name != operation {
+			continue
 		}
+		item := public.Item
+		item.Auth, item.Description = "oauth", description
+		item.Available, item.UnavailableReason = false, ""
+		item.SetupURL, item.SetupInstructions = "", ""
+		item.ReadTools, item.AgentTools = []string{operation}, []string{}
+		return Descriptor{
+			Item: item, Operations: []domain.Operation{op},
+			Setup: Setup{Mode: "oauth", CredentialCustody: "service", Execution: "service", Interaction: "hosted"},
+		}, true
 	}
-	return private, true
+	return Descriptor{}, false
 }
 
-func prepareQualifications(gmail *QualificationAdmission, configured []QualificationAdmission, registry *Registry, providers map[string]oauth.Provider, executor Executor, now time.Time) (map[string]qualificationTrial, error) {
+func prepareQualifications(gmail *QualificationAdmission, configured []QualificationAdmission, registry *Registry, providerConfigs map[string]oauth.Provider, executor Executor, now time.Time) (map[string]qualificationTrial, error) {
 	if gmail != nil {
 		if gmail.CatalogID != "gmail" {
 			return nil, auth.ErrDenied
@@ -323,12 +328,16 @@ func prepareQualifications(gmail *QualificationAdmission, configured []Qualifica
 			continue
 		}
 		d, ok := registry.Lookup(rule.CatalogID)
-		if !ok || !qualificationProviderAllowed(rule.CatalogID, providers) {
+		if !ok || !qualificationProviderAllowed(rule.CatalogID, providerConfigs) {
 			return nil, auth.ErrDenied
 		}
 		switch rule.CatalogID {
 		case oauth.TodoistProvider:
-			d, ok = todoistPrivateDescriptor(executor, d)
+			d, ok = boundPrivateOAuthDescriptor(executor, d, oauth.TodoistProvider, providers.TodoistProjectOperation,
+				"Read the name of one selected Todoist project.")
+		case oauth.DigitalOceanProvider:
+			d, ok = boundPrivateOAuthDescriptor(executor, d, oauth.DigitalOceanProvider, providers.DigitalOceanProjectOperation,
+				"Read the identifier and name of the selected DigitalOcean project.")
 		case postHogAPIQualificationCatalogID:
 			d = privatePostHogDescriptor(d)
 		}

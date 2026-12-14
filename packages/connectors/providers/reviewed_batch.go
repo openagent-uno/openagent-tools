@@ -197,11 +197,14 @@ func reviewedBatchAdapters(doer HTTPDoer) ([]domain.Adapter, error) {
 		if e != nil {
 			return nil, e
 		}
-		if a.Provider() == oauth.TodoistProvider {
+		switch a.Provider() {
+		case oauth.DigitalOceanProvider:
+			out = append(out, &digitalOceanAdapter{a})
+		case oauth.TodoistProvider:
 			out = append(out, &todoistAdapter{a})
-			continue
+		default:
+			out = append(out, a)
 		}
-		out = append(out, a)
 	}
 	return out, nil
 }

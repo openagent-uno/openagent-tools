@@ -68,6 +68,33 @@ any broader app authorization. A real consent, bounded read and
 revocation are required before admitting the profile to wider use.
 [Todoist revocation](https://developer.todoist.com/api/v1/#tag/Access-Tokens).
 
+### DigitalOcean REST private qualification
+
+Configure a public DigitalOcean OAuth client for `/v1/oauth/digitalocean/callback`
+on the broker's HTTPS origin. Use the `digitalocean` provider ID, PKCE S256,
+`none` for token authentication, and `access_token_bearer` for revocation.
+Set the sole OAuth scope to `project:read`. The authorization, token, and
+revocation endpoints use `https://cloud.digitalocean.com/v1/oauth/`.
+
+The signed private qualification binds a canonical lowercase project UUID as
+`resource_id`. The host passes the same UUID in `config.project_id`. Its only
+operation is `files.digitalocean.projects.get` with an empty argument object.
+The adapter reads `GET https://api.digitalocean.com/v2/projects/{project_id}`
+and returns the matching project ID and name. The default and hosted-token
+public feeds preserve the existing DigitalOcean manual-token descriptor.
+
+The exchange requires an explicit `project:read` bearer expiring within one
+hour. Any returned refresh credential is discarded. Consent must be renewed
+after expiry. `DisconnectProvider` disconnects locally first, then sends the
+held access token in both the `Authorization: Bearer` header and the `token`
+form field to the revocation endpoint. The result confirms revocation of that
+access token. DigitalOcean's documentation leaves revocation of the refresh
+credential unverified. A provider-backed grant, single read, and effective
+access-token revocation are required for live qualification.
+
+[DigitalOcean OAuth](https://docs.digitalocean.com/reference/api/oauth/) ·
+[Project read](https://docs.digitalocean.com/reference/api/reference/projects/#get-retrieve-an-existing-project)
+
 ### Google Drive MCP enrollment
 
 Register `google_drive_mcp` with its own OAuth application identity and

@@ -452,7 +452,7 @@ func (e Engine) shopIdentity(ctx context.Context, p Provider, shop, access strin
 	return id, nil
 }
 func (e Engine) Refresh(ctx context.Context, p Provider, refresh, shop string, scopes []string) (Token, error) {
-	if p.ID == NotionAPIProvider || p.ID == TodoistProvider {
+	if p.ID == NotionAPIProvider || p.ID == TodoistProvider || p.ID == DigitalOceanProvider {
 		return Token{}, ErrAuthentication
 	}
 	if profile, reviewed := resourceOAuthClient(p.ID); reviewed && !profile.refresh {
@@ -759,6 +759,15 @@ func (e Engine) request(ctx context.Context, p Provider, shop string, fields url
 		// that finite bearer, even if the application can receive refresh tokens.
 		wire.RefreshToken, wire.RefreshExpiresIn = "", 0
 	}
+	if p.ID == DigitalOceanProvider {
+		if !strings.EqualFold(wire.TokenType, "bearer") || wire.Scope != DigitalOceanProjectScope ||
+			wire.ExpiresIn <= 0 || wire.ExpiresIn > digitalOceanAccessTokenLifetime || !validDigitalOceanAccessToken(wire.AccessToken) {
+			return Token{}, failure("token", "digitalocean_access_grant")
+		}
+		// DigitalOcean documents revocation of the access token. The trial
+		// keeps just that finite bearer, even when a refresh token arrives.
+		wire.RefreshToken, wire.RefreshExpiresIn = "", 0
+	}
 	granted := append([]string{}, scopes...)
 	if wire.Scope != "" {
 		granted = strings.Fields(strings.ReplaceAll(wire.Scope, ",", " "))
@@ -856,7 +865,7 @@ func (e Engine) request(ctx context.Context, p Provider, shop string, fields url
 	return token, nil
 }
 func (e Engine) Revoke(ctx context.Context, p Provider, token, shop string) error {
-	if p.ID == TodoistProvider {
+	if p.ID == TodoistProvider || p.ID == DigitalOceanProvider {
 		return ErrAuthentication
 	}
 	// Preserve the published Linear wire. Other resource-bound MCP profiles
@@ -870,6 +879,14 @@ func (e Engine) Revoke(ctx context.Context, p Provider, token, shop string) erro
 // RevokeGrant uses the provider's reviewed grant revocation contract.
 // Tokens must be bound to the configured application by the caller.
 func (e Engine) RevokeGrant(ctx context.Context, p Provider, token Token) error {
+	if p.ID == DigitalOceanProvider {
+		if !SupportsGrantRevocation(p) || token.AppID != p.AppID || token.ExpiresAt == nil ||
+			token.RefreshToken != "" || token.RefreshExpiresAt != nil ||
+			!slices.Equal(token.Scopes, digitalOceanProjectScopes) || !validDigitalOceanAccessToken(token.AccessToken) {
+			return ErrAuthentication
+		}
+		return e.revoke(ctx, p, token.AccessToken, "", "")
+	}
 	if p.ID == TodoistProvider {
 		if !SupportsGrantRevocation(p) || token.AppID != p.AppID || token.RefreshToken != "" ||
 			!slices.Equal(token.Scopes, []string{TodoistReadScope}) || !validAPIOnlyToken(token.AccessToken) {
@@ -943,7 +960,9 @@ func (e Engine) revoke(ctx context.Context, p Provider, token, shop, hint string
 		if shop != "" || !validAPIOnlyToken(token) {
 			return ErrAuthentication
 		}
-		fields.Set("client_id", p.ClientID)
+		if p.ID != DigitalOceanProvider {
+			fields.Set("client_id", p.ClientID)
+		}
 	}
 	method, contentType := http.MethodPost, "application/x-www-form-urlencoded"
 	var body io.Reader = strings.NewReader(fields.Encode())
@@ -995,6 +1014,10 @@ func (e Engine) revoke(ctx context.Context, p Provider, token, shop, hint string
 		return ErrAuthentication
 	}
 	req.Header.Set("Content-Type", contentType)
+	if p.ID == DigitalOceanProvider {
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Accept", "application/json")
+	}
 	if clientSecret != "" {
 		req.SetBasicAuth(p.ClientID, clientSecret)
 		req.Header.Set("Accept", "application/json")
@@ -1031,6 +1054,12 @@ func (e Engine) revoke(ctx context.Context, p Provider, token, shop, hint string
 	if p.ID == TodoistProvider {
 		result := bytes.TrimSpace(data)
 		if len(result) != 0 && !bytes.Equal(result, []byte("null")) {
+			return ErrAuthentication
+		}
+	}
+	if p.ID == DigitalOceanProvider {
+		var result map[string]json.RawMessage
+		if json.Unmarshal(data, &result) != nil || result == nil || len(result) != 0 {
 			return ErrAuthentication
 		}
 	}

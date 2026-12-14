@@ -210,12 +210,15 @@ func (p Provider) IsMondayOAuth21App() bool {
 // admission, including reviewed clients without an OAuth resource indicator.
 func (p Provider) RequiresPrivateQualification() bool {
 	return p.Resource != "" || p.IsMondayOAuth21App() || p.ID == NotionAPIProvider || p.ID == MiroAPIProvider || p.ID == AsanaAPIProvider ||
-		p.ID == PostHogAPIProvider || p.ID == TodoistProvider
+		p.ID == PostHogAPIProvider || p.ID == TodoistProvider || p.ID == DigitalOceanProvider
 }
 
 // SupportsGrantRevocation requires explicit evidence at the revocation
 // endpoint. The exchange authentication method alone is insufficient.
 func SupportsGrantRevocation(p Provider) bool {
+	if p.ID == DigitalOceanProvider {
+		return p.AppID != "" && validDigitalOceanClient(p, p.Scopes)
+	}
 	if p.ID == TodoistProvider {
 		return p.AppID != "" && validTodoistClient(p, p.Scopes)
 	}
@@ -240,6 +243,9 @@ func SupportsGrantRevocation(p Provider) bool {
 }
 
 func validOAuthClient(p Provider, scopes []string) bool {
+	if p.ID == DigitalOceanProvider {
+		return validDigitalOceanClient(p, scopes)
+	}
 	if p.ID == TodoistProvider {
 		return validTodoistClient(p, scopes)
 	}
@@ -301,7 +307,7 @@ func cleanMetadataURL(raw string) (*url.URL, bool) {
 }
 
 func strictOAuthProvider(id string) bool {
-	if id == TodoistProvider {
+	if id == TodoistProvider || id == DigitalOceanProvider {
 		return true
 	}
 	_, reviewed := resourceOAuthClient(id)
