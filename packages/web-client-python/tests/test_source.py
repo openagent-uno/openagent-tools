@@ -2,6 +2,7 @@ import json
 import os
 import unittest
 from unittest.mock import patch
+from datetime import datetime, timezone
 
 from aiohttp import web
 from aiohttp.test_utils import TestServer
@@ -19,6 +20,11 @@ class WebSourceTest(unittest.IsolatedAsyncioTestCase):
             self.requests.append((request.path, body))
             if body["args"].get("query") == "revoked":
                 self.scope = None
+            if body["args"].get("url") == "https://example.org/refused":
+                return web.json_response({"error": "source_refused"}, status=502)
+            if body["args"].get("query") == "edition":
+                return web.json_response({"result": {"results": [{"title": "2018 edition"}],
+                                                     "searchedOnUtc": "2018-01-01"}})
             if body["args"].get("query") == "redirect":
                 raise web.HTTPFound("/unexpected")
             return web.json_response({"result": {
@@ -74,3 +80,17 @@ class WebSourceTest(unittest.IsolatedAsyncioTestCase):
         for origin in ("http://external.example", "https://user@example.org", "https://example.org/path"):
             with patch.dict(os.environ, OPENAGENT_WEB_URL=origin), self.assertRaises(ValueError):
                 self.create()
+
+    async def test_search_date_is_separate_from_edition_and_publication_date(self):
+        before = datetime.now(timezone.utc).date().isoformat()
+        result = await self.source.call_tool("web_search", {"query": "edition"}, None)
+        self.assertIn(result["searchedOnUtc"], (before, datetime.now(timezone.utc).date().isoformat()))
+        self.assertEqual(result["results"][0]["title"], "2018 edition")
+        self.assertIn("snippets only", result["evidence"])
+
+    async def test_access_refusal_is_explicit_and_never_retried(self):
+        result = await self.source.call_tool("web_fetch", {"url": "https://example.org/refused"}, None)
+        self.assertEqual(result["error"], "source_refused")
+        self.assertIn("another authoritative public source", result["guidance"])
+        self.assertNotIn("text", result)
+        self.assertEqual(len(self.requests), 1)

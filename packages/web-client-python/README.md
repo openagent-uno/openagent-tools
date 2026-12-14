@@ -1,7 +1,7 @@
-# OpenAgent Web Python adapter 0.2.0
+# OpenAgent Web Python adapter 0.2.1
 
 Build with `uv build --wheel --out-dir /path/to/wheels`. Install
-`openagent_web-0.2.0-py3-none-any.whl` and run `python -m unittest discover -s tests`.
+`openagent_web-0.2.1-py3-none-any.whl` and run `python -m unittest discover -s tests`.
 The adapter requires Python 3.11+ and aiohttp. It uses the host's public
 catalog, resource and tool factories without embedding the engine.
 
@@ -24,6 +24,12 @@ are derived from the authorized execution context. Use `WEB_HINT` to explain
 the tools to the model. Ordinary reads omit binary data. The hint also asks the model
 to verify the current year and publication dates before claiming a source
 is the latest edition.
+
+The client adds `searchedOnUtc` to search results from its own clock.
+That field dates the lookup only. Verify editions against the publisher's
+index and the document's publication or revision date. On `source_refused`,
+the client reports that the source was unreadable and advises checking
+another authoritative source. It never retries a refused page automatically.
 
 ## Attach a requested file in the current chat
 
@@ -60,7 +66,7 @@ responses out of host logs.
 ## Local qualification
 
 On 2026-12-14, Python 3.11 with Core and SQLite storage 1.2.0b4 passed all
-14 tests through `python -m unittest discover -s tests`. Install the matching
+16 tests through `python -m unittest discover -s tests`. Install the matching
 `openagent-core[engine]` and `openagent-storage-sqlite` distributions to
 include the four optional Core integration tests. The fixture uses a scripted
 model and a synthetic PDF, the real catalog, AgentExecutor, a temporary run
