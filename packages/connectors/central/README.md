@@ -972,10 +972,11 @@ document. [Metadata document and discovery](https://developer.monday.com/api-ref
 
 Catalog availability requires an operator-qualified public descriptor and a
 signed resource selector with `key: "board_id"`. The host supplies one
-positive decimal board ID as a string in connection configuration. Each tool
-call must carry the same board as an integer. The Central client and recipient
-own the resulting handle, and any access to the provider still uses that user's
-grant. Private qualifications can also use the CIMD profile with their existing
+positive decimal board ID as a string in connection configuration. Public tool
+calls take an empty argument object. The broker supplies the selected board ID to
+the adapter and returns the board name, groups and columns. The board identifier,
+tenant coordinates and provider request ID stay outside the tool result. The
+Central client and recipient own the handle and provider access uses their grant. Private qualifications can also use the CIMD profile with their existing
 board admission.
 
 The provider owns the customer tenant's approval. While it is pending, the

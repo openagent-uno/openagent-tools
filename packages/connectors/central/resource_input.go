@@ -50,6 +50,16 @@ func mondayBoardFromConfig(config json.RawMessage) string {
 	return row.BoardID
 }
 
+func publicMondayBinding(record CredentialRecord) bool {
+	return record.Public.CatalogID == mondayMCPQualificationCatalogID && record.Public.QualificationID == ""
+}
+
+func publicMondayResult(value domain.Result) domain.Result {
+	data, _ := value.Data.(map[string]any)
+	return domain.Result{ProviderStatus: value.ProviderStatus, Attempts: value.Attempts,
+		Data: map[string]any{"name": data["name"], "columns": data["columns"], "groups": data["groups"]}}
+}
+
 func validPublicResourceConfig(d Descriptor, config json.RawMessage) bool {
 	if d.Item.ID == mondayMCPQualificationCatalogID {
 		return mondayBoardFromConfig(config) != ""

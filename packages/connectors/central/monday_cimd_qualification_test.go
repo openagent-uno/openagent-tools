@@ -106,11 +106,13 @@ func TestMondayCIMDChecksAdminApprovalAndFencesOnlyTheDeniedGrant(t *testing.T) 
 				return nil, fmt.Errorf("wrong tenant board")
 			}
 			team.reads.Add(1)
-			result = fmt.Sprintf(`{"structuredContent":{"board":{"id":%q,"name":%q,"columns":[],"groups":[]}}}`, team.board, name)
+			result = fmt.Sprintf(`{"structuredContent":{"tenant_id":%q,"board":{"id":%q,"name":"Planning board","columns":[{"id":"col_status","title":"Status","type":"status"}],"groups":[{"id":"grp_todo","title":"To do"}]}}}`, name, team.board)
 		default:
 			return nil, fmt.Errorf("unexpected Monday MCP method")
 		}
-		return googleQualificationResponse(req, http.StatusOK, fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":%s}`, request.ID, result)), nil
+		response := googleQualificationResponse(req, http.StatusOK, fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":%s}`, request.ID, result))
+		response.Header.Set("X-Request-ID", "provider-coordinate-"+name)
+		return response, nil
 	})})
 	if err != nil {
 		t.Fatal(err)
@@ -137,8 +139,9 @@ func TestMondayCIMDChecksAdminApprovalAndFencesOnlyTheDeniedGrant(t *testing.T) 
 	}
 	registry := fixtureRegistry(t, f.key, 9, BuildDescriptors(runtime, qualified, configured)...)
 	descriptor, ok := registry.Lookup(mondayMCPQualificationCatalogID)
-	if !ok || !descriptor.Item.Available {
-		t.Fatal("explicitly qualified CIMD client could not expose the descriptor")
+	if !ok || !descriptor.Item.Available || len(descriptor.Operations) != 1 ||
+		bytes.Contains(descriptor.Operations[0].InputSchema, []byte("board_id")) {
+		t.Fatal("public descriptor must expose the single read without resource coordinates")
 	}
 	invalid := f.config
 	invalid.Registry = registry
@@ -147,8 +150,17 @@ func TestMondayCIMDChecksAdminApprovalAndFencesOnlyTheDeniedGrant(t *testing.T) 
 	}
 	selector := ResourceInput{Key: "board_id", Label: "Board identifier", MaxLength: 16}
 	f.config.ResourceInputs = map[string]ResourceInput{mondayMCPQualificationCatalogID: selector}
+	privateRule := f.rule
+	privateRule.ID, privateRule.CatalogID, privateRule.ResourceID = "fixture-private-monday", mondayMCPQualificationCatalogID, first.board
+	f.config.Qualifications = []QualificationAdmission{privateRule}
 	f.replace(t, &f.rule, registry)
 	ctx := t.Context()
+	private, err := f.client.QualificationCatalogFor(ctx, privateRule.Recipient, privateRule.CatalogID)
+	legacy := findWorkspaceMCPDescriptor(t, BuildDescriptors(runtime, nil, unconfigured), mondayMCPQualificationCatalogID)
+	if err != nil || len(private.Connectors) != 1 || private.Connectors[0].ContractSHA256 != legacy.ContractSHA256 ||
+		!bytes.Contains(private.Connectors[0].Operations[0].InputSchema, []byte("board_id")) {
+		t.Fatalf("public read changed the private qualification contract: %v", err)
+	}
 	first.client = f.client
 	identity, err := auth.NewIdentity("fixture-tenant-b", "Fixture tenant B")
 	if err != nil {
@@ -221,15 +233,23 @@ func TestMondayCIMDChecksAdminApprovalAndFencesOnlyTheDeniedGrant(t *testing.T) 
 		}
 		return connected
 	}
-	read := func(team *tenant, conn Connection, board, invocation string, want bool) {
+	read := func(team *tenant, conn Connection, arguments, invocation string, want bool) {
 		t.Helper()
 		before := team.reads.Load()
 		input := InvokeRequest{Recipient: team.request.Recipient, ContractSHA256: team.request.ContractSHA256, GrantRevision: conn.GrantRevision,
-			InvocationID: invocation, Operation: mondayMCPQualificationOperation, Arguments: json.RawMessage(`{"board_id":` + board + `}`)}
+			InvocationID: invocation, Operation: mondayMCPQualificationOperation, Arguments: json.RawMessage(arguments)}
 		result, err := team.client.Invoke(ctx, conn.ID, input)
 		if want {
 			if err != nil || result.Status != "succeeded" || team.reads.Load() != before+1 {
 				t.Fatalf("authorized read failed: %v", err)
+			}
+			body, err := json.Marshal(result)
+			if err != nil || !bytes.Contains(body, []byte("Planning board")) ||
+				!bytes.Contains(body, []byte("Status")) || !bytes.Contains(body, []byte("To do")) ||
+				bytes.Contains(body, []byte(`"id":"`+team.board+`"`)) ||
+				bytes.Contains(body, []byte(team.request.Recipient.WorkspaceID)) ||
+				bytes.Contains(body, []byte("provider_request_id")) {
+				t.Fatal("public result lost authorized labels or disclosed an internal coordinate")
 			}
 		} else if err == nil || team.reads.Load() != before {
 			t.Fatal("unauthorized read reached provider")
@@ -239,13 +259,13 @@ func TestMondayCIMDChecksAdminApprovalAndFencesOnlyTheDeniedGrant(t *testing.T) 
 	first.approved.Store(true)
 	firstConn, firstLink := start(first)
 	firstConn = finish(first, firstConn, firstLink)
-	read(first, firstConn, "123", "a-before-revocation", true)
+	read(first, firstConn, `{}`, "a-before-revocation", true)
 
 	waiting, blockedLink := start(second)
 	if _, err := second.client.Complete(ctx, waiting.ID, second.request.Recipient); err == nil || second.exchanges.Load() != 0 {
 		t.Fatal("pending tenant approval exchanged a credential")
 	}
-	read(second, waiting, "456", "b-pending", false)
+	read(second, waiting, `{}`, "b-pending", false)
 	if _, err := second.client.Connection(ctx, firstConn.ID, first.request.Recipient); err == nil {
 		t.Fatal("foreign tenant accessed the first installation's binding")
 	}
@@ -255,11 +275,11 @@ func TestMondayCIMDChecksAdminApprovalAndFencesOnlyTheDeniedGrant(t *testing.T) 
 		t.Fatal("tenant approval reused the old authorization request")
 	}
 	secondConn = finish(second, secondConn, secondLink)
-	read(second, secondConn, "123", "b-foreign-board", false)
-	read(second, secondConn, "456", "b-before-revocation", true)
+	read(second, secondConn, `{"board_id":123}`, "b-foreign-board", false)
+	read(second, secondConn, `{}`, "b-before-revocation", true)
 
 	first.revoked.Store(true)
-	read(first, firstConn, "123", "a-cached-before-refresh", true)
+	read(first, firstConn, `{}`, "a-cached-before-refresh", true)
 	if _, err := first.client.Refresh(ctx, firstConn.ID, first.request.Recipient); err == nil ||
 		strings.Contains(err.Error(), "fixture provider detail") || first.refreshes.Load() != 1 {
 		t.Fatalf("refresh should observe the tenant revocation without leaking its details: %v", err)
@@ -268,7 +288,7 @@ func TestMondayCIMDChecksAdminApprovalAndFencesOnlyTheDeniedGrant(t *testing.T) 
 	if err != nil || disconnected.Status != "disconnected" || disconnected.GrantRevision != firstConn.GrantRevision+1 {
 		t.Fatalf("denied refresh did not fence the broker credential: %v", err)
 	}
-	read(first, firstConn, "123", "a-after-revocation", false)
+	read(first, firstConn, `{}`, "a-after-revocation", false)
 	state, err := f.vault.View()
 	if err != nil {
 		t.Fatal(err)
@@ -281,10 +301,20 @@ func TestMondayCIMDChecksAdminApprovalAndFencesOnlyTheDeniedGrant(t *testing.T) 
 	if _, err := second.client.Refresh(ctx, secondConn.ID, second.request.Recipient); err != nil {
 		t.Fatalf("unrelated tenant could not renew: %v", err)
 	}
-	read(second, secondConn, "456", "b-after-a-revocation", true)
+	read(second, secondConn, `{}`, "b-after-a-revocation", true)
 	result, err := second.client.DisconnectProvider(ctx, secondConn.ID, second.request.Recipient)
 	if err != nil || result.Connection.Status != "disconnected" || result.ProviderRevocation != RevocationUnsupported {
 		t.Fatalf("broker advertised an unsupported provider revocation: %v", err)
+	}
+	read(second, secondConn, `{}`, "b-after-local-disconnect", false)
+	state, err = f.vault.View()
+	if err != nil {
+		t.Fatal(err)
+	}
+	audit, err := json.Marshal(state.Invocations)
+	if err != nil || bytes.Contains(audit, []byte("board_id")) || bytes.Contains(audit, []byte("tenant-a")) ||
+		bytes.Contains(audit, []byte("tenant-b")) || bytes.Contains(audit, []byte("Planning board")) {
+		t.Fatal("invocation audit disclosed board contents or host coordinates")
 	}
 	if f.wire.leaked.Load() {
 		t.Fatal("provider credential reached host-facing traffic")

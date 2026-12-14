@@ -268,7 +268,7 @@ func exactQualificationScopes(expected, actual []string) bool {
 	return true
 }
 
-func prepareQualifications(gmail *QualificationAdmission, configured []QualificationAdmission, registry *Registry, providers map[string]oauth.Provider, now time.Time) (map[string]qualificationTrial, error) {
+func prepareQualifications(gmail *QualificationAdmission, configured []QualificationAdmission, registry *Registry, providerConfigs map[string]oauth.Provider, now time.Time) (map[string]qualificationTrial, error) {
 	if gmail != nil {
 		if gmail.CatalogID != "gmail" {
 			return nil, auth.ErrDenied
@@ -292,13 +292,19 @@ func prepareQualifications(gmail *QualificationAdmission, configured []Qualifica
 			continue
 		}
 		d, ok := registry.Lookup(rule.CatalogID)
-		if !ok || !qualificationDescriptor(d) || !qualificationProviderAllowed(rule.CatalogID, providers) {
+		if !ok || !qualificationDescriptor(d) || !qualificationProviderAllowed(rule.CatalogID, providerConfigs) {
 			return nil, auth.ErrDenied
 		}
 		if qualificationProfiles[rule.CatalogID].readOnlyCapability != "" && d.Item.Available && publicResourceKeys[rule.CatalogID] == "" {
 			return nil, auth.ErrDenied
 		}
 		d.Item.Available, d.Item.UnavailableReason = true, ""
+		if rule.CatalogID == mondayMCPQualificationCatalogID {
+			for index, operation := range d.Operations {
+				d.Operations[index] = providers.MondayMCPBoardOperation(operation, false)
+			}
+			d.ContractSHA256 = ComputeContract(d)
+		}
 		private, err := NewRegistry(rule.Revision, registry.keyID, registry.key, []Descriptor{d})
 		if err != nil {
 			return nil, err

@@ -11,8 +11,9 @@ import (
 )
 
 const (
-	mondayMCPBoard       = "files.monday_mcp.boards.get"
-	maxMondayMCPID int64 = 9_007_199_254_740_991 // The provider's input is a JavaScript number.
+	mondayMCPBoard                  = "files.monday_mcp.boards.get"
+	maxMondayMCPID            int64 = 9_007_199_254_740_991 // The provider's input is a JavaScript number.
+	mondayMCPBoardDescription       = "Read the name, groups and column definitions of a monday.com board by numeric ID."
 )
 
 func newMondayMCPAdapter(doer HTTPDoer) (*oauthMCPReadAdapter, error) {
@@ -23,12 +24,31 @@ func newMondayMCPAdapter(doer HTTPDoer) (*oauthMCPReadAdapter, error) {
 		provider: oauth.MondayMCPProvider, scope: oauth.MondayMCPReadScope,
 		endpoint: oauth.MondayMCPResource, path: "/mcp", doer: doer,
 	}
-	a.tools = []workspaceMCPReadTool{a.tool(mondayMCPBoard, "get_board_info",
-		"Read the name, groups and column definitions of a monday.com board by numeric ID.",
+	a.tools = []workspaceMCPReadTool{mondayMCPBoardTool(a)}
+	return a, nil
+}
+
+// MondayMCPBoardOperation describes the same read for either explicit
+// private arguments or a board selected by the authenticated host at setup.
+func MondayMCPBoardOperation(operation domain.Operation, hostSelected bool) domain.Operation {
+	if operation.Provider != oauth.MondayMCPProvider || operation.Name != mondayMCPBoard {
+		return operation
+	}
+	if hostSelected {
+		operation.Description = "Read the name, groups and column definitions of the monday.com board selected at setup."
+		operation.Preview.Summary = operation.Description
+		operation.InputSchema = json.RawMessage(`{"additionalProperties":false,"properties":{},"type":"object"}`)
+		return operation
+	}
+	adapter := oauthMCPReadAdapter{provider: oauth.MondayMCPProvider, scope: oauth.MondayMCPReadScope, path: "/mcp"}
+	return mondayMCPBoardTool(&adapter).operation
+}
+
+func mondayMCPBoardTool(adapter *oauthMCPReadAdapter) workspaceMCPReadTool {
+	return adapter.tool(mondayMCPBoard, "get_board_info", mondayMCPBoardDescription,
 		[]string{"board_id"}, map[string]any{
 			"board_id": map[string]any{"type": "integer", "minimum": 1, "maximum": maxMondayMCPID},
-		}, compileMondayMCPBoard)}
-	return a, nil
+		}, compileMondayMCPBoard)
 }
 
 func compileMondayMCPBoard(args map[string]any, _ domain.Connection) (workspaceMCPReadCall, error) {

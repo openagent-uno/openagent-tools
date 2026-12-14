@@ -136,6 +136,11 @@ func BuildDescriptors(runtime *connectors.Runtime, qualified map[string]bool, pr
 		if item.Auth == "none" {
 			interaction = "none"
 		}
+		if item.Available && item.ID == mondayMCPQualificationCatalogID {
+			for index, operation := range operations {
+				operations[index] = providers.MondayMCPBoardOperation(operation, true)
+			}
+		}
 		descriptor := Descriptor{Item: item, Operations: operations, Setup: Setup{Mode: item.Auth, CredentialCustody: "service", Execution: "service", Interaction: interaction}}
 		descriptor.ContractSHA256 = ComputeContract(descriptor)
 		out = append(out, descriptor)
@@ -843,12 +848,9 @@ func (s *Server) invoke(ctx context.Context, i auth.Installation, id string, inp
 		!s.qualifications[record.Public.CatalogID].admission.permitsArguments(input.Arguments) {
 		return InvocationResult{}, auth.ErrDenied
 	}
-	if record.Public.QualificationID == "" && d.Item.ID == mondayMCPQualificationCatalogID &&
-		!mondayBoardArgumentsMatch(input.Arguments, mondayBoardFromConfig(record.Binding.Config)) {
-		return InvocationResult{}, auth.ErrDenied
-	}
 	var args map[string]json.RawMessage
-	if json.Unmarshal(input.Arguments, &args) != nil || args == nil {
+	if json.Unmarshal(input.Arguments, &args) != nil || args == nil ||
+		publicMondayBinding(record) && len(args) != 0 {
 		return InvocationResult{}, auth.ErrDenied
 	}
 	var interactive ElicitationExecutor
@@ -933,6 +935,9 @@ func invocationBodyHash(input InvokeRequest) string {
 func (s *Server) executionCall(record CredentialRecord, d Descriptor, selected domain.Operation, input InvokeRequest, state VaultState) (connectors.Call, error) {
 	principal := domain.Principal{WorkspaceID: record.Public.Recipient.WorkspaceID, ActorID: record.Public.Recipient.SubjectID, ActorType: "user", Role: "member", BoundConnectionID: record.Public.ID, ToolScope: append([]string{}, record.Public.Operations...)}
 	binding := connectors.Binding{CatalogID: record.Public.CatalogID, Connection: record.Binding, Principal: principal, AllowWrite: selected.Risk != domain.RiskRead}
+	if publicMondayBinding(record) {
+		binding.Connection.Config = nil
+	}
 	tools, err := s.config.Executor.Tools(binding)
 	if err != nil {
 		return connectors.Call{}, err
@@ -940,6 +945,9 @@ func (s *Server) executionCall(record CredentialRecord, d Descriptor, selected d
 	exists := false
 	for _, op := range tools {
 		if op.Name == selected.Name {
+			if publicMondayBinding(record) {
+				op = providers.MondayMCPBoardOperation(op, true)
+			}
 			a, _ := json.Marshal(op)
 			b, _ := json.Marshal(&selected)
 			exists = bytes.Equal(a, b)
@@ -961,7 +969,15 @@ func (s *Server) executionCall(record CredentialRecord, d Descriptor, selected d
 	if err != nil {
 		return connectors.Call{}, auth.ErrDenied
 	}
-	return connectors.Call{Binding: binding, Tool: input.Operation, Arguments: input.Arguments, Credential: credential, InvocationID: input.InvocationID}, nil
+	arguments := input.Arguments
+	if publicMondayBinding(record) {
+		board := mondayBoardFromConfig(record.Binding.Config)
+		if board == "" {
+			return connectors.Call{}, auth.ErrDenied
+		}
+		arguments = json.RawMessage(`{"board_id":` + board + `}`)
+	}
+	return connectors.Call{Binding: binding, Tool: input.Operation, Arguments: arguments, Credential: credential, InvocationID: input.InvocationID}, nil
 }
 
 func (s *Server) finishInvocation(i auth.Installation, record CredentialRecord, d Descriptor, selected domain.Operation,
@@ -1003,6 +1019,9 @@ func (s *Server) finishInvocation(i auth.Installation, record CredentialRecord, 
 	}
 	result := InvocationResult{InvocationID: input.InvocationID, Status: status}
 	if providerErr == nil {
+		if publicMondayBinding(record) {
+			value = publicMondayResult(value)
+		}
 		data, marshalErr := json.Marshal(value)
 		if marshalErr == nil && len(data) < (4<<20)-4096 {
 			data = redactExecutionValue(data, call.Credential, record.Token.RefreshToken)
