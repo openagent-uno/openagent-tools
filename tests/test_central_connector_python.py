@@ -11,6 +11,7 @@ from openagent_connectors import (
     CentralToolConnection,
     CentralToolScope,
     ConnectorError,
+    new_create_attempt_id,
     reconcile_connection,
 )
 from openagent_connectors.accounts import CentralAccountManager
@@ -64,6 +65,8 @@ class Runner:
             return {"key": "resource_id", "label": "Resource identifier", "max_length": 36}
         if method == "central.create":
             return dict(self.connection, operations=list(params["operations"]))
+        if method == "central.cancel_create":
+            return {"canceled": True, "connection_id": self.connection["id"]}
         if method == "central.invoke":
             self.on_invoke()
             return {"invocation_id": params["request"]["invocation_id"], "status": "succeeded",
@@ -105,6 +108,24 @@ class CentralConnectorTests(unittest.IsolatedAsyncioTestCase):
                                              trust_keys_file="unused")
         self.runner = Runner(self.owner)
         self.client._runner = self.runner
+
+    async def test_enrollment_attempt_and_cancel_use_exact_scoped_payloads(self):
+        attempt = new_create_attempt_id()
+        self.assertRegex(attempt, r"^[A-Za-z0-9_-]{43}$")
+        await self.client.create(self.owner, catalog_id="fixture", contract_sha256=CONTRACT,
+                                 operations=[READ], config={"identifier": "fixture-item"}, attempt_id=attempt)
+        self.assertEqual(self.runner.calls[-1], ("central.create", {
+            "catalog_id": "fixture", "contract_sha256": CONTRACT, "recipient": self.owner.to_wire(),
+            "operations": (READ,), "config": {"identifier": "fixture-item"}, "attempt_id": attempt,
+        }))
+        self.runner.calls.clear()
+        ended = await self.client.cancel_create(self.owner, catalog_id="fixture", contract_sha256=CONTRACT,
+                                                attempt_id=attempt)
+        self.assertEqual(ended, {"canceled": True, "connection_id": "account-one"})
+        self.assertEqual(self.runner.calls, [("central.cancel_create", {
+            "catalog_id": "fixture", "contract_sha256": CONTRACT, "recipient": self.owner.to_wire(),
+            "attempt_id": attempt,
+        })])
 
     async def test_new_enrollment_passes_only_host_approved_configuration(self):
         store = MemoryStore()

@@ -145,6 +145,48 @@ Notion's REST endpoint serves a separate confidential OAuth registration.
 
 An invocation reports `running`, `succeeded`, `failed` or `outcome_unknown`. A first successful response can contain `result` with `result_available: true`. Replays and status reads contain only outcome metadata, with `result_available: false`; the service does not persist provider content to make results replayable. The host must handle missing result content explicitly. The same invocation ID cannot admit a changed request, and mutations are never blindly retried after a lost response. Repeated submission is not a way to retrieve content again.
 
+
+### Reconcile connection creation after a lost response
+
+A host can opt into one durable enrollment attempt by persisting a random
+`CreateRequest.AttemptID` before the first authenticated Create. Generate it
+with Go `central.NewCreateAttemptID()` or Python `new_create_attempt_id()`.
+The wire field `attempt_id` is 32 random bytes encoded as unpadded base64url.
+The signature binds it to the installation and the exact recipient. The
+stored fingerprint fixes the catalog ID, descriptor contract, qualification,
+operations and configuration. Operation order and JSON object key order may
+vary. A conflicting request for the same attempt is rejected.
+
+Create and the attempt entry commit together. A retry with the same request
+returns the existing handle and current grant state while admission is valid.
+A disconnected attempt cannot open a new grant. The replay omits hosted
+authorization URLs. The host can use the ordinary signed connection status
+call for a still-authorized, pending setup.
+
+If the host is abandoning an uncertain attempt, use Go
+`Client.CancelCreate(ctx, CreateAttempt{...})`, Python
+`client.cancel_create(...)`, or runner IPC `central.cancel_create`.
+The signed `POST /v1/execution/connections/cancel-create` takes
+`attempt_id`, `recipient`, `catalog_id` and `contract_sha256`. It needs no
+setup values or active catalog qualification. A success is
+`{"canceled":true}` with an optional `connection_id`. An existing exact
+handle is disconnected and its local credentials are purged. When there is no
+handle, a durable cancellation marker blocks any late Create. Cleanup never
+returns a setup URL or performs provider-side revocation. A failed request
+does not establish that the attempt is closed.
+
+The encrypted vault retains attempts and cancellation markers for its
+lifetime so a late retry stays closed. Restoring an earlier vault snapshot
+also restores its earlier attempt state.
+New entries are capped at 1,000 per signing installation and 10,000 per
+vault. A new entry that exceeds either limit receives
+`409 connection_attempt_capacity`. Previously recorded attempts can still
+be reconciled. Keep the signing identity admitted while draining outstanding
+attempts, and retain the vault across recovery. Clients omitting `attempt_id`
+keep the original Create behavior. Older brokers reject the new field or
+endpoint. Treat those responses as unsupported and never retry without the
+persisted attempt ID after uncertain delivery.
+
 ## Minimal Go client integration
 
 Use the public `central` package from the adopted module version. The operator supplies a fixed HTTPS origin and an explicitly trusted registry public key. Persist the normal installation identity privately and register it with the existing broker before creating central connections. No provider secret belongs in client configuration.

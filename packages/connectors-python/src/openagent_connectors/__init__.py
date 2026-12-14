@@ -1,5 +1,6 @@
 """Shared connectors; host products supply authorization and credential storage."""
 from .central import (
+    CentralCancelCreateResult,
     CentralCatalog,
     CentralConnection,
     CentralConnectorClient,
@@ -13,6 +14,7 @@ from .central import (
     CentralRecipient,
     CentralResourceInput,
     admitted_operations,
+    new_create_attempt_id,
     reconcile_connection,
 )
 from .central_tools import (
@@ -22,10 +24,10 @@ from .central_tools import (
 from .runner import ConnectorRunner, ConnectorError
 
 __all__ = [
-    "CentralCatalog", "CentralConnection", "CentralConnectorClient", "CentralDescriptor", "CentralDisconnectResult",
+    "CentralCancelCreateResult", "CentralCatalog", "CentralConnection", "CentralConnectorClient", "CentralDescriptor", "CentralDisconnectResult",
     "CentralElicitationDecision", "CentralElicitationForm", "CentralElicitationOption", "CentralInvocation",
     "CentralOperation", "CentralRecipient", "CentralResourceInput", "CentralReadToolSource",
     "CentralToolConnection", "CentralToolDecision", "CentralToolDecisionOption", "CentralToolDecisionPrompt",
     "CentralToolScope", "ConnectorRunner", "ConnectorError",
-    "admitted_operations", "reconcile_connection",
+    "admitted_operations", "new_create_attempt_id", "reconcile_connection",
 ]
