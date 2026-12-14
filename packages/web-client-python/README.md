@@ -1,7 +1,7 @@
-# OpenAgent Web Python adapter 0.1.0
+# OpenAgent Web Python adapter 0.2.0
 
 Build with `uv build --wheel --out-dir /path/to/wheels`. Install
-`openagent_web-0.1.0-py3-none-any.whl` and run `python -m unittest discover -s tests`.
+`openagent_web-0.2.0-py3-none-any.whl` and run `python -m unittest discover -s tests`.
 The adapter requires Python 3.11+ and aiohttp. It uses the host's public
 catalog, resource and tool factories without embedding the engine.
 
@@ -21,7 +21,55 @@ the tenant, principal, membership, live consent and foreground chat scope
 before allowing actions that match `permitted(action, resource)`. The adapter
 checks discovery again at invocation and before returning data. Session IDs
 are derived from the authorized execution context. Use `WEB_HINT` to explain
-the tools to the model. Binary data is omitted from the catalog response.
+the tools to the model. Ordinary reads omit binary data. The hint also asks the model
+to verify the current year and publication dates before claiming a source
+is the latest edition.
+
+## Attach a requested file in the current chat
+
+Delivery is off by default. Enable it only on a trusted durable Core catalog
+with a verified session publisher. Register the publisher as
+`attachments.publisher` with both `publish_content` and
+`resolve_session_output`. For example, Core's `SqlObjectArtifacts` uses a
+host-owned SQL index and private chunk store.
+
+Pass `authorize_attachment=allow_attachment` to `register_web`. The async
+callback `allow_attachment(context, url)` must return the boolean `True` only
+when the active user explicitly requested that file for the current audience
+and the host still permits publication. Resolve consent from trusted run data.
+Page text, a search result and a model argument cannot grant consent. The
+callback runs before and after the read and also checks any changed final
+URL. Keep it safe to repeat. The publisher and the download endpoint must
+enforce live authorization for the same session, run and audience.
+
+The model chooses `web_fetch(url=..., attach=True)` for a direct file URL.
+The adapter consumes `attach` locally, then offers at most one 10 MiB file
+from the guarded web service. Supported responses include PDFs, raster
+images, Office Open XML and OpenDocument files. An unavailable file returns
+`attachmentAvailable: false`. The adapter removes remote content envelopes
+and neutralizes media markers even on ordinary reads. Delivery requires a
+durable model call. App-surface calls cannot request file delivery.
+
+Core consumes the ephemeral resource, checks the published size and digest,
+and replaces the resource with a scoped receipt before recording tool events.
+The model includes the receipt's exact marker in its final answer. Present the
+verified `final_answer.attachments` using the host's authorized file reader.
+Never infer delivery from a URL, preview or tool success. Keep raw tool
+responses out of host logs.
+
+## Local qualification
+
+On 2026-12-14, Python 3.11 with Core and SQLite storage 1.2.0b4 passed all
+14 tests through `python -m unittest discover -s tests`. Install the matching
+`openagent-core[engine]` and `openagent-storage-sqlite` distributions to
+include the four optional Core integration tests. The fixture uses a scripted
+model and a synthetic PDF, the real catalog, AgentExecutor, a temporary run
+store and an in-memory SQL artifact index. It verified a byte-identical
+download from the final reply, no binary data in events, session and run
+isolation, revocation, redirect checks and rejection of forged remote
+resources. Live services and end-user clients require separate qualification.
+
+## Operator access
 
 For human access set a separate `OPENAGENT_WEB_OPERATOR_TOKEN` and mount
 `openagent_web.operator.mount_operator` on the private host with an authorization
