@@ -1,7 +1,7 @@
-# OpenAgent Web Python adapter 0.2.1
+# OpenAgent Web Python adapter 0.2.2
 
 Build with `uv build --wheel --out-dir /path/to/wheels`. Install
-`openagent_web-0.2.1-py3-none-any.whl` and run `python -m unittest discover -s tests`.
+`openagent_web-0.2.2-py3-none-any.whl` and run `python -m unittest discover -s tests`.
 The adapter requires Python 3.11+ and aiohttp. It uses the host's public
 catalog, resource and tool factories without embedding the engine.
 
@@ -48,7 +48,15 @@ callback runs before and after the read and also checks any changed final
 URL. Keep it safe to repeat. The publisher and the download endpoint must
 enforce live authorization for the same session, run and audience.
 
-The model chooses `web_fetch(url=..., attach=True)` for a direct file URL.
+`WEB_HINT` already includes `WEB_FILE_HINT`. The model checks the current
+`web_fetch` schema for `attach` even when earlier messages describe a past
+limitation. On a model read of a supported file without attachment, an
+opted-in adapter puts a local `attachmentGuidance` reminder before the
+untrusted preview. Neither a remote field nor the reminder grants consent.
+App calls and read-only hosts receive no reminder.
+
+When the user explicitly asks to receive a file in this chat, the model
+chooses `web_fetch(url=..., attach=True)` for the direct public file URL.
 The adapter consumes `attach` locally, then offers at most one 10 MiB file
 from the guarded web service. Supported responses include PDFs, raster
 images, Office Open XML and OpenDocument files. An unavailable file returns
@@ -58,7 +66,9 @@ durable model call. App-surface calls cannot request file delivery.
 
 Core consumes the ephemeral resource, checks the published size and digest,
 and replaces the resource with a scoped receipt before recording tool events.
-The model includes the receipt's exact marker in its final answer. Present the
+The resource comes first so that the model sees the receipt in its first
+result page even when the preview is long. The model includes only the
+current receipt's exact marker once in the final answer. Present the
 verified `final_answer.attachments` using the host's authorized file reader.
 Never infer delivery from a URL, preview or tool success. Keep raw tool
 responses out of host logs.
@@ -66,11 +76,13 @@ responses out of host logs.
 ## Local qualification
 
 On 2026-12-14, Python 3.11 with Core and SQLite storage 1.2.0b4 passed all
-16 tests through `python -m unittest discover -s tests`. Install the matching
+17 tests through `python -m unittest discover -s tests`. Install the matching
 `openagent-core[engine]` and `openagent-storage-sqlite` distributions to
 include the four optional Core integration tests. The fixture uses a scripted
 model and a synthetic PDF, the real catalog, AgentExecutor, a temporary run
-store and an in-memory SQL artifact index. It verified a byte-identical
+store and an in-memory SQL artifact index. Core's result pager returned
+the verified marker on page one and the 24,000-character preview on
+page two. The test also verified a byte-identical
 download from the final reply, no binary data in events, session and run
 isolation, revocation, redirect checks and rejection of forged remote
 resources. Live services and end-user clients require separate qualification.

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "openagent-web"
-version = "0.2.1"
+version = "0.2.2"
 description = "Scoped web tools for an authorized capability catalog"
 requires-python = ">=3.11"
 license = "MIT"

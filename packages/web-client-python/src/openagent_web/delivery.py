@@ -34,7 +34,8 @@ def _neutral(value):
         return [_neutral(item) for item in value]
     if isinstance(value, dict):
         return {_neutral(k): _neutral(v) for k, v in value.items()
-                if k not in {"content", "attachment", "_meta", "resource", "blob", "data", "openagent/file-delivery"}}
+                if k not in {"content", "attachment", "_meta", "resource", "blob", "data", "openagent/file-delivery",
+                             "attachmentGuidance"}}
     return value
 
 
@@ -103,9 +104,10 @@ def offer_file(result, attachment):
     if not (isinstance(filename, str) and re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,119}", filename)
             and filename.lower().endswith("." + extension)):
         filename = "download." + extension
+    # Core replaces the resource in place. Keep its receipt ahead of long excerpts.
     return {"content": [
-        {"type": "text", "text": json.dumps(result, ensure_ascii=False)},
         {"type": "resource", "resource": {
             "uri": "urn:sha256:" + hashlib.sha256(content).hexdigest(), "mimeType": mime, "blob": blob,
         }, "_meta": {"openagent/file-delivery": {"filename": filename}}},
+        {"type": "text", "text": json.dumps(result, ensure_ascii=False)},
     ]}
