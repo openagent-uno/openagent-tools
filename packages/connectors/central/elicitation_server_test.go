@@ -245,6 +245,10 @@ func TestCentralElicitationDenialExpiryAndRevocation(t *testing.T) {
 		result.Status != "failed" || result.Elicitation != nil {
 		t.Fatal("expired form remained visible")
 	}
+	if result, err := f.client.Invocation(ctx, c.ID, "expired", f.recipient); err != nil ||
+		result.Status != "failed" || result.Elicitation != nil {
+		t.Fatal("ordinary polling still reported the expired invocation as pending")
+	}
 	_, revoked := startElicitation(t, f, c, "revoked")
 	if err := f.vault.Update(func(state *VaultState) error {
 		record := state.Connections[c.ID]
@@ -268,6 +272,57 @@ func TestCentralElicitationDenialExpiryAndRevocation(t *testing.T) {
 	if err != nil || len(state.Extensions[elicitationPrefix+c.ID+":revoked"]) != 0 ||
 		len(state.Extensions[elicitationPrefix+c.ID+":expired"]) != 0 {
 		t.Fatal("expired or disconnected form state remained in the vault")
+	}
+}
+
+func TestCentralMaintenancePrunesIdleExpiredForm(t *testing.T) {
+	f := newCentralServerFixture(t)
+	c := f.create(t)
+	executor := &elicitationTestExecutor{}
+	server := f.useElicitationExecutor(t, executor)
+	var clock atomic.Int64
+	clock.Store(time.Now().UnixMilli())
+	server.now = func() time.Time { return time.UnixMilli(clock.Load()) }
+	_, decision := startElicitation(t, f, c, "expires-first")
+	clock.Add((elicitationLifetime / 2).Milliseconds())
+	startElicitation(t, f, c, "still-valid")
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- server.RunMaintenance(ctx, 5*time.Millisecond) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("maintenance shutdown: %v", err)
+		}
+	})
+	clock.Add((elicitationLifetime / 2).Milliseconds())
+	expiredKey := c.ID + ":expires-first"
+	activeKey := c.ID + ":still-valid"
+	deadline := time.NewTimer(3 * time.Second)
+	defer deadline.Stop()
+	checks := time.NewTicker(5 * time.Millisecond)
+	defer checks.Stop()
+	for {
+		state, err := f.vault.View()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, exists := state.Extensions[elicitationPrefix+expiredKey]; !exists {
+			if state.Invocations[expiredKey].Status != "failed" || state.Invocations[activeKey].Status != "pending" ||
+				len(state.Extensions[elicitationPrefix+activeKey]) == 0 {
+				t.Fatal("idle maintenance did not preserve the spent marker and the active form")
+			}
+			break
+		}
+		select {
+		case <-deadline.C:
+			t.Fatal("idle maintenance retained an expired continuation")
+		case <-checks.C:
+		}
+	}
+	if _, err := f.client.DecideElicitation(t.Context(), c.ID, "expires-first", decision); err == nil || executor.resumes.Load() != 0 {
+		t.Fatal("a pruned decision reached the provider")
 	}
 }
 

@@ -48,6 +48,12 @@ func (pending pendingElicitation) matches(record CredentialRecord, invocation In
 		len(pending.State) > 0 && len(pending.State) <= maxElicitationState
 }
 
+func validPendingElicitation(state VaultState, record CredentialRecord, invocation InvocationRecord, key string, now time.Time) (pendingElicitation, bool) {
+	var pending pendingElicitation
+	valid := strict(state.Extensions[elicitationPrefix+key], &pending) && pending.matches(record, invocation, key, now)
+	return pending, valid
+}
+
 func pruneElicitations(state *VaultState, now time.Time, disconnected string) bool {
 	var changed bool
 	for extension, raw := range state.Extensions {
@@ -170,8 +176,7 @@ func (s *Server) pendingInvocation(i auth.Installation, record CredentialRecord,
 			result.Status = inv.Status
 			return nil
 		}
-		var pending pendingElicitation
-		if strict(state.Extensions[elicitationPrefix+key], &pending) && pending.matches(current, inv, key, s.now()) {
+		if pending, ok := validPendingElicitation(state, current, inv, key, s.now()); ok {
 			result.Status = "pending"
 			result.Elicitation = &pending.Form
 		}

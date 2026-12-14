@@ -219,9 +219,13 @@ form. It rechecks the installation, recipient, connection, grant, scopes,
 operation and contract, and atomically consumes the form before provider I/O.
 Use status to recover an uncertain response. A restart after consumption
 reports `outcome_unknown` for an in-flight decision and never retries it.
-Only invocation metadata remains after consumption. Expired forms disappear
-from interactive status and their continuation records are pruned on startup,
-disconnection or the next suspension.
+Only invocation metadata remains after consumption. At expiry both status
+methods report `failed` and decision requests are denied. Continuation records
+are pruned on startup, disconnection, the next suspension or periodic vault
+maintenance. The service host should run `Server.RunMaintenance` alongside the
+HTTP listener with its shutdown context and a one-minute interval. A vault
+failure stops maintenance and should be handled by the service supervisor.
+`openagent-connector-auth` runs this loop whenever Central is configured.
 
 This contract supports one form round with a server-owned executor. A
 fixture verifies the signed HTTP and runner paths, restart before and after

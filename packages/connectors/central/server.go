@@ -54,21 +54,8 @@ func NewServer(config Config) (*Server, error) {
 		return nil, err
 	}
 	config.ResourceInputs = nil
-	state, err := config.Vault.View()
-	if err != nil {
+	if err := pruneTransientState(config.Vault, time.Now()); err != nil {
 		return nil, err
-	}
-	now := time.Now()
-	prunedTokens := pruneManualTokens(&state, now)
-	prunedForms := pruneElicitations(&state, now, "")
-	if prunedTokens || prunedForms {
-		if err := config.Vault.Update(func(state *VaultState) error {
-			pruneManualTokens(state, now)
-			pruneElicitations(state, now, "")
-			return nil
-		}); err != nil {
-			return nil, err
-		}
 	}
 	qualifications, err := prepareQualifications(config.GmailQualification, config.Qualifications, config.Registry, config.Auth.Providers, time.Now())
 	if err != nil {
@@ -328,7 +315,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			centralFail(w, 404, "connection_not_found")
 			return
 		}
-		if _, err := s.current(record); err != nil {
+		d, err := s.current(record)
+		if err != nil {
 			centralFail(w, 409, "connection_not_ready")
 			return
 		}
@@ -337,22 +325,22 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			centralFail(w, 503, "vault_unavailable")
 			return
 		}
-		inv, ok := state.Invocations[record.Public.ID+":"+parts[5]]
+		key := record.Public.ID + ":" + parts[5]
+		inv, ok := state.Invocations[key]
 		if !ok {
 			centralFail(w, 404, "invocation_not_found")
 			return
 		}
-		d, err := s.current(record)
-		if err != nil {
-			centralFail(w, 409, "connection_not_ready")
-			return
-		}
 		result := InvocationResult{InvocationID: parts[5], Status: inv.Status}
-		if envelope.Elicitation == ElicitationFormV1 && inv.Status == "pending" {
-			result, err = s.pendingInvocation(installation, record, d, parts[5])
-			if err != nil {
-				centralFail(w, 409, "invocation_not_admitted")
-				return
+		if inv.Status == "pending" {
+			if envelope.Elicitation == ElicitationFormV1 {
+				result, err = s.pendingInvocation(installation, record, d, parts[5])
+				if err != nil {
+					centralFail(w, 409, "invocation_not_admitted")
+					return
+				}
+			} else if _, ok := validPendingElicitation(state, state.Connections[id], inv, key, s.now()); !ok {
+				result.Status = "failed"
 			}
 		}
 		centralJSON(w, 200, result)
