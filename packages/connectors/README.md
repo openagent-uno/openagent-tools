@@ -394,6 +394,23 @@ GitHub, Notion, Slack and Atlassian protocol support in the 0.1.4 broker does no
 
 See [deployment and activation](../../deploy/connector-auth/README.md). Provider activation and real merchant/user acceptance remain separate from code/build tests.
 
+### USGS Earthquakes source candidate
+
+`usgs-earthquakes-feed` has one typed, credential-free operation,
+`files.usgs_earthquakes.events.list`. It takes an empty object and reads the
+[USGS worldwide magnitude 4.5+ past-day GeoJSON summary](https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/4.5_day.geojson)
+through a fixed HTTPS GET. Each invocation makes one request without following
+redirects. The response is limited to 256 KiB before validation and projects
+the feed timestamp and up to 20 earthquake records ordered by most recent
+event time, with public IDs, magnitude and optional place text.
+The [USGS GeoJSON format](https://earthquake.usgs.gov/earthquakes/feed/v1.0/geojson.php)
+defines the source fields.
+
+The public SDK catalog lists the connector as unavailable. An isolated
+Central service can opt in with `qualified_catalog_ids` for this exact ID
+after verifying outbound access to the feed. The ordinary installation,
+recipient, connection and operation checks continue to apply.
+
 ## Remote qualification staging
 
 Paid GitHub Actions qualification is on hold under the current resource/cost
