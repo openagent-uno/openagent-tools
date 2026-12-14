@@ -42,8 +42,8 @@ func TestFullCatalogEmbeddingContractAndKeylessActionRefusal(t *testing.T) {
 			}
 		}
 	}
-	if keyless != 5 {
-		t.Fatal("keyless embedding cohort changed")
+	if keyless != 7 {
+		t.Fatalf("expected seven keyless adapters, got %d", keyless)
 	}
 }
 

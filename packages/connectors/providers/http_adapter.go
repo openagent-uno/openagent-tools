@@ -1481,6 +1481,7 @@ func CatalogWithDoer(doer HTTPDoer, configured ...CatalogOptions) ([]domain.Adap
 		}
 		adapters = append(adapters, adapter)
 	}
+	adapters = append(adapters, newPegelOnlineAdapter(doer))
 	batch, err := reviewedBatchAdapters(doer)
 	if err != nil {
 		return nil, err

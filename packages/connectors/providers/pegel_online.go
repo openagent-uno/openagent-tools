@@ -12,14 +12,15 @@ import (
 )
 
 const (
-	pegelOnlineProvider  = "pegel_online"
-	pegelOnlineOperation = "files.pegel_online.water_level.get"
-	pegelOnlineOrigin    = "https://pegelonline.wsv.de"
-	pegelOnlinePath      = "/webservices/rest-api/v2/stations/"
-	pegelOnlineSeries    = "/W.json?includeCurrentMeasurement=true"
-	pegelOnlineBounds    = 16 << 10
-	pegelOnlineSummary   = "Read the latest reported water level, unit and measurement timestamp for a public PEGELONLINE station UUID."
-	pegelOnlineUUID      = "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$"
+	PegelOnlineID       = "pegel-online"
+	PegelOnlineProvider = "pegel_online"
+	PegelOnlineRead     = "files.pegel_online.water_level.get"
+	pegelOnlineOrigin   = "https://pegelonline.wsv.de"
+	pegelOnlinePath     = "/webservices/rest-api/v2/stations/"
+	pegelOnlineSeries   = "/W.json?includeCurrentMeasurement=true"
+	pegelOnlineBounds   = 16 << 10
+	pegelOnlineSummary  = "Read the latest reported water level, unit and measurement timestamp for a public PEGELONLINE station UUID."
+	pegelOnlineUUID     = "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$"
 )
 
 var pegelOnlineStationPattern = regexp.MustCompile(pegelOnlineUUID)
@@ -29,16 +30,24 @@ type PegelOnlineAdapter struct{ doer HTTPDoer }
 // NewPegelOnlineAdapter creates an explicit host-owned, anonymous WSV adapter.
 // Its default transport ignores proxy configuration and follows no redirects.
 func NewPegelOnlineAdapter() *PegelOnlineAdapter {
-	return &PegelOnlineAdapter{doer: secureHTTPDoer()}
+	return newPegelOnlineAdapter(secureHTTPDoer())
 }
 
-func (*PegelOnlineAdapter) Provider() string              { return pegelOnlineProvider }
+func newPegelOnlineAdapter(doer HTTPDoer) *PegelOnlineAdapter {
+	if client, ok := doer.(*http.Client); ok {
+		doer = &http.Client{Transport: client.Transport, Timeout: client.Timeout,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	}
+	return &PegelOnlineAdapter{doer: doer}
+}
+
+func (*PegelOnlineAdapter) Provider() string              { return PegelOnlineProvider }
 func (*PegelOnlineAdapter) Capability() domain.Capability { return domain.Files }
 func (*PegelOnlineAdapter) CredentialFree()               {}
 
 func (*PegelOnlineAdapter) Operations() []domain.Operation {
 	return []domain.Operation{{
-		Name: pegelOnlineOperation, Description: pegelOnlineSummary, Provider: pegelOnlineProvider,
+		Name: PegelOnlineRead, Description: pegelOnlineSummary, Provider: PegelOnlineProvider,
 		Capability: domain.Files, Risk: domain.RiskRead, Mode: domain.OperationTyped,
 		InputSchema: json.RawMessage(`{"type":"object","properties":{"station_id":{"type":"string","pattern":"` + pegelOnlineUUID + `"}},"required":["station_id"],"additionalProperties":false}`),
 		Retry:       domain.RetryPolicy{MaxAttempts: 1},
@@ -47,9 +56,9 @@ func (*PegelOnlineAdapter) Operations() []domain.Operation {
 }
 
 func pegelOnlineStation(inv domain.Invocation) (string, error) {
-	if inv.Operation.Name != pegelOnlineOperation || inv.Operation.Provider != pegelOnlineProvider ||
+	if inv.Operation.Name != PegelOnlineRead || inv.Operation.Provider != PegelOnlineProvider ||
 		inv.Operation.Capability != domain.Files || inv.Operation.Mode != domain.OperationTyped ||
-		inv.Operation.Risk != domain.RiskRead || inv.Connection.Provider != pegelOnlineProvider ||
+		inv.Operation.Risk != domain.RiskRead || inv.Connection.Provider != PegelOnlineProvider ||
 		inv.Connection.Validate(inv.Principal.WorkspaceID, domain.Files) != nil || inv.ID == "" || len(inv.ID) > 256 {
 		return "", domain.ErrDenied
 	}
