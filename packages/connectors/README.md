@@ -547,6 +547,15 @@ This protocol does not establish real-provider cutover or local storage coverage
 
 ## Build and release
 
+The 0.1.32 source candidate combines the private Todoist, PostHog and
+DigitalOcean REST qualifications using their existing catalog IDs. Each
+host-bound profile requires a grant for the exact connection and named
+read. Both signed public catalog profiles and the manual-token contracts
+retain their previous bytes at the same revision and signing time. The
+private profiles require explicit operator admission and a real
+provider-backed pilot before production use.
+See [Central qualification](central/README.md).
+
 Version 0.1.1 binds Shopify grants to their numeric shop ID with a fixed, minimal GraphQL identity query during confidential OAuth exchange. Only ID/domain authorization metadata are retained; no shop contents are archived centrally. Signed webhook IDs must match this identity before acting on a group, since the body's HMAC does not authenticate routing headers. Peers verify the same identity during recovery.
 
 Reviewed `--legacy-shopify-webhooks` routes preserve the existing app's product privacy processor through a durable encrypted outbox, including shops not yet enrolled in a broker group. Notifications are minimized, signed for the same app, keep their webhook ID/time, and retry offline recipients after restart without following redirects. A native recipient's acknowledgment cannot remove a payload still owed to the legacy processor. Qualify this compatibility path before replacing provider webhook URLs. Version 0.1.0 artifacts remain immutable.
