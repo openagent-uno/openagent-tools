@@ -1,5 +1,5 @@
 {
-  "version": "0.1.25",
+  "version": "0.1.26",
   "connectors": [
     {
       "id": "onedrive",
@@ -216,6 +216,22 @@
       "provider": "nws",
       "readTools": [
         "files.nws.observations.get_latest"
+      ],
+      "agentTools": [],
+      "available": false,
+      "unavailableReason": "Central execution requires a qualified service."
+    },
+    {
+      "id": "dwd-weather-warnings",
+      "name": "DWD Weather Warnings",
+      "description": "Read official German weather warnings for one public municipal warncell. Data from Deutscher Wetterdienst.",
+      "category": "Data",
+      "auth": "none",
+      "icon": "cloud",
+      "capability": "files",
+      "provider": "dwd-weather-warnings",
+      "readTools": [
+        "files.dwd_weather_warnings.warnings.list"
       ],
       "agentTools": [],
       "available": false,

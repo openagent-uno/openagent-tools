@@ -119,6 +119,22 @@ adapter identifies OpenAgent in its User-Agent and uses a bounded request
 with redirects disabled. [NWS API documentation](https://www.weather.gov/documentation/services-web-api)
 · [NWS data use notice](https://www.weather.gov/disclaimer).
 
+## DWD municipal weather warnings candidate
+
+`dwd-weather-warnings` uses auth mode `none` and is unavailable until a
+Central service explicitly qualifies it. `files.dwd_weather_warnings.warnings.list`
+takes a public numeric municipal `warncell_id`. It first verifies that exact
+ID in the DWD municipality layer and then requests only its warning records
+from the public WFS at `maps.dwd.de`. The operation makes at most two GETs
+without retries or redirects. An unknown municipality returns a lookup error.
+An empty warning set reports the verified municipality and source timestamp.
+
+The typed result includes the source, timestamp and DWD attribution, plus
+up to 20 warning headlines with event, urgency, severity and validity times.
+The adapter rejects an incomplete response or an ID mismatch. Retain the
+source and credit when displaying the selected fields. [DWD data reuse terms](https://www.dwd.de/SharedDocs/downloads/DE/allgemein/preisliste_2024.pdf?__blob=publicationFile&v=18#page=68)
+· [DWD warnings WFS documentation](https://www.hitzewarnsystem.de/einbindung_homepage.jsp).
+
 ## Google Workspace MCP read-only adapters
 
 The separate `google-drive-mcp` entry exposes title search and metadata by

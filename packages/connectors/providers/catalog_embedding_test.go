@@ -42,8 +42,8 @@ func TestFullCatalogEmbeddingContractAndKeylessActionRefusal(t *testing.T) {
 			}
 		}
 	}
-	if keyless != 8 {
-		t.Fatalf("expected eight keyless adapters, got %d", keyless)
+	if keyless != 9 {
+		t.Fatalf("expected nine keyless adapters, got %d", keyless)
 	}
 }
 

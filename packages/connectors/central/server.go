@@ -99,7 +99,8 @@ func BuildDescriptors(runtime *connectors.Runtime, qualified map[string]bool, pr
 			publicResourceProviderAllowed(item.ID, providerConfigs)
 		keylessCandidate := item.Auth == "none" && (item.ID == providers.USGSEarthquakesProvider && item.Provider == providers.USGSEarthquakesProvider ||
 			item.ID == providers.PegelOnlineID && item.Provider == providers.PegelOnlineProvider ||
-			item.ID == providers.NWSProvider && item.Provider == providers.NWSProvider)
+			item.ID == providers.NWSProvider && item.Provider == providers.NWSProvider ||
+			item.ID == providers.DWDWeatherWarningsProvider && item.Provider == providers.DWDWeatherWarningsProvider)
 		item.Available = (item.Available || publicResource || keylessCandidate) && entry.NativeKind == "" && len(operations) > 0 && qualified[item.ID]
 		if !item.Available {
 			item.UnavailableReason = "Central execution has not been qualified for this connector."
