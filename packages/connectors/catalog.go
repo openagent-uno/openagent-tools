@@ -72,6 +72,11 @@ var catalogEntries = []CatalogEntry{
 		ReadTools: []string{"files.coingecko.price", "files.coingecko.global"}, AgentTools: []string{},
 	}},
 	{Item: Item{
+		ID: providers.USGSEarthquakesProvider, Name: "USGS Earthquakes", Description: "Read worldwide magnitude 4.5+ earthquakes from the past day in the public USGS GeoJSON summary feed.",
+		Category: "Data", Auth: "none", Icon: "activity", Capability: "files", Provider: providers.USGSEarthquakesProvider,
+		ReadTools: []string{providers.USGSEarthquakesRead}, AgentTools: []string{},
+	}},
+	{Item: Item{
 		ID: "context7", Name: "Context7", Description: "Find public library documentation and code examples through Context7's anonymous MCP service. Provider free-use limits apply.",
 		Category: "Developer", Auth: "none", Icon: "book-open", Capability: "files", Provider: "context7",
 		ReadTools: []string{"files.context7.resolve_library", "files.context7.query_docs"}, AgentTools: []string{},
@@ -281,6 +286,10 @@ func Catalog() []CatalogEntry {
 		if PrivateQualificationConfigValidator(items[i].Provider) != nil {
 			items[i].Available = false
 			items[i].UnavailableReason = items[i].Name + " is available only through a private qualification."
+		}
+		if items[i].ID == providers.USGSEarthquakesProvider {
+			items[i].Available = false
+			items[i].UnavailableReason = "Central execution requires a qualified service."
 		}
 	}
 	return items
