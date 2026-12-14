@@ -196,6 +196,27 @@ use one bounded HTTPS GET with redirects and retries disabled.
 [Transport API source and usage](https://transport.opendata.ch/docs.html#source) ·
 [National timetable use terms](https://opentransportdata.swiss/en/terms-of-use/).
 
+## NOAA aurora forecast candidate
+
+`aurora` starts unavailable and requires explicit Central qualification. Its
+credential-free read `files.aurora.forecast.get_cell` accepts latitude and
+longitude and selects the nearest whole-degree cell. It rounds half degrees
+toward the positive axis and returns longitude using the feed’s 0–359 degree
+grid. The output carries the unmodified model value, NOAA SWPC attribution and
+its observation, forecast and retrieval times. Local sky conditions and the
+model’s geographical limitations still affect potential visibility.
+
+The adapter makes one anonymous HTTPS GET to `services.swpc.noaa.gov` for the
+worldwide OVATION grid. It sends neither coordinates nor credentials. The
+response must contain all 65,160 cells and valid observation and forecast
+metadata. The read has a 12 second timeout and a 1.5 MiB response limit, with
+redirects and retries disabled. One runtime shares the decoded grid across
+lookup cells, combines concurrent fetches and honors the upstream freshness
+window with a 60 second cap. Keep the source and forecast times with the
+result when displaying forecast data.
+[Official NOAA SWPC product](https://www.spaceweather.gov/products/aurora-30-minute-forecast) ·
+[National Weather Service use policy](https://www.weather.gov/disclaimer#use).
+
 ## Google Workspace MCP read-only adapters
 
 The separate `google-drive-mcp` entry exposes title search and metadata by
