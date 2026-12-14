@@ -217,6 +217,18 @@ result when displaying forecast data.
 [Official NOAA SWPC product](https://www.spaceweather.gov/products/aurora-30-minute-forecast) ·
 [National Weather Service use policy](https://www.weather.gov/disclaimer#use).
 
+### Verified source credit for host publication
+
+`CentralReadToolSource.verified_result_attributions` is an optional trusted
+executor hook for managed hosts to call after authorizing and persisting the
+result. For the two exact Swiss timetable and NOAA aurora read contracts, it
+returns one structural mapping with `label`, `url` and `detail`. The hook
+requires the original result object, arguments, tool name and host context, and
+can consume the proof once. Credit uses reviewed source labels and URLs, with
+validated UTC model times for NOAA. The result JSON and legacy capabilities
+carry the same data. The Python adapter can still run without a host that
+supports this hook.
+
 ## Google Workspace MCP read-only adapters
 
 The separate `google-drive-mcp` entry exposes title search and metadata by
