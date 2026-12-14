@@ -7,7 +7,7 @@ import (
 	"github.com/openagent-uno/openagent-tools/packages/connectors/providers"
 )
 
-const Version = "0.1.25"
+const Version = "0.1.26"
 
 type Item struct {
 	ID                string   `json:"id"`
@@ -95,6 +95,11 @@ var catalogEntries = []CatalogEntry{
 		ID: providers.NWSProvider, Name: "National Weather Service", Description: "Read the latest reported conditions and observation time for a public US weather station. Data from api.weather.gov.",
 		Category: "Data", Auth: "none", Icon: "cloud", Capability: "files", Provider: providers.NWSProvider,
 		ReadTools: []string{providers.NWSObservationRead}, AgentTools: []string{},
+	}},
+	{Item: Item{
+		ID: providers.DWDWeatherWarningsProvider, Name: "DWD Weather Warnings", Description: "Read official German weather warnings for one public municipal warncell. Data from Deutscher Wetterdienst.",
+		Category: "Data", Auth: "none", Icon: "cloud", Capability: "files", Provider: providers.DWDWeatherWarningsProvider,
+		ReadTools: []string{providers.DWDWeatherWarningsRead}, AgentTools: []string{},
 	}},
 	{Item: Item{
 		ID: "exa", Name: "Exa", Description: "Search the public web and fetch page content through Exa's keyless MCP service. Provider free-use limits apply.",
@@ -297,7 +302,8 @@ func Catalog() []CatalogEntry {
 			items[i].Available = false
 			items[i].UnavailableReason = items[i].Name + " is available only through a private qualification."
 		}
-		if items[i].ID == providers.USGSEarthquakesProvider || items[i].ID == providers.PegelOnlineID || items[i].ID == providers.NWSProvider {
+		if items[i].ID == providers.USGSEarthquakesProvider || items[i].ID == providers.PegelOnlineID || items[i].ID == providers.NWSProvider ||
+			items[i].ID == providers.DWDWeatherWarningsProvider {
 			items[i].Available = false
 			items[i].UnavailableReason = "Central execution requires a qualified service."
 		}
