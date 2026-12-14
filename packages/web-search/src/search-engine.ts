@@ -1,3 +1,4 @@
+import { domainToASCII } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { isAxiosError } from 'axios';
 import { load } from 'cheerio';
@@ -20,6 +21,28 @@ function bingDestination(value?: string): string | undefined {
   const wrapped = url.searchParams.get('u');
   if (!wrapped || !/^a1[A-Za-z0-9_-]+={0,2}$/.test(wrapped)) return;
   return resultUrl(Buffer.from(wrapped.slice(2), 'base64url').toString('utf8'));
+}
+
+// A provider may interpret a site operator as ordinary words. Only a single,
+// positive hostname has a portable meaning. Leave compound syntax to the provider.
+function explicitSite(query: string): string | undefined {
+  if (query.match(/\bsite\s*:/gi)?.length !== 1) return;
+  const outsideQuotes = query.replace(/"[^"]*"|“[^”]*”|«[^»]*»|(?:^|\s)'[^']*'(?=\s|$)/g, ' ');
+  if (/[|()"“”«»]|(?:^|\s)(?:[-−]|(?:or|not|xor)\b)/i.test(outsideQuotes)) return;
+  const value = /(?:^|\s)site:([\p{L}\p{M}\p{N}.-]+)\/?(?=\s|$)/iu.exec(outsideQuotes)?.[1];
+  if (!value) return;
+  const host = domainToASCII(value).replace(/\.$/, '');
+  const labels = host.split('.');
+  if (host.length > 253 || labels.length < 2 || !/[a-z]/.test(labels[labels.length - 1]) ||
+      labels.some(label => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) return;
+  return host;
+}
+
+function withinSite(result: SearchResult, site: string): boolean {
+  const destination = resultUrl(result.url);
+  if (!destination) return false;
+  const host = new URL(destination).hostname.replace(/\.$/, '');
+  return host === site || host.endsWith('.' + site);
 }
 
 export class SearchUnavailableError extends Error {
@@ -73,6 +96,7 @@ export class SearchEngine {
     if (options.language && !/^[a-z]{2,3}(?:-[a-z]{2})?$/i.test(options.language)) throw new RangeError('Invalid language code');
     const country = options.country?.toUpperCase();
     const language = options.language?.toLowerCase().split('-')[0];
+    const site = images ? undefined : explicitSite(query);
     const providers = this.providers(images);
     const timeout = options.timeout ?? webLimit('OPENAGENT_WEB_TIMEOUT_MS', 15000);
     const end = Date.now() + timeout;
@@ -89,8 +113,13 @@ export class SearchEngine {
         // down by 1ms could otherwise turn a deadline into a provider failure.
         const attempt = remaining === 0 ? signal : deadline(signal, budget);
         try {
-          const results = await search({ query, numResults, country, language, kind: options.kind, signal: attempt });
+          // These providers already return a page of candidates. Examine more
+          // rows locally without widening API requests, retries or timeouts.
+          const page = name === 'browser-bing' || name === 'browser-brave' || name === 'duckduckgo' || name === 'searxng';
+          const candidates = await search({ query, numResults: site && page ? 50 : numResults,
+            country, language, kind: options.kind, signal: attempt });
           attempt.throwIfAborted();
+          const results = site ? candidates.filter(row => withinSite(row, site)).slice(0, numResults) : candidates;
           if (!best || results.length > best.results.length) {
             const engine = name === 'browser-bing' ? 'Browser Bing' : name === 'browser-brave' ? 'Browser Brave' : name;
             best = { results, engine };

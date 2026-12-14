@@ -52,6 +52,13 @@ Keep personal data out of searches. Never replay a browser action on a timeout.
 | web_browser | /v1/browser | [Actions with current page references](interactive.md) |
 | Human only | /v1/operator | Existing session actions including takeover, screenshot and explicit resume. Open is forbidden |
 
+In 1.0.0-beta.9, `kind: web` with a single positive `site:example.org`
+restriction filters each provider's results by destination hostname,
+including subdomains. A provider that returns only unrelated pages no
+longer suppresses later providers. A successful lookup with no matching
+destinations can return an empty list. Complex site operators and image
+queries retain the provider's interpretation.
+
 Read may return product fields, source images, text and an attachment.
 The attachment contains a verified MIME type and base64 data. PDF text covers
 at most 32 pages. Office transport accepts DOCX, XLSX, PPTX, ODT, ODS and ODP

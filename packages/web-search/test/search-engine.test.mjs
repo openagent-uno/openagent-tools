@@ -124,3 +124,93 @@ test('file names preserve meaningful segments without accepting paths or control
   assert.equal(file('Guide%2C%20%C3%A9t%C3%A9.pdf?a=b'), 'Guide-ete.pdf');
   for (const bad of ['bad%2Fpath.pdf','CON.pdf','%00x.pdf','x.pdf.exe','%ef.pdf','ab%E2%80%AE.pdf']) assert.equal(file(bad),'document.pdf');
 });
+
+function siteEngine(t) {
+  const env = { provider: process.env.OPENAGENT_WEB_SEARCH_PROVIDER, force: process.env.FORCE_MULTI_ENGINE_SEARCH };
+  process.env.OPENAGENT_WEB_SEARCH_PROVIDER = 'browser-bing,browser-brave,duckduckgo';
+  delete process.env.FORCE_MULTI_ENGINE_SEARCH;
+  t.after(() => {
+    for (const [name, value] of [['OPENAGENT_WEB_SEARCH_PROVIDER', env.provider], ['FORCE_MULTI_ENGINE_SEARCH', env.force]]) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+  const engine = new SearchEngine();
+  engine.searchHtml = async () => assert.fail('unexpected browser');
+  engine.tryDuckDuckGoSearch = async () => assert.fail('unexpected HTTP provider');
+  return engine;
+}
+
+test('an explicit site restriction checks the destination before selecting a provider', async t => {
+  const engine = siteEngine(t);
+  const calls = [];
+  engine.tryBrowserBingSearch = async () => {
+    calls.push('bing');
+    return ['https://notexample.org/', 'https://example.org.evil.test/', 'https://unrelated.test/example.org',
+      'https://example.org@unrelated.test/', 'https://example.org:secret@unrelated.test/', 'bad URL']
+      .map(url => ({ ...hit, url, title: 'Official example.org' }));
+  };
+  engine.tryBrowserBraveSearch = async () => {
+    calls.push('brave');
+    return ['https://other.example/', 'https://journal.example.org/article', 'https://example.org/index']
+      .map(url => ({ ...hit, url }));
+  };
+  const result = await engine.search({ query: '2026 annual review SITE:Example.Org', numResults: 2 });
+  assert.deepEqual(calls, ['bing', 'brave']);
+  assert.deepEqual(result.results.map(r => r.url), ['https://journal.example.org/article', 'https://example.org/index']);
+  assert.equal(result.engine, 'Browser Brave');
+});
+
+test('Bing rows beyond the requested limit survive URL decoding and local site filtering', async t => {
+  const engine = siteEngine(t);
+  const query = 'annual update site:example.org';
+  const urls = ['https://calendar.example/', 'https://reference.example/', 'https://example.org/news', 'https://example.org/older'];
+  const requests = [];
+  engine.searchHtml = async (base, options) => {
+    requests.push([base, options.query]);
+    return urls.map(url => '<li class="b_algo"><h2><a href="https://www.bing.com/ck/a?u=a1' +
+      Buffer.from(url).toString('base64url') + '">Article</a></h2></li>').join('');
+  };
+  const result = await engine.search({ query, numResults: 1 });
+  assert.deepEqual(requests, [['https://www.bing.com/search', query]]);
+  assert.deepEqual(result.results.map(r => r.url), ['https://example.org/news']);
+});
+
+test('empty scoped results stay empty across providers, including forced comparison', async t => {
+  const engine = siteEngine(t);
+  const calls = [];
+  engine.tryBrowserBingSearch = async () => { calls.push('bing'); return [hit]; };
+  engine.tryBrowserBraveSearch = async () => { calls.push('brave'); return [hit]; };
+  engine.tryDuckDuckGoSearch = async () => { calls.push('ddg'); return [hit]; };
+  const query = 'site:example.org "annual update"';
+  assert.deepEqual((await engine.search({ query })).results, []);
+  assert.deepEqual(calls, ['bing', 'brave', 'ddg']);
+  process.env.FORCE_MULTI_ENGINE_SEARCH = 'true';
+  engine.tryBrowserBingSearch = async () => [hit, hit, hit];
+  engine.tryDuckDuckGoSearch = async () => [{ ...hit, url: 'https://example.org/news' }];
+  assert.equal((await engine.search({ query })).engine, 'duckduckgo');
+});
+
+test('no local narrowing of images, ordinary queries or ambiguous site expressions', async t => {
+  const engine = siteEngine(t);
+  engine.tryBrowserBingSearch = engine.tryDuckDuckGoSearch = async ({ numResults }) => {
+    assert.equal(numResults, 1);
+    return [hit];
+  };
+  for (const query of ['news', '-site:other.test news', 'site:other.test OR news', 'news | site:other.test',
+    'site:other.test -site:excluded.test', 'site:one.test site:two.test', 'NOT site:other.test',
+    '"site:other.test"', '(site:other.test)', 'site:https://other.test', 'site:other.test/news',
+    'site:*.other.test', 'site:other..test', 'site:other.test:8080', 'site:other.test@fake.test',
+    'site:localhost', 'website:other.test', 'site:127.0.0.1']) {
+    assert.deepEqual((await engine.search({ query, numResults: 1 })).results, [hit], query);
+  }
+  assert.deepEqual((await engine.search({ query: 'site:other.test', kind: 'images', numResults: 1 })).results, [hit]);
+});
+
+test('explicit international and nested sites match only their canonical domain tree', async t => {
+  const engine = siteEngine(t);
+  engine.tryBrowserBingSearch = async () => ['https://xn--bcher-kva.example/', 'https://shop.xn--bcher-kva.example./',
+    'https://en.shop.xn--bcher-kva.example/'].map(url => ({ ...hit, url }));
+  const result = await engine.search({ query: 'site:shop.bücher.example/ books' });
+  assert.deepEqual(result.results.map(r => r.url), ['https://shop.xn--bcher-kva.example./', 'https://en.shop.xn--bcher-kva.example/']);
+});

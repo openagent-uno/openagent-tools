@@ -18,6 +18,15 @@ Run `npm ci && npm run build` from this directory or install the versioned packa
 
 Each fixed HTTP provider request accepts up to 2 MiB and rejects redirects. Keep API keys in the host's secret store. `FORCE_MULTI_ENGINE_SEARCH=true` compares the configured providers by usable result count. With no explicit list, this legacy mode tries the two browser engines followed by DuckDuckGo for web queries.
 
+Web queries with one positive `site:example.org` constraint return only
+destinations on that hostname or its subdomains. The engine checks the
+decoded URL rather than the result title, description or tracking URL.
+An empty filtered page falls through to the next configured provider.
+For page-based providers, including browser Bing, the engine checks up to
+50 already-returned candidates before applying the caller's limit. It
+does not request additional pages. Compound, excluded, quoted or ambiguous
+site expressions keep the provider's semantics. Image queries are unchanged.
+
 ## Programmatic API
 
 ```ts
