@@ -135,6 +135,28 @@ The adapter rejects an incomplete response or an ID mismatch. Retain the
 source and credit when displaying the selected fields. [DWD data reuse terms](https://www.dwd.de/SharedDocs/downloads/DE/allgemein/preisliste_2024.pdf?__blob=publicationFile&v=18#page=68)
 · [DWD warnings WFS documentation](https://www.hitzewarnsystem.de/einbindung_homepage.jsp).
 
+## Environment Canada city observation candidate
+
+`environment-canada` uses auth mode `none` and is unavailable until a
+Central service explicitly qualifies it. `files.environment_canada.observations.get_latest`
+takes a public GeoMet City Page identifier, for example `on-128` for Toronto
+Island. Each read requests one matching record and only the observation
+fields needed from the experimental City Page Weather collection at
+`api.weather.gc.ca`. Neither coordinates nor provider credentials are sent.
+
+The result includes the city, reported observation time, station when
+available, and the provider's condition, temperature, humidity and wind
+speed when present. The adapter verifies both returned city identifiers
+and omits measurements with missing or mismatched units. Preserve the
+source credit and licence link when displaying the selected fields.
+[MSC City Page Weather](https://api.weather.gc.ca/collections/citypageweather-realtime) ·
+[ECCC Data Services End-use Licence](https://eccc-msc.github.io/open-data/licence/readme_en/).
+
+The bounded operation makes one GET without retries, redirects or a cache
+bypass header. Services should keep aggregate traffic below the published
+threshold of 86,400 requests per day unless they coordinate with MSC.
+[MSC Open Data usage policy](https://eccc-msc.github.io/open-data/usage-policy/readme_en/).
+
 ## Google Workspace MCP read-only adapters
 
 The separate `google-drive-mcp` entry exposes title search and metadata by

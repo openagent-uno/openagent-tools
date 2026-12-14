@@ -1,5 +1,5 @@
 {
-  "version": "0.1.26",
+  "version": "0.1.27",
   "connectors": [
     {
       "id": "onedrive",
@@ -232,6 +232,22 @@
       "provider": "dwd-weather-warnings",
       "readTools": [
         "files.dwd_weather_warnings.warnings.list"
+      ],
+      "agentTools": [],
+      "available": false,
+      "unavailableReason": "Central execution requires a qualified service."
+    },
+    {
+      "id": "environment-canada",
+      "name": "Environment Canada",
+      "description": "Read the latest reported conditions for a public Canadian city. Data from Environment and Climate Change Canada.",
+      "category": "Data",
+      "auth": "none",
+      "icon": "cloud",
+      "capability": "files",
+      "provider": "environment-canada",
+      "readTools": [
+        "files.environment_canada.observations.get_latest"
       ],
       "agentTools": [],
       "available": false,
