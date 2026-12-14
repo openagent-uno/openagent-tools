@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/openagent-uno/openagent-tools/packages/connectors/domain"
@@ -121,17 +122,26 @@ func (r *Runtime) Tools(binding Binding) ([]domain.Operation, error) {
 	}
 	tools := []domain.Operation{}
 	var operations []domain.Operation
+	var bound bool
 	if policy, ok := adapter.(domain.ConnectionOperationPolicy); ok {
-		operations = policy.OperationsForConnection(binding.Connection)
+		operations, bound = policy.OperationsForConnection(binding.Connection)
 	} else {
 		operations = adapter.Operations()
 	}
+	if bound && binding.Principal.BoundConnectionID != binding.Connection.ID {
+		return nil, domain.ErrDenied
+	}
 	for _, tool := range operations {
+		admitted := allowed[tool.Name]
+		if bound {
+			admitted = tool.Mode == domain.OperationTyped && tool.Risk == domain.RiskRead &&
+				slices.Contains(binding.Principal.ToolScope, tool.Name)
+		}
 		scopesGranted := domain.GrantsScopes(binding.Connection.Scopes, tool.RequiredScopes)
 		if policy, ok := adapter.(domain.OperationScopePolicy); ok {
 			scopesGranted = policy.OperationScopesGranted(binding.Connection.Scopes, tool.Name)
 		}
-		if allowed[tool.Name] && !tool.InternalOnly && scopesGranted {
+		if admitted && !tool.InternalOnly && scopesGranted {
 			tools = append(tools, tool)
 		}
 	}

@@ -42,6 +42,32 @@ When embedding the service router, mount `/v1/credential-setup/` on the broker's
 
 The default signed snapshot retains token entries with setup unavailable for older SDKs. Updated clients request the `api-token-v1` setup profile in the `OpenAgent-Connector-Setup` header. Serve `Vary: OpenAgent-Connector-Setup` with the signed response. If qualified token entries change availability, the extended snapshot uses the configured base revision plus one. Increase the next configured revision above both previously published revisions. Use the same revision when the two projections are identical. General login credentials, native adapters, Custom MCP and central Shopify retain their separate enrollment paths.
 
+### Todoist REST private qualification
+
+Configure the confidential dynamic client as provider `todoist` with
+`/v1/oauth/todoist/callback` on the broker HTTPS origin. Use PKCE S256,
+`client_secret_basic` for the exchange and access-token revocation, and
+the single scope `data:read`. The adapter pins the REST issuer endpoints.
+[Official REST OAuth and API](https://developer.todoist.com/api/v1/).
+
+Add a private `QualificationAdmission` for `todoist` with one
+`resource_id`. Submit the same project ID in the host's
+`CreateRequest.config.project_id` and admit only
+`files.todoist.projects.get`. Its argument object is empty. The adapter
+sends one GET for that project and returns its name after checking the
+response ID. The existing manual-token contract remains in both public
+feeds. The OAuth descriptor appears only in the signed qualification
+catalog. A broker can retain its independently qualified manual-token
+enrollment for the same catalog ID.
+
+The pilot keeps only the finite `data:read` access token and requires a
+new consent after expiration. `DisconnectProvider` disables the local
+handle first and asks Todoist to revoke that exact access token. Its
+confirmation concerns that token. The user's provider settings control
+any broader app authorization. A real consent, bounded read and
+revocation are required before admitting the profile to wider use.
+[Todoist revocation](https://developer.todoist.com/api/v1/#tag/Access-Tokens).
+
 ### Google Drive MCP enrollment
 
 Register `google_drive_mcp` with its own OAuth application identity and

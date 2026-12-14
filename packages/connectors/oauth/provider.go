@@ -452,7 +452,7 @@ func (e Engine) shopIdentity(ctx context.Context, p Provider, shop, access strin
 	return id, nil
 }
 func (e Engine) Refresh(ctx context.Context, p Provider, refresh, shop string, scopes []string) (Token, error) {
-	if p.ID == NotionAPIProvider {
+	if p.ID == NotionAPIProvider || p.ID == TodoistProvider {
 		return Token{}, ErrAuthentication
 	}
 	if profile, reviewed := resourceOAuthClient(p.ID); reviewed && !profile.refresh {
@@ -751,6 +751,14 @@ func (e Engine) request(ctx context.Context, p Provider, shop string, fields url
 		// documents access-token revocation, so retain no refresh credential.
 		wire.RefreshToken, wire.RefreshExpiresIn = "", 0
 	}
+	if p.ID == TodoistProvider {
+		if !strings.EqualFold(wire.TokenType, "bearer") || wire.Scope != TodoistReadScope || wire.ExpiresIn <= 0 || wire.ExpiresIn > 3600 {
+			return Token{}, failure("token", "todoist_access_grant")
+		}
+		// Todoist documents access-token revocation. The bounded read uses only
+		// that finite bearer, even if the application can receive refresh tokens.
+		wire.RefreshToken, wire.RefreshExpiresIn = "", 0
+	}
 	granted := append([]string{}, scopes...)
 	if wire.Scope != "" {
 		granted = strings.Fields(strings.ReplaceAll(wire.Scope, ",", " "))
@@ -848,6 +856,9 @@ func (e Engine) request(ctx context.Context, p Provider, shop string, fields url
 	return token, nil
 }
 func (e Engine) Revoke(ctx context.Context, p Provider, token, shop string) error {
+	if p.ID == TodoistProvider {
+		return ErrAuthentication
+	}
 	// Preserve the published Linear wire. Other resource-bound MCP profiles
 	// require their own revocation authentication admission in every path.
 	if _, reviewed := resourceOAuthClient(p.ID); reviewed && p.ID != LinearMCPProvider && !SupportsGrantRevocation(p) {
@@ -859,6 +870,13 @@ func (e Engine) Revoke(ctx context.Context, p Provider, token, shop string) erro
 // RevokeGrant uses the provider's reviewed grant revocation contract.
 // Tokens must be bound to the configured application by the caller.
 func (e Engine) RevokeGrant(ctx context.Context, p Provider, token Token) error {
+	if p.ID == TodoistProvider {
+		if !SupportsGrantRevocation(p) || token.AppID != p.AppID || token.RefreshToken != "" ||
+			!slices.Equal(token.Scopes, []string{TodoistReadScope}) || !validAPIOnlyToken(token.AccessToken) {
+			return ErrAuthentication
+		}
+		return e.revoke(ctx, p, token.AccessToken, "", "access_token")
+	}
 	if p.ID == AsanaAPIProvider {
 		if !SupportsGrantRevocation(p) || token.AppID != p.AppID ||
 			!slices.Equal(token.Scopes, []string{AsanaAPITasksScope}) ||
@@ -930,7 +948,12 @@ func (e Engine) revoke(ctx context.Context, p Provider, token, shop, hint string
 	method, contentType := http.MethodPost, "application/x-www-form-urlencoded"
 	var body io.Reader = strings.NewReader(fields.Encode())
 	clientSecret := ""
-	if p.ID == AsanaAPIProvider {
+	if p.ID == TodoistProvider {
+		clientSecret, err = secret(p)
+		if err != nil {
+			return err
+		}
+	} else if p.ID == AsanaAPIProvider {
 		clientSecret, err := secret(p)
 		if err != nil {
 			return err
@@ -977,7 +1000,7 @@ func (e Engine) revoke(ctx context.Context, p Provider, token, shop, hint string
 		req.Header.Set("Accept", "application/json")
 		if p.ID == "notion" || p.ID == NotionAPIProvider {
 			req.Header.Set("Notion-Version", "2026-03-11")
-		} else {
+		} else if p.ID != TodoistProvider {
 			req.Header.Set("Accept", "application/vnd.github+json")
 			req.Header.Set("X-GitHub-Api-Version", "2026-03-10")
 		}
@@ -986,7 +1009,7 @@ func (e Engine) revoke(ctx context.Context, p Provider, token, shop, hint string
 	if client == nil {
 		client = &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	}
-	if p.TokenEndpointAuthMethod == PublicClientAuth || p.ID == NotionAPIProvider || p.ID == MiroAPIProvider || p.ID == AsanaAPIProvider {
+	if p.TokenEndpointAuthMethod == PublicClientAuth || p.ID == NotionAPIProvider || p.ID == MiroAPIProvider || p.ID == AsanaAPIProvider || p.ID == TodoistProvider {
 		client = noRedirectOAuthClient(client)
 	}
 	res, err := client.Do(req)
@@ -1004,6 +1027,12 @@ func (e Engine) revoke(ctx context.Context, p Provider, token, shop, hint string
 	}
 	if readErr != nil || len(data) > 1<<20 || res.StatusCode != expectedStatus {
 		return ErrAuthentication
+	}
+	if p.ID == TodoistProvider {
+		result := bytes.TrimSpace(data)
+		if len(result) != 0 && !bytes.Equal(result, []byte("null")) {
+			return ErrAuthentication
+		}
 	}
 	return nil
 }

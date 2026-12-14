@@ -197,6 +197,10 @@ func reviewedBatchAdapters(doer HTTPDoer) ([]domain.Adapter, error) {
 		if e != nil {
 			return nil, e
 		}
+		if a.Provider() == oauth.TodoistProvider {
+			out = append(out, &todoistAdapter{a})
+			continue
+		}
 		out = append(out, a)
 	}
 	return out, nil
@@ -488,19 +492,19 @@ func (a *ReviewedBatchAdapter) Operations() []domain.Operation {
 	return out
 }
 
-func (a *ReviewedBatchAdapter) OperationsForConnection(connection domain.Connection) []domain.Operation {
+func (a *ReviewedBatchAdapter) OperationsForConnection(connection domain.Connection) ([]domain.Operation, bool) {
 	operations := a.Operations()
 	if a.Provider() != oauth.PostHogAPIProvider || len(connection.Config) == 0 || string(bytes.TrimSpace(connection.Config)) == "{}" {
-		return operations
+		return operations, false
 	}
 	if boundPostHogProject(connection.Config).id != "" {
 		for _, operation := range operations {
 			if operation.Name == PostHogProjectGet {
-				return []domain.Operation{PostHogBoundProjectRead(operation)}
+				return []domain.Operation{PostHogBoundProjectRead(operation)}, true
 			}
 		}
 	}
-	return nil
+	return nil, true
 }
 
 type reviewedCursor struct {

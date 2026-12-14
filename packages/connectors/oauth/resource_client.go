@@ -210,12 +210,15 @@ func (p Provider) IsMondayOAuth21App() bool {
 // admission, including reviewed clients without an OAuth resource indicator.
 func (p Provider) RequiresPrivateQualification() bool {
 	return p.Resource != "" || p.IsMondayOAuth21App() || p.ID == NotionAPIProvider || p.ID == MiroAPIProvider || p.ID == AsanaAPIProvider ||
-		p.ID == PostHogAPIProvider
+		p.ID == PostHogAPIProvider || p.ID == TodoistProvider
 }
 
 // SupportsGrantRevocation requires explicit evidence at the revocation
 // endpoint. The exchange authentication method alone is insufficient.
 func SupportsGrantRevocation(p Provider) bool {
+	if p.ID == TodoistProvider {
+		return p.AppID != "" && validTodoistClient(p, p.Scopes)
+	}
 	if p.ID == AsanaAPIProvider {
 		return p.RevocationURL == AsanaAPIRevoke && p.RevocationEndpointAuthMethod == clientSecretPost &&
 			validOAuthClient(p, p.Scopes) && p.AppID != "" && len(p.ClientID) <= 1024 && validAPIOnlyToken(p.ClientID)
@@ -237,6 +240,9 @@ func SupportsGrantRevocation(p Provider) bool {
 }
 
 func validOAuthClient(p Provider, scopes []string) bool {
+	if p.ID == TodoistProvider {
+		return validTodoistClient(p, scopes)
+	}
 	if p.ID == PostHogAPIProvider {
 		callback, ok := cleanMetadataURL(p.RedirectURI)
 		if !ok || callback.Path != "/v1/oauth/posthog/callback" || !validAPIOnlyToken(p.ClientID) ||
@@ -295,6 +301,9 @@ func cleanMetadataURL(raw string) (*url.URL, bool) {
 }
 
 func strictOAuthProvider(id string) bool {
+	if id == TodoistProvider {
+		return true
+	}
 	_, reviewed := resourceOAuthClient(id)
 	return reviewed || apiOnlyWorkspaceProvider(id) || id == NotionAPIProvider || id == MiroAPIProvider
 }

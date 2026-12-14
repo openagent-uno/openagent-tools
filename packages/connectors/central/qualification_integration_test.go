@@ -73,7 +73,7 @@ func newQualificationFixture(t *testing.T) *qualificationFixture {
 	return newQualificationFixtureWithProvider(t, nil)
 }
 
-func newQualificationFixtureWithProvider(t *testing.T, additional func(base, root string) oauth.Provider) *qualificationFixture {
+func newQualificationFixtureWithProvider(t *testing.T, additional ...func(base, root string) oauth.Provider) *qualificationFixture {
 	t.Helper()
 	root := t.TempDir()
 	f := &qualificationFixture{stateDir: filepath.Join(root, "state"), wire: &centralOAuthWireGuard{}}
@@ -95,8 +95,10 @@ func newQualificationFixtureWithProvider(t *testing.T, additional func(base, roo
 		t.Fatal(err)
 	}
 	providers := []oauth.Provider{provider}
-	if additional != nil {
-		providers = append(providers, additional(base, root))
+	for _, configure := range additional {
+		if configure != nil {
+			providers = append(providers, configure(base, root))
+		}
 	}
 	broker, err := auth.NewServer(store, oauth.Engine{AllowLoopback: true}, providers, base, bytes.Repeat([]byte{3}, 32))
 	if err != nil {

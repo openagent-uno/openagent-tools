@@ -408,10 +408,11 @@ type Adapter interface {
 	Invoke(context.Context, Invocation) (Result, error)
 }
 
-// ConnectionOperationPolicy lets an adapter narrow its typed operation surface
-// for a resource-bound connection while keeping its general catalog unchanged.
+// ConnectionOperationPolicy lets a reviewed adapter return operations scoped
+// to this connection. Bound sets require an exact host connection and tool
+// grant and carry typed reads only. Other sets use the public catalog allowlist.
 type ConnectionOperationPolicy interface {
-	OperationsForConnection(Connection) []Operation
+	OperationsForConnection(Connection) (operations []Operation, bound bool)
 }
 
 // OperationScopePolicy lets a reviewed provider express documented scope

@@ -59,7 +59,7 @@ func NewServer(config Config) (*Server, error) {
 	if err := pruneTransientState(config.Vault, time.Now()); err != nil {
 		return nil, err
 	}
-	qualifications, err := prepareQualifications(config.GmailQualification, config.Qualifications, config.Registry, config.Auth.Providers, time.Now())
+	qualifications, err := prepareQualifications(config.GmailQualification, config.Qualifications, config.Registry, config.Auth.Providers, config.Executor, time.Now())
 	if err != nil {
 		return nil, errors.New("central qualification configuration invalid")
 	}
@@ -728,7 +728,10 @@ func (s *Server) complete(ctx context.Context, i auth.Installation, record Crede
 			current.Binding.ExternalID = token.ExternalID
 			// Partial provider consent may narrow a grant, never leave tools
 			// advertised as granted when their scopes were not returned.
-			principal := domain.Principal{WorkspaceID: current.Public.Recipient.WorkspaceID, ActorID: current.Public.Recipient.SubjectID, BoundConnectionID: current.Public.ID}
+			principal := domain.Principal{
+				WorkspaceID: current.Public.Recipient.WorkspaceID, ActorID: current.Public.Recipient.SubjectID,
+				BoundConnectionID: current.Public.ID, ToolScope: append([]string{}, current.Public.Operations...),
+			}
 			tools, err := s.config.Executor.Tools(connectors.Binding{CatalogID: current.Public.CatalogID, Connection: current.Binding, Principal: principal, AllowWrite: true})
 			if err != nil {
 				return auth.ErrDenied

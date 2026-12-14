@@ -121,16 +121,16 @@ func TestGoogleReadQualificationLifecycle(t *testing.T) {
 			registry := fixtureRegistry(t, f.key, 9, BuildDescriptors(runtime, nil, f.config.Auth.Providers)...)
 			f.config.Executor = runtime
 			f.config.Qualifications = []QualificationAdmission{rule}
-			if _, err := prepareQualifications(nil, f.config.Qualifications, registry, nil, f.now()); err == nil {
+			if _, err := prepareQualifications(nil, f.config.Qualifications, registry, nil, runtime, f.now()); err == nil {
 				t.Fatal("trial configured without an OAuth provider registration")
 			}
 			broaderProvider := provider
 			broaderProvider.Scopes = append(slices.Clone(provider.Scopes), "https://www.googleapis.com/auth/analytics.edit")
-			if _, err := prepareQualifications(nil, f.config.Qualifications, registry, map[string]oauth.Provider{provider.ID: broaderProvider}, f.now()); err == nil {
+			if _, err := prepareQualifications(nil, f.config.Qualifications, registry, map[string]oauth.Provider{provider.ID: broaderProvider}, runtime, f.now()); err == nil {
 				t.Fatal("trial configured with excess provider scopes")
 			}
 			publicRegistry := fixtureRegistry(t, f.key, 9, BuildDescriptors(runtime, map[string]bool{test.catalogID: true}, f.config.Auth.Providers)...)
-			if _, err := prepareQualifications(nil, f.config.Qualifications, publicRegistry, f.config.Auth.Providers, f.now()); err == nil {
+			if _, err := prepareQualifications(nil, f.config.Qualifications, publicRegistry, f.config.Auth.Providers, runtime, f.now()); err == nil {
 				t.Fatal("trial configured over public availability")
 			}
 			before := registry.Snapshot(f.now())
