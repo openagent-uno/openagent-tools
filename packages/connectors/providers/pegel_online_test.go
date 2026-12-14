@@ -107,6 +107,8 @@ func TestPegelOnlineFailsClosedForUnusableResponsesWithoutRetry(t *testing.T) {
 		{"wrong series", strings.Replace(pegelFixtureResponse, `"shortname":"W"`, `"shortname":"Q"`, 1), "invalid_response", http.StatusOK},
 		{"no measurement", `{"shortname":"W","unit":"cm","currentMeasurement":null}`, "invalid_response", http.StatusOK},
 		{"quoted number", strings.Replace(pegelFixtureResponse, "96.0", `"96.0"`, 1), "invalid_response", http.StatusOK},
+		{"positive overflow", strings.Replace(pegelFixtureResponse, `"value":96.0`, `"value":1e999`, 1), "invalid_response", http.StatusOK},
+		{"negative overflow", strings.Replace(pegelFixtureResponse, `"value":96.0`, `"value":-1e999`, 1), "invalid_response", http.StatusOK},
 		{"duplicate value", strings.Replace(pegelFixtureResponse, `"value":96.0`, `"value":0,"value":96.0`, 1), "invalid_response", http.StatusOK},
 		{"no timezone", strings.Replace(pegelFixtureResponse, "+01:00", "", 1), "invalid_response", http.StatusOK},
 	} {
@@ -122,6 +124,19 @@ func TestPegelOnlineFailsClosedForUnusableResponsesWithoutRetry(t *testing.T) {
 				t.Fatalf("result %+v, error %v, calls %d", result, err, calls)
 			}
 		})
+	}
+}
+
+func TestPegelOnlineRejectsNilResponseBodyWithoutRetry(t *testing.T) {
+	calls := 0
+	adapter := &PegelOnlineAdapter{doer: doerFunc(func(*http.Request) (*http.Response, error) {
+		calls++
+		return &http.Response{StatusCode: http.StatusOK}, nil
+	})}
+	result, err := adapter.Invoke(context.Background(), pegelFixtureInvocation(t, adapter))
+	var providerErr *domain.ProviderError
+	if !errors.As(err, &providerErr) || providerErr.Kind != "network_error" || providerErr.Attempts != 1 || calls != 1 || result.Data != nil {
+		t.Fatalf("result %+v, error %v, calls %d", result, err, calls)
 	}
 }
 

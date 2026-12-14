@@ -3,6 +3,7 @@ package providers
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"net/http"
 	"regexp"
 	"strings"
@@ -100,7 +101,7 @@ func (a *PegelOnlineAdapter) Invoke(ctx context.Context, inv domain.Invocation) 
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("User-Agent", "OpenAgent-Connector/1.0")
 	response, err := a.doer.Do(request)
-	if err != nil || response == nil {
+	if err != nil || response == nil || response.Body == nil {
 		if ctx.Err() != nil {
 			return domain.Result{}, ctx.Err()
 		}
@@ -130,10 +131,12 @@ func (a *PegelOnlineAdapter) Invoke(ctx context.Context, inv domain.Invocation) 
 	series, _ := decoded.(map[string]any)
 	measurement, _ := series["currentMeasurement"].(map[string]any)
 	unit, _ := series["unit"].(string)
-	value, hasValue := measurement["value"].(json.Number)
+	value, _ := measurement["value"].(json.Number)
 	timestamp, _ := measurement["timestamp"].(string)
+	number, valueErr := value.Float64()
 	_, timestampErr := time.Parse(time.RFC3339Nano, timestamp)
-	if err != nil || series["shortname"] != "W" || (unit != "cm" && unit != "m" && unit != "mm") || !hasValue || timestampErr != nil {
+	if err != nil || series["shortname"] != "W" || (unit != "cm" && unit != "m" && unit != "mm") ||
+		valueErr != nil || math.IsInf(number, 0) || math.IsNaN(number) || timestampErr != nil {
 		return fail("invalid_response", len(body))
 	}
 	return domain.Result{
