@@ -34,10 +34,15 @@ const gmailReadScope = "https://www.googleapis.com/auth/gmail.readonly"
 const gmailComposeScope = "https://www.googleapis.com/auth/gmail.compose"
 const driveMCPQualificationCatalogID = "google-drive-mcp"
 const airtableMCPQualificationCatalogID = "airtable-mcp"
+const vercelMCPQualificationCatalogID = "vercel-mcp"
 const atlassianMCPQualificationCatalogID = "atlassian-mcp"
 const notionMCPQualificationCatalogID = "notion-mcp"
+const notionAPIQualificationCatalogID = "notion-api"
+const miroAPIQualificationCatalogID = "miro-api"
+const asanaAPIQualificationCatalogID = "asana-api"
 const linearMCPQualificationCatalogID = "linear-mcp"
 const mondayMCPQualificationCatalogID = "monday-mcp"
+const mondayAPIQualificationCatalogID = "monday-api"
 const mondayMCPQualificationOperation = "files.monday_mcp.boards.get"
 
 type qualificationProfile struct {
@@ -70,10 +75,18 @@ var qualificationProfiles = map[string]qualificationProfile{
 			"outreach.gmail.messages.send":   domain.RiskPublish,
 		},
 	},
+	vercelMCPQualificationCatalogID: readQualification(oauth.VercelMCPProvider, "", domain.Files,
+		[]string{oauth.VercelMCPIdentityScope}, "files.vercel_mcp.projects.get"),
 	airtableMCPQualificationCatalogID: readQualification(oauth.AirtableMCPProvider, "airtable", domain.Files,
 		[]string{oauth.AirtableMCPReadScope}, "files.airtable_mcp.tables.list"),
 	atlassianMCPQualificationCatalogID: readQualification(oauth.AtlassianMCPProvider, "atlassian", domain.Files,
 		[]string{oauth.AtlassianMCPReadScope}, "files.atlassian_mcp.issues.get"),
+	asanaAPIQualificationCatalogID: readQualification(oauth.AsanaAPIProvider, "asana", domain.Files,
+		[]string{oauth.AsanaAPITasksScope}, "files.asana_api.tasks.get"),
+	miroAPIQualificationCatalogID: readQualification(oauth.MiroAPIProvider, oauth.MiroMCPProvider, domain.Files,
+		[]string{oauth.MiroAPIBoardsScope}, "files.miro_api.boards.get"),
+	notionAPIQualificationCatalogID: readQualification(oauth.NotionAPIProvider, "notion", domain.Files,
+		nil, "files.notion_api.pages.get"),
 	notionMCPQualificationCatalogID: readQualification(oauth.NotionMCPProvider, "notion", domain.Files,
 		[]string{oauth.NotionMCPScope}, "files.notion_mcp.pages.get"),
 	driveMCPQualificationCatalogID: readQualification(oauth.GoogleDriveMCPProvider, "google_drive", domain.Files,
@@ -92,6 +105,8 @@ var qualificationProfiles = map[string]qualificationProfile{
 		"files.google_tasks_mcp.task_lists.list", "files.google_tasks_mcp.tasks.list"),
 	linearMCPQualificationCatalogID: readQualification(oauth.LinearMCPProvider, "", domain.Files,
 		[]string{oauth.LinearMCPReadScope}, "files.linear_mcp.issues.get"),
+	mondayAPIQualificationCatalogID: readQualification(oauth.MondayAPIProvider, oauth.MondayMCPProvider, domain.Files,
+		[]string{oauth.MondayBoardsReadScope}, "files.monday_api.boards.get"),
 	mondayMCPQualificationCatalogID: readQualification(oauth.MondayMCPProvider, "monday", domain.Files,
 		[]string{oauth.MondayMCPReadScope}, mondayMCPQualificationOperation),
 	"google-analytics": readQualification("google_analytics", "", domain.Ads,
@@ -113,7 +128,19 @@ func validQualification(q QualificationAdmission) bool {
 }
 
 func (q QualificationAdmission) validResource() bool {
-	if q.CatalogID != mondayMCPQualificationCatalogID {
+	if q.CatalogID == asanaAPIQualificationCatalogID {
+		return providers.ValidAsanaAPITaskGID(q.ResourceID)
+	}
+	if q.CatalogID == miroAPIQualificationCatalogID {
+		return providers.ValidMiroAPIBoardID(q.ResourceID)
+	}
+	if q.CatalogID == notionAPIQualificationCatalogID {
+		return providers.ValidNotionAPIPageID(q.ResourceID)
+	}
+	if q.CatalogID == vercelMCPQualificationCatalogID {
+		return providers.ValidVercelMCPProjectRef(q.ResourceID)
+	}
+	if q.CatalogID != mondayMCPQualificationCatalogID && q.CatalogID != mondayAPIQualificationCatalogID {
 		return q.ResourceID == ""
 	}
 	id, err := strconv.ParseInt(q.ResourceID, 10, 64)
@@ -121,14 +148,36 @@ func (q QualificationAdmission) validResource() bool {
 	return err == nil && id >= 1 && id <= 9_007_199_254_740_991 && strconv.FormatInt(id, 10) == q.ResourceID
 }
 
-func (q QualificationAdmission) permitsArguments(raw json.RawMessage) bool {
-	if q.CatalogID != mondayMCPQualificationCatalogID {
+func (q QualificationAdmission) permitsConfig(config json.RawMessage) bool {
+	var key string
+	switch q.CatalogID {
+	case mondayAPIQualificationCatalogID, miroAPIQualificationCatalogID:
+		key = "board_id"
+	case notionAPIQualificationCatalogID:
+		key = "page_id"
+	case asanaAPIQualificationCatalogID:
+		key = "task_gid"
+	case vercelMCPQualificationCatalogID:
+		key = "project_ref"
+	default:
 		return true
 	}
+	var values map[string]string
+	return q.validResource() && strict(config, &values) && len(values) == 1 && values[key] == q.ResourceID
+}
+
+func (q QualificationAdmission) permitsArguments(raw json.RawMessage) bool {
 	var args map[string]json.RawMessage
-	// Match exact decimal JSON against the signed resource. This also rejects
-	// a string, another identifier, a duplicate key, or an extra argument.
-	return q.validResource() && strict(raw, &args) && len(args) == 1 && string(args["board_id"]) == q.ResourceID
+	switch q.CatalogID {
+	case asanaAPIQualificationCatalogID, mondayAPIQualificationCatalogID, miroAPIQualificationCatalogID, notionAPIQualificationCatalogID, vercelMCPQualificationCatalogID:
+		return strict(raw, &args) && args != nil && len(args) == 0
+	case mondayMCPQualificationCatalogID:
+		// Match exact decimal JSON against the signed resource. This also rejects
+		// a string, another identifier, a duplicate key, or an extra argument.
+		return q.validResource() && strict(raw, &args) && len(args) == 1 && string(args["board_id"]) == q.ResourceID
+	default:
+		return true
+	}
 }
 
 func qualificationHash(q QualificationAdmission) string {
@@ -170,7 +219,7 @@ type qualificationTrial struct {
 func qualificationProviderAllowed(catalogID string, providers map[string]oauth.Provider) bool {
 	profile := qualificationProfiles[catalogID]
 	p := providers[profile.provider]
-	if p.ID != profile.provider || !p.PKCE || !exactQualificationScopes(profile.scopes, p.Scopes) {
+	if p.ID != profile.provider || (catalogID != notionAPIQualificationCatalogID && catalogID != miroAPIQualificationCatalogID && !p.PKCE) || !exactQualificationScopes(profile.scopes, p.Scopes) {
 		return false
 	}
 	if profile.readOnlyCapability == "" {
@@ -179,6 +228,14 @@ func qualificationProviderAllowed(catalogID string, providers map[string]oauth.P
 	legacy := providers[profile.legacyProvider]
 	if p.AppID == "" || p.ClientID == "" || (legacy.ID != "" && (p.AppID == legacy.AppID || p.ClientID == legacy.ClientID)) {
 		return false
+	}
+	if catalogID == notionAPIQualificationCatalogID {
+		mcp := providers[oauth.NotionMCPProvider]
+		return (mcp.ID == "" || mcp.AppID != p.AppID && mcp.ClientID != p.ClientID) &&
+			oauth.SupportsGrantRevocation(p) && (oauth.Engine{}).ValidateConfiguration(p) == nil
+	}
+	if catalogID == asanaAPIQualificationCatalogID || catalogID == mondayAPIQualificationCatalogID || catalogID == miroAPIQualificationCatalogID {
+		return oauth.SupportsGrantRevocation(p) && (oauth.Engine{}).ValidateConfiguration(p) == nil
 	}
 	// Workspace MCP already checks Google OAuth targets in the engine. Apply the
 	// same target boundary to Analytics here without changing its existing flow.

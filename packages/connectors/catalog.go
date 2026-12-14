@@ -7,7 +7,7 @@ import (
 	"github.com/openagent-uno/openagent-tools/packages/connectors/providers"
 )
 
-const Version = "0.1.22"
+const Version = "0.1.23"
 
 type Item struct {
 	ID                string   `json:"id"`
@@ -113,6 +113,11 @@ var catalogEntries = []CatalogEntry{
 		ReadTools: []string{"files.google_tasks_mcp.task_lists.list", "files.google_tasks_mcp.tasks.list"}, AgentTools: []string{},
 	}},
 	{Item: Item{
+		ID: "monday-api", Name: "monday.com Board", Description: "Read the name and identifier of one selected monday.com board.",
+		Category: "Productivity", Auth: "oauth", Icon: "layout", Capability: "files", Provider: oauth.MondayAPIProvider,
+		ReadTools: []string{"files.monday_api.boards.get"}, AgentTools: []string{},
+	}},
+	{Item: Item{
 		ID: "monday-mcp", Name: "monday.com MCP", Description: "Read metadata for a specific board through the official monday.com MCP server with separate read-only consent.",
 		Category: "Productivity", Auth: "oauth", Icon: "layout", Capability: "files", Provider: oauth.MondayMCPProvider,
 		ReadTools: []string{"files.monday_mcp.boards.get"}, AgentTools: []string{},
@@ -121,6 +126,11 @@ var catalogEntries = []CatalogEntry{
 		ID: "airtable-mcp", Name: "Airtable MCP", Description: "Read table and field metadata for one selected Airtable base through the official MCP server.",
 		Category: "Productivity", Auth: "oauth", Icon: "table", Capability: "files", Provider: oauth.AirtableMCPProvider,
 		ReadTools: []string{"files.airtable_mcp.tables.list"}, AgentTools: []string{},
+	}},
+	{Item: Item{
+		ID: "vercel-mcp", Name: "Vercel MCP", Description: "Read the name of one selected project through the official Vercel MCP server.",
+		Category: "Developer", Auth: "oauth", Icon: "code", Capability: "files", Provider: oauth.VercelMCPProvider,
+		ReadTools: []string{"files.vercel_mcp.projects.get"}, AgentTools: []string{},
 	}},
 	{Item: Item{
 		ID: "linear-mcp", Name: "Linear MCP", Description: "Read the title of one selected Linear issue through the hosted read-only MCP server.",
@@ -135,6 +145,21 @@ var catalogEntries = []CatalogEntry{
 			"files.github.issues.list", "files.github.issues.get", "files.github.issue_comments.list",
 			"files.github.pulls.list", "files.github.pulls.get", "files.github.pulls.files.list"},
 		AgentTools: []string{"files.github.issues.create", "files.github.issues.update", "files.github.issue_comments.create"},
+	}},
+	{Item: Item{
+		ID: "asana-api", Name: "Asana Task", Description: "Read the identifier and name of one selected Asana task.",
+		Category: "Productivity", Auth: "oauth", Icon: "list-check", Capability: "files", Provider: oauth.AsanaAPIProvider,
+		ReadTools: []string{"files.asana_api.tasks.get"}, AgentTools: []string{},
+	}},
+	{Item: Item{
+		ID: "miro-api", Name: "Miro Board", Description: "Read the identifier and name of one selected Miro board.",
+		Category: "Productivity", Auth: "oauth", Icon: "layout", Capability: "files", Provider: oauth.MiroAPIProvider,
+		ReadTools: []string{"files.miro_api.boards.get"}, AgentTools: []string{},
+	}},
+	{Item: Item{
+		ID: "notion-api", Name: "Notion Page", Description: "Read the identifier and title of one selected Notion page.",
+		Category: "Productivity", Auth: "oauth", Icon: "notion", Capability: "files", Provider: oauth.NotionAPIProvider,
+		ReadTools: []string{"files.notion_api.pages.get"}, AgentTools: []string{},
 	}},
 	{Item: Item{
 		ID: "notion-mcp", Name: "Notion MCP", Description: "Read the title of a selected Notion page through the hosted Notion MCP server.",
@@ -267,12 +292,22 @@ func PrivateQualificationConfigValidator(provider string) func(json.RawMessage) 
 	switch provider {
 	case oauth.AirtableMCPProvider:
 		return providers.ValidAirtableMCPConfig
+	case oauth.VercelMCPProvider:
+		return providers.ValidVercelMCPConfig
 	case oauth.AtlassianMCPProvider:
 		return providers.ValidAtlassianMCPConfig
 	case oauth.LinearMCPProvider:
 		return providers.ValidLinearMCPConfig
 	case oauth.NotionMCPProvider:
 		return providers.ValidNotionMCPConfig
+	case oauth.NotionAPIProvider:
+		return providers.ValidNotionAPIConfig
+	case oauth.MiroAPIProvider:
+		return providers.ValidMiroAPIConfig
+	case oauth.AsanaAPIProvider:
+		return providers.ValidAsanaAPIConfig
+	case oauth.MondayAPIProvider:
+		return providers.ValidMondayAPIConfig
 	default:
 		return nil
 	}

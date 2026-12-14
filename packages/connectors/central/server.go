@@ -54,17 +54,8 @@ func NewServer(config Config) (*Server, error) {
 		return nil, err
 	}
 	config.ResourceInputs = nil
-	state, err := config.Vault.View()
-	if err != nil {
+	if err := pruneTransientState(config.Vault, time.Now()); err != nil {
 		return nil, err
-	}
-	if pruneManualTokens(&state, time.Now()) {
-		if err := config.Vault.Update(func(state *VaultState) error {
-			pruneManualTokens(state, time.Now())
-			return nil
-		}); err != nil {
-			return nil, err
-		}
 	}
 	qualifications, err := prepareQualifications(config.GmailQualification, config.Qualifications, config.Registry, config.Auth.Providers, time.Now())
 	if err != nil {
@@ -291,10 +282,29 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		centralJSON(w, 200, result)
 		return
 	}
-	var envelope struct {
-		Recipient Recipient `json:"recipient"`
+	if action == "invocations" && len(parts) == 7 && parts[6] == "decision" && domain.ValidResourceID(parts[5]) {
+		var input DecideElicitationRequest
+		if !strict(body, &input) || !recipientValid(input.Recipient) || !validHash(input.ContractSHA256) ||
+			input.GrantRevision == 0 || !domain.ValidResourceID(input.ElicitationID) || !input.Decision.Valid() {
+			centralFail(w, 400, "invalid_request")
+			return
+		}
+		if !s.enter(r.Context()) {
+			centralFail(w, 503, "busy")
+			return
+		}
+		defer s.leave()
+		result, err := s.decideElicitation(r.Context(), installation, id, parts[5], input)
+		if err != nil {
+			centralFail(w, 409, "invocation_not_admitted")
+			return
+		}
+		centralJSON(w, 200, result)
+		return
 	}
-	if !strict(body, &envelope) || !recipientValid(envelope.Recipient) {
+	var envelope invocationStatusRequest
+	if !strict(body, &envelope) || !recipientValid(envelope.Recipient) ||
+		envelope.Elicitation != "" && (action != "invocations" || len(parts) != 6 || envelope.Elicitation != ElicitationFormV1) {
 		centralFail(w, 400, "invalid_recipient")
 		return
 	}
@@ -305,7 +315,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			centralFail(w, 404, "connection_not_found")
 			return
 		}
-		if _, err := s.current(record); err != nil {
+		d, err := s.current(record)
+		if err != nil {
 			centralFail(w, 409, "connection_not_ready")
 			return
 		}
@@ -314,16 +325,25 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			centralFail(w, 503, "vault_unavailable")
 			return
 		}
-		inv, ok := state.Invocations[record.Public.ID+":"+parts[5]]
+		key := record.Public.ID + ":" + parts[5]
+		inv, ok := state.Invocations[key]
 		if !ok {
 			centralFail(w, 404, "invocation_not_found")
 			return
 		}
-		if _, err := s.current(record); err != nil {
-			centralFail(w, 409, "connection_not_ready")
-			return
+		result := InvocationResult{InvocationID: parts[5], Status: inv.Status}
+		if inv.Status == "pending" {
+			if envelope.Elicitation == ElicitationFormV1 {
+				result, err = s.pendingInvocation(installation, record, d, parts[5])
+				if err != nil {
+					centralFail(w, 409, "invocation_not_admitted")
+					return
+				}
+			} else if _, ok := validPendingElicitation(state, state.Connections[id], inv, key, s.now()); !ok {
+				result.Status = "failed"
+			}
 		}
-		centralJSON(w, 200, InvocationResult{InvocationID: parts[5], Status: inv.Status})
+		centralJSON(w, 200, result)
 		return
 	}
 	if len(parts) != 5 {
@@ -484,7 +504,8 @@ func (s *Server) create(i auth.Installation, input CreateRequest) (Connection, e
 	var trial qualificationTrial
 	if input.QualificationID != "" {
 		trial = s.qualifications[input.CatalogID]
-		if trial.admission.ID != input.QualificationID || !trial.admits(i.ID, input.Recipient, s.now()) {
+		if trial.admission.ID != input.QualificationID || !trial.admits(i.ID, input.Recipient, s.now()) ||
+			!trial.admission.permitsConfig(input.Config) {
 			return Connection{}, auth.ErrDenied
 		}
 		d, ok = trial.registry.Lookup(input.CatalogID)
@@ -588,7 +609,7 @@ func (s *Server) current(record CredentialRecord) (Descriptor, error) {
 	if record.Public.QualificationID != "" || record.QualificationSHA256 != "" {
 		trial := s.qualifications[record.Public.CatalogID]
 		if trial.admission.ID != record.Public.QualificationID || !trial.admits(record.Installation, record.Public.Recipient, s.now()) ||
-			record.QualificationSHA256 != qualificationHash(trial.admission) {
+			record.QualificationSHA256 != qualificationHash(trial.admission) || !trial.admission.permitsConfig(record.Binding.Config) {
 			return Descriptor{}, auth.ErrDenied
 		}
 		d, ok = trial.registry.Lookup(record.Public.CatalogID)
@@ -733,9 +754,17 @@ func (s *Server) invoke(ctx context.Context, i auth.Installation, id string, inp
 	if json.Unmarshal(input.Arguments, &args) != nil || args == nil {
 		return InvocationResult{}, auth.ErrDenied
 	}
-	encoded, _ := json.Marshal(input)
-	digest := sha256.Sum256(encoded)
-	hash := hex.EncodeToString(digest[:])
+	var interactive ElicitationExecutor
+	if input.Elicitation != "" {
+		var ok bool
+		interactive, ok = s.config.Executor.(ElicitationExecutor)
+		if !ok || !executorSupportsElicitation(interactive, d.Item.Provider) ||
+			input.Elicitation != ElicitationFormV1 || selected.Risk != domain.RiskRead ||
+			input.ApprovalID != "" || len(input.Arguments) > maxElicitationArguments {
+			return InvocationResult{}, auth.ErrDenied
+		}
+	}
+	hash := invocationBodyHash(input)
 	key := id + ":" + input.InvocationID
 	state, err := s.config.Vault.View()
 	if err != nil {
@@ -748,6 +777,9 @@ func (s *Server) invoke(ctx context.Context, i auth.Installation, id string, inp
 		if _, err := s.current(record); err != nil {
 			return InvocationResult{}, err
 		}
+		if interactive != nil && old.Status == "pending" {
+			return s.pendingInvocation(i, record, d, input.InvocationID)
+		}
 		return InvocationResult{InvocationID: input.InvocationID, Status: old.Status}, nil
 	}
 	if record.Token.ExpiresAt != nil && !time.Now().Add(time.Minute).Before(*record.Token.ExpiresAt) {
@@ -756,35 +788,9 @@ func (s *Server) invoke(ctx context.Context, i auth.Installation, id string, inp
 			return InvocationResult{}, err
 		}
 	}
-	principal := domain.Principal{WorkspaceID: record.Public.Recipient.WorkspaceID, ActorID: record.Public.Recipient.SubjectID, ActorType: "user", Role: "member", BoundConnectionID: id, ToolScope: append([]string{}, record.Public.Operations...)}
-	binding := connectors.Binding{CatalogID: record.Public.CatalogID, Connection: record.Binding, Principal: principal, AllowWrite: selected.Risk != domain.RiskRead}
-	tools, err := s.config.Executor.Tools(binding)
+	call, err := s.executionCall(record, d, *selected, input, state)
 	if err != nil {
 		return InvocationResult{}, err
-	}
-	exists := false
-	for _, op := range tools {
-		if op.Name == selected.Name {
-			a, _ := json.Marshal(op)
-			b, _ := json.Marshal(selected)
-			exists = bytes.Equal(a, b)
-		}
-	}
-	if !exists {
-		return InvocationResult{}, auth.ErrDenied
-	}
-	credential, err := domain.NewCredential(domain.CredentialNone, "", "", "", "", nil)
-	if d.Item.Auth == "oauth" {
-		credential, err = domain.NewCredential(domain.CredentialOAuth2Bearer, record.Token.AccessToken, "Authorization", "Bearer", "central", record.Token.ExpiresAt)
-	} else if d.Item.Auth == "token" {
-		entry, readErr := readManualToken(state, id)
-		if readErr != nil || entry.Setup != nil {
-			return InvocationResult{}, auth.ErrDenied
-		}
-		credential, err = domain.NewCredential(domain.CredentialAPIToken, entry.Token, "", "", "central", nil)
-	}
-	if err != nil {
-		return InvocationResult{}, auth.ErrDenied
 	}
 	admission := func() error {
 		return s.config.Vault.Update(func(next *VaultState) error {
@@ -801,15 +807,70 @@ func (s *Server) invoke(ctx context.Context, i auth.Installation, id string, inp
 			return nil
 		})
 	}
-	if d.Item.Auth == "oauth" {
-		err = s.config.Auth.WithCentralToken(i, d.Item.Provider, record.Token, admission)
-	} else {
-		err = s.config.Auth.WithCentralInstallation(i, admission)
-	}
-	if err != nil {
+	if err := s.withExecutionGrant(i, record, d, admission); err != nil {
 		return InvocationResult{}, err
 	}
-	value, providerErr := s.config.Executor.Invoke(ctx, connectors.Call{Binding: binding, Tool: input.Operation, Arguments: input.Arguments, Credential: credential, InvocationID: input.InvocationID})
+	if interactive == nil {
+		value, providerErr := s.config.Executor.Invoke(ctx, call)
+		return s.finishInvocation(i, record, d, *selected, input, call, value, providerErr)
+	}
+	// Keep the admission snapshot independent of an executor's argument buffer.
+	call.Arguments = bytes.Clone(input.Arguments)
+	value, challenge, providerErr := interactive.InvokeInteractive(ctx, call)
+	if providerErr == nil && challenge != nil {
+		result, err := s.suspendInvocation(i, record, d, input, call, challenge)
+		if err == nil {
+			return result, nil
+		}
+		providerErr = err
+	}
+	return s.finishInvocation(i, record, d, *selected, input, call, value, providerErr)
+}
+
+func invocationBodyHash(input InvokeRequest) string {
+	encoded, _ := json.Marshal(input)
+	digest := sha256.Sum256(encoded)
+	return hex.EncodeToString(digest[:])
+}
+
+func (s *Server) executionCall(record CredentialRecord, d Descriptor, selected domain.Operation, input InvokeRequest, state VaultState) (connectors.Call, error) {
+	principal := domain.Principal{WorkspaceID: record.Public.Recipient.WorkspaceID, ActorID: record.Public.Recipient.SubjectID, ActorType: "user", Role: "member", BoundConnectionID: record.Public.ID, ToolScope: append([]string{}, record.Public.Operations...)}
+	binding := connectors.Binding{CatalogID: record.Public.CatalogID, Connection: record.Binding, Principal: principal, AllowWrite: selected.Risk != domain.RiskRead}
+	tools, err := s.config.Executor.Tools(binding)
+	if err != nil {
+		return connectors.Call{}, err
+	}
+	exists := false
+	for _, op := range tools {
+		if op.Name == selected.Name {
+			a, _ := json.Marshal(op)
+			b, _ := json.Marshal(&selected)
+			exists = bytes.Equal(a, b)
+		}
+	}
+	if !exists {
+		return connectors.Call{}, auth.ErrDenied
+	}
+	credential, err := domain.NewCredential(domain.CredentialNone, "", "", "", "", nil)
+	if d.Item.Auth == "oauth" {
+		credential, err = domain.NewCredential(domain.CredentialOAuth2Bearer, record.Token.AccessToken, "Authorization", "Bearer", "central", record.Token.ExpiresAt)
+	} else if d.Item.Auth == "token" {
+		entry, readErr := readManualToken(state, record.Public.ID)
+		if readErr != nil || entry.Setup != nil {
+			return connectors.Call{}, auth.ErrDenied
+		}
+		credential, err = domain.NewCredential(domain.CredentialAPIToken, entry.Token, "", "", "central", nil)
+	}
+	if err != nil {
+		return connectors.Call{}, auth.ErrDenied
+	}
+	return connectors.Call{Binding: binding, Tool: input.Operation, Arguments: input.Arguments, Credential: credential, InvocationID: input.InvocationID}, nil
+}
+
+func (s *Server) finishInvocation(i auth.Installation, record CredentialRecord, d Descriptor, selected domain.Operation,
+	input InvokeRequest, call connectors.Call, value domain.Result, providerErr error) (InvocationResult, error) {
+	id := record.Public.ID
+	key := id + ":" + input.InvocationID
 	status := "succeeded"
 	if providerErr != nil {
 		status = "failed"
@@ -821,35 +882,33 @@ func (s *Server) invoke(ctx context.Context, i auth.Installation, id string, inp
 	// in idempotency/audit records. A repeated invocation never executes again.
 	finish := func() error {
 		return s.config.Vault.Update(func(next *VaultState) error {
-			if _, err := s.current(next.Connections[id]); err != nil {
+			current := next.Connections[id]
+			if _, err := s.current(current); err != nil {
 				return err
 			}
+			if input.Elicitation == ElicitationFormV1 &&
+				(current.Installation != i.ID || current.Public.Status != "connected" ||
+					current.Public.Recipient != input.Recipient || current.Public.GrantRevision != input.GrantRevision ||
+					current.Public.ContractSHA256 != input.ContractSHA256 || current.Token.AccessToken != record.Token.AccessToken) {
+				return auth.ErrDenied
+			}
 			v := next.Invocations[key]
+			if v.Status != "running" {
+				return auth.ErrDenied
+			}
 			v.Status = status
 			next.Invocations[key] = v
 			return nil
 		})
 	}
-	if d.Item.Auth == "oauth" {
-		err = s.config.Auth.WithCentralToken(i, d.Item.Provider, record.Token, finish)
-	} else {
-		err = s.config.Auth.WithCentralInstallation(i, finish)
-	}
-	if err != nil {
+	if err := s.withExecutionGrant(i, record, d, finish); err != nil {
 		return InvocationResult{}, err
 	}
 	result := InvocationResult{InvocationID: input.InvocationID, Status: status}
 	if providerErr == nil {
 		data, marshalErr := json.Marshal(value)
 		if marshalErr == nil && len(data) < (4<<20)-4096 {
-			data = credential.Redact(data)
-			if record.Token.RefreshToken != "" {
-				extra, e := domain.NewCredential(domain.CredentialAPIToken, record.Token.RefreshToken, "", "", "central", nil)
-				if e != nil {
-					return result, nil
-				}
-				data = extra.Redact(data)
-			}
+			data = redactExecutionValue(data, call.Credential, record.Token.RefreshToken)
 			if json.Unmarshal(data, &value) == nil {
 				result.Result = &value
 				result.ResultAvailable = true
@@ -860,4 +919,16 @@ func (s *Server) invoke(ctx context.Context, i auth.Installation, id string, inp
 		return InvocationResult{}, err
 	}
 	return result, nil
+}
+
+func redactExecutionValue(data []byte, credential domain.Credential, refreshToken string) []byte {
+	data = credential.Redact(data)
+	if refreshToken == "" {
+		return data
+	}
+	extra, err := domain.NewCredential(domain.CredentialAPIToken, refreshToken, "", "", "central", nil)
+	if err != nil {
+		return nil
+	}
+	return extra.Redact(data)
 }

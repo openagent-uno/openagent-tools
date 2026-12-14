@@ -1,19 +1,42 @@
 package oauth
 
+import (
+	"net/url"
+	"path"
+	"strings"
+)
+
 const (
+	VercelMCPProvider         = "vercel_mcp"
+	VercelMCPIssuer           = "https://vercel.com"
+	VercelMCPResource         = "https://mcp.vercel.com/"
+	VercelMCPIdentityScope    = "openid"
 	LinearMCPProvider         = "linear_mcp"
 	LinearMCPIssuer           = "https://mcp.linear.app"
 	LinearMCPResource         = LinearMCPIssuer + "/mcp/readonly"
 	LinearMCPReadScope        = "read"
 	ClickUpMCPProvider        = "clickup_mcp"
 	MondayMCPProvider         = "monday_mcp"
+	MondayAPIProvider         = "monday_api"
+	AsanaAPIProvider          = "asana_api"
+	AsanaAPITasksScope        = "tasks:read"
+	AsanaAPIAuthorize         = "https://app.asana.com/-/oauth_authorize"
+	AsanaAPIToken             = "https://app.asana.com/-/oauth_token"
+	AsanaAPIRevoke            = "https://app.asana.com/-/oauth_revoke"
+	asanaAPITokenInfo         = "https://app.asana.com/-/token_info"
 	AirtableMCPProvider       = "airtable_mcp"
 	AirtableMCPIssuer         = "https://airtable.com/oauth2/v1"
 	AirtableMCPResource       = "https://mcp.airtable.com"
 	AirtableMCPReadScope      = "schema.bases:read"
 	MiroMCPProvider           = "miro_mcp"
+	MiroAPIProvider           = "miro_api"
+	MiroAPIBoardsScope        = "boards:read"
+	MiroAPIAuthorize          = "https://miro.com/oauth/authorize"
+	MiroAPIToken              = "https://api.miro.com/v1/oauth/token"
+	MiroAPIRevoke             = "https://api.miro.com/v2/oauth/revoke"
 	AtlassianMCPProvider      = "atlassian_mcp"
-	MondayMCPReadScope        = "boards:read"
+	MondayBoardsReadScope     = "boards:read"
+	MondayMCPReadScope        = MondayBoardsReadScope
 	MondayMCPResource         = "https://mcp.monday.com/mcp"
 	MondayStaticAppMode       = "static"
 	MondayStaticIssuer        = "https://auth.monday.com"
@@ -21,6 +44,10 @@ const (
 	AtlassianMCPReadScope     = "read:jira:agent-interface"
 	AtlassianMCPResource      = "https://mcp.atlassian.com/v2/mcp"
 	NotionMCPProvider         = "notion_mcp"
+	NotionAPIProvider         = "notion_api"
+	NotionAPIOAuthAuthorize   = "https://api.notion.com/v1/oauth/authorize"
+	NotionAPIOAuthToken       = "https://api.notion.com/v1/oauth/token"
+	NotionAPIOAuthRevoke      = "https://api.notion.com/v1/oauth/revoke"
 	NotionMCPScope            = "default"
 	NotionMCPIssuer           = "https://mcp.notion.com"
 	NotionMCPResource         = NotionMCPIssuer + "/mcp"
@@ -41,10 +68,22 @@ type resourceClientProfile struct {
 	revocationAuth   string
 	refresh          bool
 	requireScope     bool
+	metadataClientID bool
 }
 
 func resourceOAuthClient(id string) (resourceClientProfile, bool) {
 	switch id {
+	case VercelMCPProvider:
+		return resourceClientProfile{
+			authorizationURL: VercelMCPIssuer + "/oauth/authorize",
+			tokenURL:         "https://api.vercel.com/login/oauth/token",
+			revocationURL:    "https://api.vercel.com/login/oauth/token/revoke",
+			resource:         VercelMCPResource,
+			scope:            VercelMCPIdentityScope,
+			authMethod:       PublicClientAuth,
+			revocationAuth:   PublicClientAuth,
+			metadataClientID: true,
+		}, true
 	case LinearMCPProvider:
 		return resourceClientProfile{
 			authorizationURL: LinearMCPIssuer + "/authorize",
@@ -62,6 +101,25 @@ func resourceOAuthClient(id string) (resourceClientProfile, bool) {
 			resource:         "https://mcp.clickup.com/mcp",
 			scope:            "read",
 			authMethod:       PublicClientAuth,
+		}, true
+	case AsanaAPIProvider:
+		return resourceClientProfile{
+			authorizationURL: AsanaAPIAuthorize,
+			tokenURL:         AsanaAPIToken,
+			revocationURL:    AsanaAPIRevoke,
+			scope:            AsanaAPITasksScope,
+			authMethod:       clientSecretPost,
+			refresh:          true,
+		}, true
+	case MondayAPIProvider:
+		return resourceClientProfile{
+			authorizationURL: MondayStaticIssuer + "/oauth2/authorize",
+			tokenURL:         MondayStaticIssuer + "/oauth_ms/oauth/token",
+			revocationURL:    MondayStaticRevocationURL,
+			scope:            MondayBoardsReadScope,
+			authMethod:       clientSecretPost,
+			refresh:          true,
+			requireScope:     true,
 		}, true
 	case MondayMCPProvider:
 		return resourceClientProfile{
@@ -125,25 +183,55 @@ func (p Provider) IsMondayStaticApp() bool {
 	return p.ID == MondayMCPProvider && p.MCPAppMode == MondayStaticAppMode
 }
 
-// RequiresPrivateQualification protects both resource-bound clients and the
-// explicitly reviewed Monday static app, whose OAuth requests omit the resource.
+// IsMondayOAuth21App identifies the Developer Center profiles with the
+// documented issuer callback and whole-grant revocation contract.
+func (p Provider) IsMondayOAuth21App() bool {
+	return p.ID == MondayAPIProvider || p.IsMondayStaticApp()
+}
+
+// RequiresPrivateQualification covers resource-bound clients and the
+// reviewed Monday apps that do not send an OAuth resource indicator.
 func (p Provider) RequiresPrivateQualification() bool {
-	return p.Resource != "" || p.IsMondayStaticApp()
+	return p.Resource != "" || p.IsMondayOAuth21App() || p.ID == NotionAPIProvider || p.ID == MiroAPIProvider || p.ID == AsanaAPIProvider
 }
 
 // SupportsGrantRevocation requires explicit evidence at the revocation
 // endpoint. The exchange authentication method alone is insufficient.
 func SupportsGrantRevocation(p Provider) bool {
-	if p.IsMondayStaticApp() {
-		return p.RevocationEndpointAuthMethod == clientSecretPost && SupportsMondayStaticGrantRevocation(p)
+	if p.ID == AsanaAPIProvider {
+		return p.RevocationURL == AsanaAPIRevoke && p.RevocationEndpointAuthMethod == clientSecretPost &&
+			validOAuthClient(p, p.Scopes) && p.AppID != "" && len(p.ClientID) <= 1024 && validAPIOnlyToken(p.ClientID)
+	}
+	if p.ID == MiroAPIProvider {
+		return validOAuthClient(p, p.Scopes) && p.AppID != "" && len(p.ClientID) <= 1024 && validAPIOnlyToken(p.ClientID)
+	}
+	if p.ID == NotionAPIProvider {
+		return p.RevocationEndpointAuthMethod == clientSecretBasic && validOAuthClient(p, p.Scopes) &&
+			p.AppID != "" && len(p.ClientID) <= 1024 && validAPIOnlyToken(p.ClientID)
+	}
+	if p.IsMondayOAuth21App() {
+		return p.RevocationEndpointAuthMethod == clientSecretPost && supportsMondayOAuth21GrantRevocation(p)
 	}
 	profile, reviewed := resourceOAuthClient(p.ID)
 	return reviewed && profile.revocationURL != "" && profile.revocationAuth == PublicClientAuth &&
 		p.RevocationEndpointAuthMethod == profile.revocationAuth && p.RevocationURL == profile.revocationURL &&
-		p.AppID != "" && validAPIOnlyToken(p.ClientID) && validOAuthClient(p, p.Scopes)
+		p.AppID != "" && profile.validClientID(p) && validOAuthClient(p, p.Scopes)
 }
 
 func validOAuthClient(p Provider, scopes []string) bool {
+	if p.ID == MiroAPIProvider {
+		return p.TokenEndpointAuthMethod == clientSecretPost && p.SecretFile != "" && !p.PKCE &&
+			p.MCPAppMode == "" && p.Resource == "" && len(p.Scopes) == 1 && p.Scopes[0] == MiroAPIBoardsScope &&
+			len(scopes) == 1 && scopes[0] == MiroAPIBoardsScope && p.AuthorizationURL == MiroAPIAuthorize &&
+			p.TokenURL == MiroAPIToken && p.RevocationURL == MiroAPIRevoke && p.RevocationEndpointAuthMethod == clientSecretPost
+	}
+	if p.ID == NotionAPIProvider {
+		// Notion REST documents a confidential exchange with state and HTTP Basic.
+		return p.TokenEndpointAuthMethod == clientSecretBasic && p.SecretFile != "" && !p.PKCE &&
+			p.MCPAppMode == "" && p.Resource == "" && len(p.Scopes) == 0 && len(scopes) == 0 &&
+			p.AuthorizationURL == NotionAPIOAuthAuthorize && p.TokenURL == NotionAPIOAuthToken &&
+			p.RevocationURL == NotionAPIOAuthRevoke && p.RevocationEndpointAuthMethod == clientSecretBasic
+	}
 	profile, reviewed := resourceOAuthClient(p.ID)
 	if p.MCPAppMode != "" {
 		if !p.IsMondayStaticApp() {
@@ -155,13 +243,33 @@ func validOAuthClient(p Provider, scopes []string) bool {
 	if !reviewed {
 		return p.TokenEndpointAuthMethod == "" && p.Resource == ""
 	}
-	return p.TokenEndpointAuthMethod == profile.authMethod && (p.SecretFile == "") == (profile.authMethod == PublicClientAuth) && p.PKCE &&
+	return (!profile.metadataClientID || profile.validClientID(p)) && p.TokenEndpointAuthMethod == profile.authMethod && (p.SecretFile == "") == (profile.authMethod == PublicClientAuth) && p.PKCE &&
 		p.AuthorizationURL == profile.authorizationURL && p.TokenURL == profile.tokenURL &&
 		(p.RevocationURL == "" || p.RevocationURL == profile.revocationURL) && p.Resource == profile.resource &&
 		len(p.Scopes) == 1 && p.Scopes[0] == profile.scope && len(scopes) == 1 && scopes[0] == profile.scope
 }
 
+// A metadata client is served by the HTTPS broker that owns the callback.
+func (profile resourceClientProfile) validClientID(p Provider) bool {
+	if !profile.metadataClientID {
+		return validAPIOnlyToken(p.ClientID)
+	}
+	metadata, metadataOK := cleanMetadataURL(p.ClientID)
+	callback, callbackOK := cleanMetadataURL(p.RedirectURI)
+	return metadataOK && callbackOK && metadata.Host == callback.Host && metadata.Path != callback.Path &&
+		callback.Path == "/v1/oauth/"+p.ID+"/callback"
+}
+
+func cleanMetadataURL(raw string) (*url.URL, bool) {
+	if len(raw) > 2048 || strings.ContainsAny(raw, "%?#\\") {
+		return nil, false
+	}
+	value, err := url.Parse(raw)
+	return value, err == nil && value.Scheme == "https" && value.Hostname() != "" &&
+		value.User == nil && value.Path != "" && value.Path != "/" && value.Path == path.Clean(value.Path)
+}
+
 func strictOAuthProvider(id string) bool {
 	_, reviewed := resourceOAuthClient(id)
-	return reviewed || apiOnlyWorkspaceProvider(id)
+	return reviewed || apiOnlyWorkspaceProvider(id) || id == NotionAPIProvider || id == MiroAPIProvider
 }

@@ -96,7 +96,7 @@ func DispatchRunner(ctx context.Context, client *Client, method string, raw json
 			return nil, auth.ErrDenied
 		}
 		return client.Invoke(ctx, params.ConnectionID, params.Request)
-	case "central.invocation":
+	case "central.invocation", "central.interactive_invocation":
 		var params struct {
 			ConnectionID string    `json:"connection_id"`
 			InvocationID string    `json:"invocation_id"`
@@ -105,7 +105,20 @@ func DispatchRunner(ctx context.Context, client *Client, method string, raw json
 		if strictJSON(raw, &params) != nil {
 			return nil, auth.ErrDenied
 		}
+		if method == "central.interactive_invocation" {
+			return client.InteractiveInvocation(ctx, params.ConnectionID, params.InvocationID, params.Recipient)
+		}
 		return client.Invocation(ctx, params.ConnectionID, params.InvocationID, params.Recipient)
+	case "central.decide_elicitation":
+		var params struct {
+			ConnectionID string                   `json:"connection_id"`
+			InvocationID string                   `json:"invocation_id"`
+			Request      DecideElicitationRequest `json:"request"`
+		}
+		if strictJSON(raw, &params) != nil {
+			return nil, auth.ErrDenied
+		}
+		return client.DecideElicitation(ctx, params.ConnectionID, params.InvocationID, params.Request)
 	case "central.status", "central.complete", "central.refresh", "central.disconnect", "central.disconnect_provider":
 		var params struct {
 			ConnectionID string    `json:"connection_id"`

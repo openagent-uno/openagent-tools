@@ -1,17 +1,39 @@
 # OpenAgent official connectors
 
+Source candidate 0.1.23 introduces opt-in interactive Google Workspace reads
+through Central, reports connector failures as tool errors, and distinguishes
+cancelled browser authorization from receipt of an authorization code.
+Interactive approvals require a host that explicitly presents and verifies
+the user's decision. Existing clients keep the self-mode execution path.
+The private provider qualification profiles retain their explicit admission
+requirements. See the [Central contracts](central/README.md).
+
 SDK 0.1.21 adds signed resource-input discovery for authenticated hosts,
 explicit qualification for read-only Linear MCP issue enrollment, bounded
 private profiles for Airtable, Atlassian Rovo and Notion, and refresh-token
 revocation for static monday.com clients. Linear MCP stays unavailable by
 default and keeps the existing Linear token connector intact. See the [Central
 enrollment and qualification contracts](central/README.md).
-The source catalog contains 123 official entries plus Custom MCP. Host adoption,
+The source catalog contains 128 official entries plus Custom MCP. Host adoption,
 live provider tests and public activation each require their own verification.
 
 SDK 0.1.22 adds opt-in Airtable MCP table and field metadata
 for one selected base with the existing signed resource-input protocol.
 See the [Airtable MCP enrollment contract](central/README.md#airtable-mcp-enrollment).
+
+The Asana REST candidate verifies the effective `tasks:read` OAuth grant
+and uses a private signed task selection. See the [Asana REST qualification](central/README.md#private-asana-rest-qualification).
+
+The Miro REST candidate uses a dedicated `boards:read` app with a private
+board admission. See the [Miro REST qualification](central/README.md#private-miro-rest-qualification).
+
+The read-only Notion REST candidate uses a distinct OAuth client and one
+private page admission. See the [Notion REST qualification
+contract](central/README.md#private-notion-rest-qualification).
+
+The monday.com Platform API candidate uses a dedicated OAuth 2.1 app and a
+private board admission. See the [monday.com Platform API qualification
+contract](central/README.md#private-mondaycom-platform-api-qualification).
 
 Shared Go module `github.com/openagent-uno/openagent-tools/packages/connectors`.
 The [published SDK/runner **0.1.12**](https://github.com/openagent-uno/openagent-tools/releases/tag/connectors-v0.1.12)
@@ -123,6 +145,34 @@ requires PKCE and an AI-agent OAuth client. It requests exactly
 Central enrollment requires explicit catalog qualification following consent,
 read and revocation testing. [Google Calendar MCP setup](https://developers.google.com/workspace/calendar/api/guides/configure-mcp-server).
 
+## Stateless Google Workspace approval transport
+
+The internal opt-in wire client addresses the fixed Workspace `/mcp/v1`
+endpoints. It uses MCP 2026-07-28 discovery and per-request capabilities,
+then pauses on a Workspace approval form. A trusted caller can submit one
+explicit decision with the original arguments and opaque state. The parser
+accepts one-time approval and denial, decline, or cancel. The fallback
+adapters use `/mcp/v1self`.
+
+The wire client validates one form round and claims the retry before sending
+it. A pending form expires after ten minutes. A missing choice, a persistent
+approval choice or a second form round fails closed. Fixtures exercise the
+transport with the typed Sheets values, Tasks lists and tasks, and Calendar
+calendars and events reads, including scoped compilation and result projection.
+
+The [Central elicitation contract](central/README.md#interactive-invocation)
+provides recipient binding and durable single-use decisions. Its standard
+runtime supports Sheets, Tasks and Calendar when a host opts a typed read
+into `form-v1`. Ordinary invocations use self-mode. The provider continuation
+carries an expiry and a digest of the bound invocation. Resume recompiles the
+original typed arguments, verifies the digest and submits only the saved form
+state and an explicit one-time choice, decline or cancellation. The current
+server-authorized connection supplies the credentials and the adapter supplies
+the fixed Google endpoint. Authenticated hosts render form text and collect
+the decision. [Google Workspace form elicitation](https://developers.google.com/workspace/guides/mcp-elicitation)
+and [MCP multi-round-trip requests](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/mrtr)
+define the wire.
+
 ## Linear MCP private issue-read candidate
 
 The provider profile `linear_mcp` models Linear's read-only remote MCP
@@ -145,6 +195,17 @@ MCP as unavailable, and the signed private admission grants the bounded read.
 Synthetic provider responses exercise the adapter. Wider enrollment requires
 verification from a controlled provider account.
 [Private qualification contract](central/README.md#private-linear-mcp-qualification).
+
+## Vercel MCP private project-read candidate
+
+The `vercel_mcp` profile uses an HTTPS Client ID Metadata Document, PKCE,
+`openid`, and the official Vercel MCP resource. Its typed operation returns
+the name and ID of the project bound to the signed private admission. A
+synthetic central test covers the exact OAuth endpoints, callback issuer,
+bound project, result projection, revocation request and broker
+disconnection. Real consent, result shape and grant revocation still
+require qualification with a dedicated provider account.
+[Private qualification contract](central/README.md#private-vercel-mcp-qualification).
 
 ## ClickUp MCP public OAuth preparation
 

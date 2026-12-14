@@ -1,5 +1,5 @@
 {
-  "version": "0.1.22",
+  "version": "0.1.23",
   "connectors": [
     {
       "id": "onedrive",
@@ -273,6 +273,22 @@
       "available": true
     },
     {
+      "id": "monday-api",
+      "name": "monday.com Board",
+      "description": "Read the name and identifier of one selected monday.com board.",
+      "category": "Productivity",
+      "auth": "oauth",
+      "icon": "layout",
+      "capability": "files",
+      "provider": "monday_api",
+      "readTools": [
+        "files.monday_api.boards.get"
+      ],
+      "agentTools": [],
+      "available": false,
+      "unavailableReason": "monday.com Board is available only through a private qualification."
+    },
+    {
       "id": "monday-mcp",
       "name": "monday.com MCP",
       "description": "Read metadata for a specific board through the official monday.com MCP server with separate read-only consent.",
@@ -302,6 +318,22 @@
       "agentTools": [],
       "available": false,
       "unavailableReason": "Airtable MCP is available only through a private qualification."
+    },
+    {
+      "id": "vercel-mcp",
+      "name": "Vercel MCP",
+      "description": "Read the name of one selected project through the official Vercel MCP server.",
+      "category": "Developer",
+      "auth": "oauth",
+      "icon": "code",
+      "capability": "files",
+      "provider": "vercel_mcp",
+      "readTools": [
+        "files.vercel_mcp.projects.get"
+      ],
+      "agentTools": [],
+      "available": false,
+      "unavailableReason": "Vercel MCP is available only through a private qualification."
     },
     {
       "id": "linear-mcp",
@@ -350,6 +382,54 @@
         "files.github.issue_comments.create"
       ],
       "available": true
+    },
+    {
+      "id": "asana-api",
+      "name": "Asana Task",
+      "description": "Read the identifier and name of one selected Asana task.",
+      "category": "Productivity",
+      "auth": "oauth",
+      "icon": "list-check",
+      "capability": "files",
+      "provider": "asana_api",
+      "readTools": [
+        "files.asana_api.tasks.get"
+      ],
+      "agentTools": [],
+      "available": false,
+      "unavailableReason": "Asana Task is available only through a private qualification."
+    },
+    {
+      "id": "miro-api",
+      "name": "Miro Board",
+      "description": "Read the identifier and name of one selected Miro board.",
+      "category": "Productivity",
+      "auth": "oauth",
+      "icon": "layout",
+      "capability": "files",
+      "provider": "miro_api",
+      "readTools": [
+        "files.miro_api.boards.get"
+      ],
+      "agentTools": [],
+      "available": false,
+      "unavailableReason": "Miro Board is available only through a private qualification."
+    },
+    {
+      "id": "notion-api",
+      "name": "Notion Page",
+      "description": "Read the identifier and title of one selected Notion page.",
+      "category": "Productivity",
+      "auth": "oauth",
+      "icon": "notion",
+      "capability": "files",
+      "provider": "notion_api",
+      "readTools": [
+        "files.notion_api.pages.get"
+      ],
+      "agentTools": [],
+      "available": false,
+      "unavailableReason": "Notion Page is available only through a private qualification."
     },
     {
       "id": "notion-mcp",

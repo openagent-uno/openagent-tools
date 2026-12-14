@@ -552,6 +552,25 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 	provider := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v1/oauth/"), "/callback")
 	q := r.URL.Query()
 	switch provider {
+	case oauth.NotionAPIProvider, oauth.MiroAPIProvider, oauth.AsanaAPIProvider:
+		var err error
+		q, err = url.ParseQuery(r.URL.RawQuery)
+		if err != nil || len(q["state"]) != 1 ||
+			(provider == oauth.MiroAPIProvider && q.Has("client_id") && !slices.Equal(q["client_id"], []string{s.Providers[provider].ClientID})) ||
+			(q.Has("error") && (!slices.Equal(q["error"], []string{"access_denied"}) || q.Has("code"))) ||
+			(!q.Has("error") && (len(q["code"]) != 1 || q.Get("code") == "")) {
+			fail(w, 400, "invalid_oauth_state")
+			return
+		}
+	case oauth.VercelMCPProvider:
+		var err error
+		q, err = url.ParseQuery(r.URL.RawQuery)
+		if err != nil || !validOAuthCallbackIssuer(q, oauth.VercelMCPIssuer) ||
+			(q.Has("error") && (!slices.Equal(q["error"], []string{"access_denied"}) || q.Has("code"))) ||
+			(!q.Has("error") && (len(q["code"]) != 1 || q.Get("code") == "")) {
+			fail(w, 400, "invalid_oauth_state")
+			return
+		}
 	case oauth.AirtableMCPProvider:
 		var err error
 		q, err = url.ParseQuery(r.URL.RawQuery)
@@ -588,7 +607,7 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 		fail(w, 403, "authorization_unavailable")
 		return
 	}
-	if s.Providers[provider].IsMondayStaticApp() && !validMondayStaticCallback(r.URL.RawQuery) {
+	if s.Providers[provider].IsMondayOAuth21App() && !validMondayStaticCallback(r.URL.RawQuery) {
 		fail(w, 400, "invalid_oauth_state")
 		return
 	}
@@ -596,8 +615,10 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 		fail(w, 401, "invalid_provider_signature")
 		return
 	}
+	heading := "Authorization received"
 	if q.Get("error") != "" {
 		tx.Status = "cancelled"
+		heading = "Authorization cancelled"
 	} else {
 		if len(q["code"]) != 1 || q.Get("code") == "" || len(q.Get("code")) > 16384 {
 			fail(w, 400, "invalid_authorization_code")
@@ -607,7 +628,7 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 		tx.Status = "ready"
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = io.WriteString(w, `<!doctype html><meta charset="utf-8"><title>OpenAgent connector</title><h1>Authorization received</h1><p>Return to your application. You can close this window.</p>`)
+	_, _ = io.WriteString(w, `<!doctype html><meta charset="utf-8"><title>OpenAgent connector</title><h1>`+heading+`</h1><p>Return to your application. You can close this window.</p>`)
 }
 
 func validOAuthCallbackIssuer(query url.Values, issuer string) bool {
@@ -937,7 +958,7 @@ func (s *Server) revoke(w http.ResponseWriter, r *http.Request, installation Ins
 		fail(w, 403, "invalid_token_binding")
 		return
 	}
-	if p.IsMondayStaticApp() || p.RevocationURL == "" {
+	if p.IsMondayOAuth21App() || p.RevocationURL == "" {
 		fail(w, 502, "provider_revocation_failed")
 		return
 	}

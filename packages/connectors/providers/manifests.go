@@ -30,7 +30,7 @@ var (
 )
 
 func Manifests() []Manifest {
-	return []Manifest{shopifyManifest(), driveManifest(), gmailManifest(), postizManifest(), pipeboardManifest(), googleAnalyticsManifest(), billingbearManifest(), clickupManifest(), githubManifest(), notionManifest(), slackManifest(), atlassianManifest()}
+	return []Manifest{shopifyManifest(), driveManifest(), gmailManifest(), postizManifest(), pipeboardManifest(), googleAnalyticsManifest(), billingbearManifest(), clickupManifest(), githubManifest(), notionManifest(), notionAPIManifest(), miroAPIManifest(), asanaAPIManifest(), slackManifest(), atlassianManifest()}
 }
 
 func shopifyManifest() Manifest {

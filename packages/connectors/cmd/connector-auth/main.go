@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -22,7 +23,19 @@ import (
 	"github.com/openagent-uno/openagent-tools/packages/connectors/oauth"
 )
 
+var (
+	errStartup            = errors.New("connector authentication service configuration or startup failed")
+	errCentralMaintenance = errors.New("connector authentication service central vault maintenance failed")
+)
+
 func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
 	listen := flag.String("listen", "127.0.0.1:8094", "HTTP listener behind a TLS ingress")
 	origin := flag.String("origin", "https://auth.openagent.uno", "Public HTTPS origin")
 	statePath := flag.String("state", "", "Single-writer durable metadata path")
@@ -39,43 +52,42 @@ func main() {
 	flag.Parse()
 	if *prepareKeysFrom != "" || *prepareKeysTo != "" {
 		if central.PrepareKeyFiles(*prepareKeysFrom, *prepareKeysTo) != nil {
-			fatal()
+			return errStartup
 		}
-		return
+		return nil
 	}
 	if *statePath == "" || *providersPath == "" || *keyPath == "" {
-		fmt.Fprintln(os.Stderr, "state, providers and event-key are required")
-		os.Exit(1)
+		return errors.New("state, providers and event-key are required")
 	}
 	data, err := os.ReadFile(*providersPath)
 	if err != nil {
-		fatal()
+		return errStartup
 	}
 	var providers []oauth.Provider
 	if json.Unmarshal(data, &providers) != nil {
-		fatal()
+		return errStartup
 	}
 	keyData, err := os.ReadFile(*keyPath)
 	if err != nil {
-		fatal()
+		return errStartup
 	}
 	key, err := hex.DecodeString(strings.TrimSpace(string(keyData)))
 	if err != nil || len(key) != 32 {
-		fatal()
+		return errStartup
 	}
 	store, err := auth.NewStore(*statePath)
 	if err != nil {
-		fatal()
+		return errStartup
 	}
 	handler, err := auth.NewServer(store, oauth.Engine{}, providers, *origin, key)
 	if err != nil {
-		fatal()
+		return errStartup
 	}
 	if *legacyPath != "" {
 		data, err := os.ReadFile(*legacyPath)
 		var routes map[string]string
 		if err != nil || json.Unmarshal(data, &routes) != nil || handler.ConfigureLegacyShopifyWebhooks(routes) != nil {
-			fatal()
+			return errStartup
 		}
 	}
 	if *qaPath != "" {
@@ -84,7 +96,7 @@ func main() {
 		decoder := json.NewDecoder(bytes.NewReader(data))
 		decoder.DisallowUnknownFields()
 		if err != nil || decoder.Decode(&config) != nil || decoder.Decode(new(any)) != io.EOF || handler.ConfigureQAEnrollment(config) != nil {
-			fatal()
+			return errStartup
 		}
 	}
 	if *shopifyQAPath != "" {
@@ -93,23 +105,25 @@ func main() {
 		decoder := json.NewDecoder(bytes.NewReader(data))
 		decoder.DisallowUnknownFields()
 		if err != nil || decoder.Decode(&config) != nil || decoder.Decode(new(any)) != io.EOF || handler.ConfigureShopifyQAEnrollment(config) != nil {
-			fatal()
+			return errStartup
 		}
 	}
 	if *shopifyClosed && handler.ConfigureShopifyNewConsentsDisabled() != nil {
-		fatal()
+		return errStartup
 	}
 	mux := http.NewServeMux()
+	var maintainCentral func(context.Context, time.Duration) error
 	if *centralConfig != "" {
 		runtime, err := connectors.NewRuntime(nil)
 		if err != nil {
-			fatal()
+			return errStartup
 		}
 		service, closeVault, err := central.LoadService(*centralConfig, handler, runtime)
 		if err != nil {
-			fatal()
+			return errStartup
 		}
 		defer closeVault()
+		maintainCentral = service.RunMaintenance
 		mux.Handle("/v1/registry/", service)
 		mux.Handle("/v1/execution/", service)
 		mux.Handle("/v1/credential-setup/", service)
@@ -130,13 +144,13 @@ func main() {
 				VaultPath string `json:"vault_path"`
 			}
 			if e != nil || json.Unmarshal(raw, &centralPaths) != nil || centralPaths.VaultPath == "" {
-				fatal()
+				return errStartup
 			}
 			forbidden = append(forbidden, centralPaths.VaultPath)
 		}
 		channels, closeChannels, e := slackchannel.LoadService(*slackChannelConfig, handler, forbidden...)
 		if e != nil {
-			fatal()
+			return errStartup
 		}
 		defer closeChannels()
 		mux.Handle(slackchannel.Prefix+"/", channels)
@@ -146,17 +160,47 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go handler.RunLegacyShopifyDeliveries(ctx)
+	return serveBroker(ctx, server, maintainCentral)
+}
+
+func serveBroker(ctx context.Context, server *http.Server, maintainCentral func(context.Context, time.Duration) error) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	var maintenanceDone chan error
+	if maintainCentral != nil {
+		maintenanceDone = make(chan error, 1)
+		go func() {
+			if err := maintainCentral(ctx, time.Minute); err != nil || ctx.Err() == nil {
+				maintenanceDone <- errCentralMaintenance
+				cancel()
+				return
+			}
+			maintenanceDone <- nil
+		}()
+	}
+
+	shutdownDone := make(chan struct{})
 	go func() {
+		defer close(shutdownDone)
 		<-ctx.Done()
 		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		_ = server.Shutdown(shutdown)
+		if err := server.Shutdown(shutdown); err != nil {
+			_ = server.Close()
+		}
 	}()
-	if err = server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-		fatal()
+
+	listenErr := server.ListenAndServe()
+	cancel()
+	<-shutdownDone
+	if maintenanceDone != nil {
+		if err := <-maintenanceDone; err != nil {
+			return err
+		}
 	}
-}
-func fatal() {
-	fmt.Fprintln(os.Stderr, "connector authentication service configuration or startup failed")
-	os.Exit(1)
+	if listenErr != nil && !errors.Is(listenErr, http.ErrServerClosed) {
+		return errStartup
+	}
+	return nil
 }

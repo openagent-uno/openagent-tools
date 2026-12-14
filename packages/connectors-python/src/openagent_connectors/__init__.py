@@ -5,6 +5,9 @@ from .central import (
     CentralConnectorClient,
     CentralDescriptor,
     CentralDisconnectResult,
+    CentralElicitationDecision,
+    CentralElicitationForm,
+    CentralElicitationOption,
     CentralInvocation,
     CentralOperation,
     CentralRecipient,
@@ -12,12 +15,17 @@ from .central import (
     admitted_operations,
     reconcile_connection,
 )
-from .central_tools import CentralReadToolSource, CentralToolConnection, CentralToolScope
+from .central_tools import (
+    CentralReadToolSource, CentralToolConnection, CentralToolDecision, CentralToolDecisionOption,
+    CentralToolDecisionPrompt, CentralToolScope,
+)
 from .runner import ConnectorRunner, ConnectorError
 
 __all__ = [
     "CentralCatalog", "CentralConnection", "CentralConnectorClient", "CentralDescriptor", "CentralDisconnectResult",
-    "CentralInvocation", "CentralOperation", "CentralRecipient", "CentralResourceInput", "CentralReadToolSource",
-    "CentralToolConnection", "CentralToolScope", "ConnectorRunner", "ConnectorError",
+    "CentralElicitationDecision", "CentralElicitationForm", "CentralElicitationOption", "CentralInvocation",
+    "CentralOperation", "CentralRecipient", "CentralResourceInput", "CentralReadToolSource",
+    "CentralToolConnection", "CentralToolDecision", "CentralToolDecisionOption", "CentralToolDecisionPrompt",
+    "CentralToolScope", "ConnectorRunner", "ConnectorError",
     "admitted_operations", "reconcile_connection",
 ]

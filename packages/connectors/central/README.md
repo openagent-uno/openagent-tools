@@ -96,6 +96,7 @@ Execution routes use the existing installation signature headers, covering the m
 | `POST /v1/execution/connections/{id}/disconnect-provider` | Same recipient wrapper; explicitly requests provider revocation during local disconnection and returns `DisconnectResult` |
 | `POST /v1/execution/connections/{id}/invoke` | `InvokeRequest`: recipient, contract hash, grant revision, invocation ID, operation, argument object, trusted host approval ID when required |
 | `POST /v1/execution/connections/{id}/invocations/{invocation_id}` | Same recipient wrapper; reads durable invocation status |
+| `POST /v1/execution/connections/{id}/invocations/{invocation_id}/decision` | `DecideElicitationRequest`: recipient, pinned contract and grant, form ID and the recipient's explicit decision |
 
 The host constructs the recipient from its authenticated principal and enforces its own tenant/project/session/audience ACLs before every management or invocation action. It must not take recipient, contract, grant revision or approval fields from model arguments. Installation signatures identify the host installation; they are not proof of arbitrary cross-host user authority. Connection handles cannot be used by another installation or recipient.
 
@@ -181,7 +182,61 @@ if err != nil { return err }
 // After provider consent, use Complete(ctx, connection.ID, connection.Recipient).
 ```
 
-`Connection`, `Complete`, `Refresh` and `Disconnect` take `(ctx, id, recipient)`. `Invoke` takes `(ctx, id, InvokeRequest)`; `Invocation` takes `(ctx, id, invocationID, recipient)`. Renew the catalog before admitting new contracts. Pin the admitted operation set/hash on the host: refreshing a feed must not expand an existing local grant. Existing service connections are checked against current availability and their pinned contract before execution.
+`Connection`, `Complete`, `Refresh` and `Disconnect` take `(ctx, id, recipient)`. `Invoke` takes `(ctx, id, InvokeRequest)`; `Invocation` takes `(ctx, id, invocationID, recipient)`. Renew the catalog before admitting new contracts. Pin the admitted operation set/hash on the host. Refreshing a feed never expands an existing local grant. Existing service connections are checked against current availability and their pinned contract before execution.
+
+### Interactive invocation
+
+An execution host can opt a typed read into `elicitation: "form-v1"` when it
+can collect a decision from the application-authenticated recipient. The
+request uses the ordinary `invoke` route and the existing installation
+signature. The service must explicitly implement `ElicitationExecutor`.
+An ordinary executor rejects the opt-in before provider I/O. Existing
+requests omit the field and use the ordinary executor.
+
+When the executor suspends, Central returns `status: "pending"` and an
+`elicitation` object with a form ID, expiry, message, question and one-time
+options. Present the message, question and labels as plain untrusted text and
+record an explicit selection, decline or cancellation in the authenticated
+host session. The host must keep decision routes outside model tools. Poll the
+same invocation with `InteractiveInvocation` (the status route with
+`elicitation: "form-v1"`) to recover a still-active form. Ordinary
+`Invocation` continues returning status metadata.
+
+Call `DecideElicitation` with the original connection and invocation IDs,
+authenticated recipient, grant revision, contract hash, and form ID.
+`decision.action` is `accept`, `decline`, or `cancel`. An `accept`
+requires the exact `option_id` selected by the recipient. An option with
+`allows: false`, a decline, or a cancellation produces no provider result.
+A missing choice, stale form or grant, mismatched recipient, unlisted option
+or replay is denied. The local runner exposes `central.interactive_invocation`
+and `central.decide_elicitation`, and the Python client exposes
+`interactive_invocation` and `decide_elicitation`.
+
+Central keeps the frozen arguments and opaque provider continuation in the
+encrypted vault for at most ten minutes of eligibility. At most 128 forms can
+remain active at once, with 16 KiB of arguments and 32 KiB of opaque state per
+form. It rechecks the installation, recipient, connection, grant, scopes,
+operation and contract, and atomically consumes the form before provider I/O.
+Use status to recover an uncertain response. A restart after consumption
+reports `outcome_unknown` for an in-flight decision and never retries it.
+Only invocation metadata remains after consumption. At expiry both status
+methods report `failed` and decision requests are denied. Continuation records
+are pruned on startup, disconnection, the next suspension or periodic vault
+maintenance. The service host should run `Server.RunMaintenance` alongside the
+HTTP listener with its shutdown context and a one-minute interval. A vault
+failure stops maintenance and should be handled by the service supervisor.
+`openagent-connector-auth` runs this loop whenever Central is configured.
+
+This contract supports one form round with a server-owned executor. A
+fixture verifies the signed HTTP and runner paths, restart before and after
+consumption, expiry, disconnection and concurrent replay. The standard
+runtime also supports the typed Sheets, Tasks and Calendar MCP reads over a
+server-owned HTTP client. Unsupported providers reject the opt-in before a
+credential refresh. Loopback OAuth and provider HTTP fixtures verify
+self-mode compatibility, consent suspension, continuation after reopening
+the vault and replacing the runtime, a single approved or denied retry, and
+stable public discovery. Product UIs must bind the form decision to the
+authenticated recipient before opting into this flow.
 
 The client enforces HTTPS, with explicit HTTP allowance only for `localhost`/`127.0.0.1` fixtures. It disables redirects even on a supplied HTTP client, bounds responses to 4 MiB, uses bounded requests, rejects ambiguous/unknown typed response fields, verifies catalog signatures/freshness and rejects revision rollback or same-revision content drift. Its revision high-water mark is in memory per client, not a durable offline cache. Trust keys and origin are explicit configuration; no network key discovery or automatic key rollover is implemented. Configure the client before concurrent use and do not copy it afterward.
 
@@ -222,7 +277,10 @@ connection = await client.create(
 
 Keep the exact response under the authenticated owner. An OAuth connection may
 return a pending `authorization_url` for that owner. Call `status` or `complete`
-with the same recipient and connection ID. `reconcile_connection(previous,
+with the same recipient and connection ID. The browser callback displays a
+separate cancellation page when the provider declines access. The host uses
+the signed connection status to determine whether enrollment succeeded.
+`reconcile_connection(previous,
 current)` verifies that the owner, contract and scope cannot change or expand
 when persisting a status, refresh or disconnect response. Uncertain invocation
 outcomes can be queried with `invocation` and the original host-generated ID.
@@ -241,8 +299,60 @@ only the read operations from the active, still-admitted grant. Tool names bind
 the selected connection revision and operation. The scope resolves again before
 execution and before publishing results. The model schema omits the host-owned
 `connection_id` and the client supplies the exact bound handle if an operation
-requires it. Hosts which need writes call the
+requires it. Missing required argument names and extra fields in a closed
+object are rejected before invocation. Central still validates the full
+arguments. A failed read returns a tool result with `isError: true` and a
+structured error. The top-level `error` and optional `status` remain for
+existing SDK callers. Successful results retain the provider data shape.
+Hosts which need writes call the
 management SDK from a separately authorized workflow with a trusted approval ID.
+
+To enable a Workspace form during a live tool call, configure both
+`interactive_operations` and the host's async `request_decision(context,
+prompt)` callback. The supported operations are Sheets values, Tasks lists and
+tasks, and Calendar calendars and events. Each selected operation must already
+be admitted by the current host scope and verified catalog. The normal tool
+source continues to exclude private qualification grants. Calls for operations
+outside the configured set continue using self-mode.
+
+The callback receives an immutable `CentralToolDecisionPrompt` with display
+text, ordered option labels and expiry. It authenticates the respondent in
+the same active execution, renders display strings as plain text and returns
+one explicit `CentralToolDecision` with `action` and `option_index`. Keep the
+callback in the same task so the host can associate it with the authenticated
+call. An allowing selection uses `accept` and its index. A non-allowing choice
+uses `decline`. Closing the form can return `cancel`. Both `decline` and
+`cancel` have no index. If the host disconnects or cannot authenticate the
+answer, close the wait and fail it without returning a choice.
+
+An embedding host using Core's public decision contract can adapt the prompt
+without coupling its tool source to Core:
+
+```python
+async def request_decision(context, prompt):
+    return await request_capability_decision(CapabilityDecisionPrompt(
+        prompt.message,
+        prompt.question,
+        tuple(CapabilityDecisionOption(option.label, option.allows) for option in prompt.options),
+        prompt.expires_at,
+    ))
+
+source = CentralReadToolSource(
+    client,
+    resolve=resolve,
+    definition_factory=ToolDefinition,
+    request_decision=request_decision,
+    interactive_operations={"files.google_sheets_mcp.values.get"},
+)
+```
+
+The host configures Core's authenticated decision service and its
+`tool.decide` permission on that tool. The source rechecks the authorized
+connection, recipient, grant revision and fresh catalog after the wait, then
+submits the decision once for the original invocation. Timeout, task
+cancellation, a changed grant or an uncertain submission stops this execution.
+The form, identifiers and decision remain outside the tool definition and
+model output.
 
 `openagent_connectors.accounts.CentralAccountManager` supplies a read-only
 personal enrollment lifecycle over the host's `AccountStore` implementation.
@@ -431,6 +541,34 @@ using the [private trial rules above](#private-google-read-only-qualifications).
 Use a test account and a controlled file for the metadata read. Google
 authorizes access according to the account's own permissions.
 
+### Private Vercel MCP qualification
+
+The `vercel-mcp` descriptor is available through a private qualification.
+Configure provider `vercel_mcp` with public client authentication (`none`),
+PKCE, scope `openid`, and resource `https://mcp.vercel.com/`. Use the HTTPS
+client ID metadata document served by the broker origin and register the
+same origin's `/v1/oauth/vercel_mcp/callback` in that document. The issuer and
+the authorization, exchange and revocation endpoints come from the [Vercel
+authorization server metadata](https://vercel.com/.well-known/oauth-authorization-server).
+The broker checks the returned issuer before exchanging the code. The
+profile requests an expiring bearer grant and has no refresh-token path.
+[Client ID metadata document support](https://vercel.com/changelog/vercel-mcp-now-supports-client-id-metadata-documents).
+
+Set the qualification's `resource_id` to the exact
+`team_<id>/prj_<id>` reference for one synthetic test project. The signed
+`CreateRequest.Config` must repeat it as `project_ref`. Invoke
+`files.vercel_mcp.projects.get` with `{}`. The adapter calls the documented
+`get_project` tool with that team and project only and returns the project ID
+and name. The `openid` scope identifies the grant and can cover more provider
+data than this operation uses. Use a dedicated test account and project.
+[Vercel MCP tools](https://vercel.com/docs/agent-resources/vercel-mcp/tools).
+
+The source fixtures cover enrollment, scope, issuer, resource selection,
+result projection and the RFC 7009 request. To complete qualification,
+check actual consent and token behavior, confirm the authenticated result
+shape, revoke the grant with `DisconnectProvider`, and verify the revoked
+token fails to initialize the hosted MCP session.
+
 ### Airtable MCP enrollment
 
 `airtable-mcp` is disabled by default. The `airtable_mcp` profile uses a
@@ -517,6 +655,106 @@ returns `unsupported`. Provider acceptance requires a controlled account.
 [Atlassian MCP tool scope](https://support.atlassian.com/atlassian-ai-gateway/docs/supported-tools/)
 · [Atlassian MCP domain policy](https://support.atlassian.com/security-and-access-policies/docs/available-atlassian-mcp-server-domains/)
 · [v2 getJiraIssue result evidence](https://github.com/atlassian/atlassian-mcp-server/issues/275).
+
+### Private Asana REST qualification
+
+Create a separate OAuth app for the Asana Platform API. In the developer
+console, leave Full permissions disabled and register only `tasks:read`.
+Use a controlled workspace and register
+`/v1/oauth/asana_api/callback` on the broker's HTTPS origin. Configure the
+profile as `asana_api` with the new app and client IDs, a server-held
+secret file, PKCE S256, and `client_secret_post` in both endpoint auth
+settings. Leave `resource` unset.
+
+The authorization URL is `https://app.asana.com/-/oauth_authorize`. Use
+`https://app.asana.com/-/oauth_token` for exchange and refresh, and
+`https://app.asana.com/-/oauth_revoke` for revocation. HTTPS egress uses
+`app.asana.com` only. The broker verifies every new access token at Asana's
+`/-/token_info` endpoint before storing it. The token must be active and
+identify the registered client with the single exact `tasks:read` scope.
+For explicit disconnect the broker sends the refresh token to Asana's
+documented revocation endpoint.
+
+Create a private `asana-api` qualification with the test task's exact
+decimal GID in `resource_id`. Pass that GID in
+`config: {"task_gid": "<gid>"}` and invoke `files.asana_api.tasks.get`
+with `{}`. The fixed GET requests `opt_fields=gid,name`, verifies the
+response GID, and returns those two fields. Complete a QA authorization
+and verify exact scopes, the expected task, refresh, provider disconnect
+and a fresh read denied after revocation before considering ordinary enrollment.
+
+[Asana OAuth, introspection and revocation](https://developers.asana.com/docs/oauth)
+· [OAuth scopes](https://developers.asana.com/docs/oauth-scopes)
+· [Get a task](https://developers.asana.com/reference/gettask).
+
+### Private Miro REST qualification
+
+Create a distinct Developer app, configure the sole `boards:read` permission,
+enable expiring access tokens, and register `/v1/oauth/miro_api/callback` on the
+broker's HTTPS origin. Install it in the test team. Register the profile as
+`miro_api` with the new app and client IDs, a server-held secret and both
+endpoint authentication methods set to `client_secret_post`. The confidential
+REST flow uses transaction state. Leave `resource` and `pkce` unset.
+
+Use `https://miro.com/oauth/authorize` for hosted consent and
+`https://api.miro.com/v1/oauth/token` for exchange and refresh. The latter
+sends credentials in the POST form body and requires the initial response to
+report exactly `boards:read`. A refreshed grant must rotate the refresh token.
+The broker uses `https://api.miro.com/v2/oauth/revoke`. Miro documents that
+this endpoint invalidates the access and refresh tokens. Server-side egress
+needs only `api.miro.com`.
+
+Create a private qualification for `miro-api` with the exact opaque board ID
+in `resource_id`. Pass the same board in `config: {"board_id": "<id>"}` and
+invoke `files.miro_api.boards.get` with `{}`. The typed GET checks the
+provider's board ID and returns its ID and name. At consent, check the app's
+read-only permissions and use a test team with only controlled data. Verify
+a read, explicit provider disconnect, and a failed fresh read with the revoked
+access token before considering ordinary enrollment.
+
+[Miro REST OAuth](https://developers.miro.com/docs/getting-started-with-oauth)
+· [Permission scopes](https://developers.miro.com/reference/scopes)
+· [Get specific board](https://developers.miro.com/reference/get-specific-board-1)
+· [Revoke token](https://developers.miro.com/reference/revoke-token-v2).
+
+### Private Notion REST qualification
+
+Register a distinct OAuth integration in the Notion Developer portal. The
+provider fixes the installation scope at creation. A public integration
+uses Any workspace. Marketplace listing has a separate workflow.
+Enable Read content, select No user information, and leave comment, agent,
+and write capabilities off. Register `/v1/oauth/notion_api/callback` on the
+broker's HTTPS origin. Use Notion's confidential authorization-code
+exchange with transaction state and `client_secret_basic`. The REST
+provider contract uses no PKCE or OAuth scope parameter. Notion enforces
+the connection capabilities and gives the user a page picker at consent.
+
+Configure provider ID `notion_api`, the new app and client IDs, and a
+server-held secret file. Set `authorization_url` to
+`https://api.notion.com/v1/oauth/authorize`, `token_url` to
+`https://api.notion.com/v1/oauth/token`, and `revocation_url` to
+`https://api.notion.com/v1/oauth/revoke`. Both endpoint authentication
+methods use `client_secret_basic`. Leave `pkce`, `resource`, and `scopes`
+unset. Keep egress to `api.notion.com` for exchange, reads and revocation.
+
+Set `catalog_id: "notion-api"` and the canonical lowercase page UUID in
+`resource_id` on a private admission. Pass that same identifier as
+`config: {"page_id": "<uuid>"}` when creating the binding. Select only
+the controlled test page at consent. Run `files.notion_api.pages.get`
+with `{}`. The GET requests just the title property at API version
+`2026-03-11`, checks the returned object's page UUID, and returns its ID and title.
+
+The private trial retains just the access token. Disconnect the handle to
+revoke that token using Notion REST. Remove the QA connection in Notion
+to end its authorization, and verify that a fresh read with the revoked
+access token fails. The REST revocation reference documents access-token
+revocation. Qualify the provider's capabilities and revocation on the
+controlled workspace before considering public enrollment.
+
+[Capabilities](https://developers.notion.com/reference/capabilities)
+· [OAuth authorization](https://developers.notion.com/guides/authorization/overview)
+· [Retrieve a page](https://developers.notion.com/reference/retrieve-a-page)
+· [Revoke an access token](https://developers.notion.com/reference/revoke-token)
 
 ### Private Notion MCP qualification
 
@@ -605,6 +843,36 @@ recipient denial, expiry, and cleanup. Verify an actual read on a controlled
 issue before qualifying the projection. Disconnect the broker handle and
 verify revocation separately in the Linear account.
 [Managing authorized applications](https://linear.app/docs/security-and-access).
+
+### Private monday.com Platform API qualification
+
+Register a separate monday.com Developer Center OAuth 2.1 app with the
+sole scope `boards:read` and callback `/v1/oauth/monday_api/callback` on
+the broker's HTTPS origin. Configure the provider as `monday_api` with
+PKCE S256, a server-held secret file, and `client_secret_post`. Use
+`https://auth.monday.com/oauth2/authorize` for authorization and
+`https://auth.monday.com/oauth_ms/oauth/token` for token exchange and
+refresh. Set the revocation URL to
+`https://auth.monday.com/oauth_ms/oauth/revoke` and the revocation endpoint
+authentication method to `client_secret_post`. Leave `resource` and
+`mcp_app_mode` unset. Keep the client and app IDs separate from the MCP app.
+The issuer callback checks state, status and issuer. Initial grants need to
+report the exact read scope. Refresh must rotate the refresh token.
+
+Use a private qualification with `catalog_id: "monday-api"` and
+`resource_id` set to the exact decimal ID of the test board. After
+`QualificationCatalogFor`, create the binding with that same identifier
+in `config: {"board_id": "<decimal board ID>"}`. Invoke
+`files.monday_api.boards.get` with `{}`. Its fixed GraphQL query uses API
+version `2026-10` and returns only the matching board's ID and name.
+Allow HTTPS transport to `auth.monday.com` and `api.monday.com`. Keep
+ordinary enrollment disabled while qualifying real consent, read access,
+and revocation on a controlled board. Account administrators can install
+a distributed app in the selected monday.com accounts.
+
+[OAuth 2.1](https://developer.monday.com/apps/docs/oauth-2-1)
+· [Boards API](https://developer.monday.com/api-reference/reference/boards)
+· [App distribution](https://developer.monday.com/apps/docs/install-and-share-your-apps)
 
 ### Private monday.com MCP qualification
 

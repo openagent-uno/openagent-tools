@@ -365,6 +365,9 @@ func validateInvocation(result InvocationResult, id string) error {
 	if result.Result != nil && (result.Status != "succeeded" || !result.ResultAvailable) || result.ResultAvailable && result.Result == nil {
 		return ErrInvalidResponse
 	}
+	if result.Elicitation != nil && (result.Status != "pending" || !result.Elicitation.valid()) {
+		return ErrInvalidResponse
+	}
 	return nil
 }
 
@@ -397,7 +400,9 @@ func hasCredentialKeys(value any) bool {
 func (c *Client) Invoke(ctx context.Context, id string, request InvokeRequest) (InvocationResult, error) {
 	if !domain.ValidResourceID(id) || !domain.ValidResourceID(request.InvocationID) || !validRecipient(request.Recipient) ||
 		!validHash(request.ContractSHA256) || request.GrantRevision == 0 || !validNames([]string{request.Operation}) ||
-		len(request.Arguments) > 256<<10 || !validText(request.ApprovalID, 256) {
+		len(request.Arguments) > 256<<10 || !validText(request.ApprovalID, 256) ||
+		request.Elicitation != "" && (request.Elicitation != ElicitationFormV1 || request.ApprovalID != "" ||
+			len(request.Arguments) > maxElicitationArguments) {
 		return InvocationResult{}, auth.ErrDenied
 	}
 	var arguments map[string]json.RawMessage
@@ -412,23 +417,61 @@ func (c *Client) Invoke(ctx context.Context, id string, request InvokeRequest) (
 	if err := validateInvocation(result, request.InvocationID); err != nil {
 		return InvocationResult{}, err
 	}
+	if !elicitationResponseMatches(result, request.Elicitation) {
+		return InvocationResult{}, ErrInvalidResponse
+	}
 	return result, nil
 }
 
 func (c *Client) Invocation(ctx context.Context, id, invocationID string, recipient Recipient) (InvocationResult, error) {
+	return c.invocationStatus(ctx, id, invocationID, recipient, "")
+}
+
+// InteractiveInvocation reads the status and any active form for an opt-in
+// invocation. It never asks a provider to execute or resume a call.
+func (c *Client) InteractiveInvocation(ctx context.Context, id, invocationID string, recipient Recipient) (InvocationResult, error) {
+	return c.invocationStatus(ctx, id, invocationID, recipient, ElicitationFormV1)
+}
+
+func (c *Client) invocationStatus(ctx context.Context, id, invocationID string, recipient Recipient, elicitation string) (InvocationResult, error) {
 	if !domain.ValidResourceID(id) || !domain.ValidResourceID(invocationID) || !validRecipient(recipient) {
 		return InvocationResult{}, auth.ErrDenied
 	}
 	var result InvocationResult
-	request := struct {
-		Recipient Recipient `json:"recipient"`
-	}{recipient}
+	request := invocationStatusRequest{Recipient: recipient, Elicitation: elicitation}
 	err := c.call(ctx, http.MethodPost, "/v1/execution/connections/"+url.PathEscape(id)+"/invocations/"+url.PathEscape(invocationID), request, &result, true)
 	if err != nil {
 		return InvocationResult{}, err
 	}
 	if err := validateInvocation(result, invocationID); err != nil {
 		return InvocationResult{}, err
+	}
+	if !elicitationResponseMatches(result, elicitation) {
+		return InvocationResult{}, ErrInvalidResponse
+	}
+	return result, nil
+}
+
+func elicitationResponseMatches(result InvocationResult, negotiation string) bool {
+	return (result.Elicitation != nil) == (negotiation == ElicitationFormV1 && result.Status == "pending")
+}
+
+// DecideElicitation submits a recipient's explicit selection exactly once at
+// the server. Recover from an uncertain response through invocation status.
+func (c *Client) DecideElicitation(ctx context.Context, id, invocationID string, request DecideElicitationRequest) (InvocationResult, error) {
+	if !domain.ValidResourceID(id) || !domain.ValidResourceID(invocationID) || !validRecipient(request.Recipient) ||
+		!validHash(request.ContractSHA256) || request.GrantRevision == 0 || !domain.ValidResourceID(request.ElicitationID) ||
+		!request.Decision.Valid() {
+		return InvocationResult{}, auth.ErrDenied
+	}
+	var result InvocationResult
+	path := "/v1/execution/connections/" + url.PathEscape(id) + "/invocations/" + url.PathEscape(invocationID) + "/decision"
+	if err := c.call(ctx, http.MethodPost, path, request, &result, true); err != nil {
+		return InvocationResult{}, err
+	}
+	if validateInvocation(result, invocationID) != nil || result.Status != "succeeded" && result.Status != "failed" ||
+		result.Status == "succeeded" && request.Decision.Action != ElicitationAccept {
+		return InvocationResult{}, ErrInvalidResponse
 	}
 	return result, nil
 }

@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -280,7 +281,7 @@ func (e Engine) Authorize(p Provider, state, challenge, shop string, scopes []st
 	if p.ID != "clickup" && p.ID != "slack_import" {
 		q.Set("response_type", "code")
 	}
-	if p.ID == "notion" {
+	if p.ID == "notion" || p.ID == NotionAPIProvider {
 		q.Set("owner", "user")
 	}
 	if p.ID == "atlassian" {
@@ -295,7 +296,7 @@ func (e Engine) Authorize(p Provider, state, challenge, shop string, scopes []st
 		q.Del("code_challenge_method")
 		q.Set("user_scope", strings.Join(scopes, ","))
 	}
-	if len(scopes) > 0 && p.ID != "shopify" && p.ID != "slack_import" {
+	if len(scopes) > 0 && p.ID != "shopify" && p.ID != "slack_import" && p.ID != MiroAPIProvider {
 		q.Set("scope", strings.Join(scopes, " "))
 	}
 	if microsoftProvider(p.ID) {
@@ -356,7 +357,7 @@ func (e Engine) Exchange(ctx context.Context, p Provider, code, verifier, shop s
 		return Token{}, failure("code_or_scopes")
 	}
 	fields := url.Values{"code": {code}, "redirect_uri": {p.RedirectURI}, "grant_type": {"authorization_code"}}
-	if strictOAuthProvider(p.ID) && (shop != "" || !validPKCEVerifier(verifier)) {
+	if strictOAuthProvider(p.ID) && (shop != "" || p.PKCE && !validPKCEVerifier(verifier)) {
 		return Token{}, failure("request_context")
 	}
 	if microsoftProvider(p.ID) {
@@ -451,6 +452,9 @@ func (e Engine) shopIdentity(ctx context.Context, p Provider, shop, access strin
 	return id, nil
 }
 func (e Engine) Refresh(ctx context.Context, p Provider, refresh, shop string, scopes []string) (Token, error) {
+	if p.ID == NotionAPIProvider {
+		return Token{}, ErrAuthentication
+	}
 	if profile, reviewed := resourceOAuthClient(p.ID); reviewed && !profile.refresh {
 		return Token{}, ErrAuthentication
 	}
@@ -548,7 +552,7 @@ func (e Engine) request(ctx context.Context, p Provider, shop string, fields url
 	}
 	var body io.Reader
 	contentType := "application/x-www-form-urlencoded"
-	if p.ID == "clickup" || p.ID == "postiz" || p.ID == "notion" || p.ID == "atlassian" {
+	if p.ID == "clickup" || p.ID == "postiz" || p.ID == "notion" || p.ID == NotionAPIProvider || p.ID == "atlassian" {
 		m := map[string]string{}
 		for k, v := range fields {
 			m[k] = v[0]
@@ -566,7 +570,7 @@ func (e Engine) request(ctx context.Context, p Provider, shop string, fields url
 	req.Header.Set("Content-Type", contentType)
 	// GitHub defaults to a form-encoded response unless JSON is requested.
 	req.Header.Set("Accept", "application/json")
-	if p.ID == "notion" {
+	if p.ID == "notion" || p.ID == NotionAPIProvider {
 		req.SetBasicAuth(p.ClientID, s)
 		req.Header.Set("Notion-Version", "2026-03-11")
 	} else if p.TokenEndpointAuthMethod == clientSecretBasic {
@@ -719,6 +723,9 @@ func (e Engine) request(ctx context.Context, p Provider, shop string, fields url
 		(previous == "" && (wire.Scope == "" || wire.RefreshToken == ""))) {
 		return Token{}, failure("token", "workspace_mcp_grant")
 	}
+	if p.ID == MondayAPIProvider && (wire.RefreshToken == "" || wire.RefreshToken == previous || wire.RefreshToken == wire.AccessToken) {
+		return Token{}, failure("token", "monday_api_refresh")
+	}
 	if profile, reviewed := resourceOAuthClient(p.ID); reviewed {
 		if !strings.EqualFold(wire.TokenType, "bearer") || wire.ExpiresIn <= 0 ||
 			(wire.Scope != "" && wire.Scope != profile.scope) || (previous == "" && profile.requireScope && wire.Scope == "") {
@@ -728,6 +735,21 @@ func (e Engine) request(ctx context.Context, p Provider, shop string, fields url
 			!profile.refresh && (wire.RefreshToken != "" || wire.RefreshExpiresIn != 0) {
 			return Token{}, failure("token", "resource_client_refresh")
 		}
+	}
+	if p.ID == MiroAPIProvider {
+		if !strings.EqualFold(wire.TokenType, "bearer") || wire.ExpiresIn <= 0 ||
+			(wire.Scope != MiroAPIBoardsScope && (previous == "" || wire.Scope != "")) ||
+			wire.RefreshToken == "" || wire.RefreshToken == previous || wire.RefreshToken == wire.AccessToken {
+			return Token{}, failure("token", "miro_api_grant")
+		}
+	}
+	if p.ID == NotionAPIProvider {
+		if wire.Scope != "" {
+			return Token{}, failure("scopes", "notion_api_grant")
+		}
+		// The bounded trial uses only an access token. Notion's REST endpoint
+		// documents access-token revocation, so retain no refresh credential.
+		wire.RefreshToken, wire.RefreshExpiresIn = "", 0
 	}
 	granted := append([]string{}, scopes...)
 	if wire.Scope != "" {
@@ -801,6 +823,10 @@ func (e Engine) request(ctx context.Context, p Provider, shop string, fields url
 	if wire.RefreshToken == "" {
 		wire.RefreshToken = previous
 	}
+	if p.ID == AsanaAPIProvider && (wire.AccessToken == wire.RefreshToken ||
+		e.validateAsanaAccessToken(ctx, p, wire.AccessToken) != nil) {
+		return Token{}, failure("token", "asana_api_introspection")
+	}
 	if microsoftProvider(p.ID) {
 		verified, err := e.microsoftAccountIdentity(ctx, wire.AccessToken)
 		if err != nil || (shop != "" && verified != shop) {
@@ -833,11 +859,35 @@ func (e Engine) Revoke(ctx context.Context, p Provider, token, shop string) erro
 // RevokeGrant uses the provider's reviewed grant revocation contract.
 // Tokens must be bound to the configured application by the caller.
 func (e Engine) RevokeGrant(ctx context.Context, p Provider, token Token) error {
-	if p.IsMondayStaticApp() {
+	if p.ID == AsanaAPIProvider {
+		if !SupportsGrantRevocation(p) || token.AppID != p.AppID ||
+			!slices.Equal(token.Scopes, []string{AsanaAPITasksScope}) ||
+			!validAPIOnlyToken(token.RefreshToken) || token.RefreshToken == token.AccessToken {
+			return ErrAuthentication
+		}
+		return e.revoke(ctx, p, token.RefreshToken, "", "")
+	}
+	if p.ID == MiroAPIProvider {
+		if !SupportsGrantRevocation(p) || token.AppID != p.AppID ||
+			!slices.Equal(token.Scopes, []string{MiroAPIBoardsScope}) ||
+			!validAPIOnlyToken(token.AccessToken) || !validAPIOnlyToken(token.RefreshToken) || token.RefreshToken == token.AccessToken {
+			return ErrAuthentication
+		}
+		// Miro v2 revokes the access token and its associated refresh token.
+		return e.revoke(ctx, p, token.AccessToken, "", "")
+	}
+	if p.ID == NotionAPIProvider {
+		if !SupportsGrantRevocation(p) || token.AppID != p.AppID || token.RefreshToken != "" ||
+			len(token.Scopes) != 0 || !validAPIOnlyToken(token.AccessToken) {
+			return ErrAuthentication
+		}
+		return e.revoke(ctx, p, token.AccessToken, "", "")
+	}
+	if p.IsMondayOAuth21App() {
 		if !SupportsGrantRevocation(p) {
 			return ErrAuthentication
 		}
-		return e.RevokeMondayStaticGrant(ctx, p, token)
+		return e.revokeMondayOAuth21Grant(ctx, p, token)
 	}
 	if !SupportsGrantRevocation(p) || token.AppID != p.AppID || !validAPIOnlyToken(token.AccessToken) ||
 		(token.RefreshToken != "" && !validAPIOnlyToken(token.RefreshToken)) {
@@ -860,7 +910,7 @@ func (e Engine) RevokeGrant(ctx context.Context, p Provider, token Token) error 
 }
 
 func (e Engine) revoke(ctx context.Context, p Provider, token, shop, hint string) error {
-	if p.IsMondayStaticApp() || !validOAuthClient(p, p.Scopes) || p.RevocationURL == "" || token == "" || len(token) > 65536 || strings.ContainsAny(token, "\r\n\x00") {
+	if p.IsMondayOAuth21App() || !validOAuthClient(p, p.Scopes) || p.RevocationURL == "" || token == "" || len(token) > 65536 || strings.ContainsAny(token, "\r\n\x00") {
 		return ErrAuthentication
 	}
 	u, err := e.target(p, p.RevocationURL, shop)
@@ -880,7 +930,22 @@ func (e Engine) revoke(ctx context.Context, p Provider, token, shop, hint string
 	method, contentType := http.MethodPost, "application/x-www-form-urlencoded"
 	var body io.Reader = strings.NewReader(fields.Encode())
 	clientSecret := ""
-	if p.ID == "notion" || p.ID == "github" {
+	if p.ID == AsanaAPIProvider {
+		clientSecret, err := secret(p)
+		if err != nil {
+			return err
+		}
+		fields.Set("client_id", p.ClientID)
+		fields.Set("client_secret", clientSecret)
+		body = strings.NewReader(fields.Encode())
+	} else if p.ID == MiroAPIProvider {
+		clientSecret, err := secret(p)
+		if err != nil {
+			return err
+		}
+		encoded, _ := json.Marshal(map[string]string{"accessToken": token, "clientId": p.ClientID, "clientSecret": clientSecret})
+		body, contentType = bytes.NewReader(encoded), "application/json"
+	} else if p.ID == "notion" || p.ID == NotionAPIProvider || p.ID == "github" {
 		// Provider-specific endpoints, not an arbitrary authenticated REST call.
 		expectedHost, expectedPath := "api.notion.com", "/v1/oauth/revoke"
 		field := "token"
@@ -910,7 +975,7 @@ func (e Engine) revoke(ctx context.Context, p Provider, token, shop, hint string
 	if clientSecret != "" {
 		req.SetBasicAuth(p.ClientID, clientSecret)
 		req.Header.Set("Accept", "application/json")
-		if p.ID == "notion" {
+		if p.ID == "notion" || p.ID == NotionAPIProvider {
 			req.Header.Set("Notion-Version", "2026-03-11")
 		} else {
 			req.Header.Set("Accept", "application/vnd.github+json")
@@ -921,7 +986,7 @@ func (e Engine) revoke(ctx context.Context, p Provider, token, shop, hint string
 	if client == nil {
 		client = &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	}
-	if p.TokenEndpointAuthMethod == PublicClientAuth {
+	if p.TokenEndpointAuthMethod == PublicClientAuth || p.ID == NotionAPIProvider || p.ID == MiroAPIProvider || p.ID == AsanaAPIProvider {
 		client = noRedirectOAuthClient(client)
 	}
 	res, err := client.Do(req)
@@ -934,7 +999,7 @@ func (e Engine) revoke(ctx context.Context, p Provider, token, shop, hint string
 	}
 	data, readErr := io.ReadAll(io.LimitReader(res.Body, (1<<20)+1))
 	expectedStatus := http.StatusOK
-	if p.ID == "github" {
+	if p.ID == "github" || p.ID == MiroAPIProvider {
 		expectedStatus = http.StatusNoContent
 	}
 	if readErr != nil || len(data) > 1<<20 || res.StatusCode != expectedStatus {

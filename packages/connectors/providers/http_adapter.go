@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -81,6 +82,17 @@ func NewHTTPAdapterWithOptions(manifest Manifest, doer HTTPDoer, options Adapter
 	manifest = cloneManifest(manifest)
 	if err := manifest.validate(); err != nil {
 		return nil, err
+	}
+	if manifest.Provider == oauth.NotionAPIProvider || manifest.Provider == oauth.MiroAPIProvider || manifest.Provider == oauth.AsanaAPIProvider {
+		if client, ok := doer.(*http.Client); ok {
+			if client == nil {
+				return nil, errors.New("provider HTTP transport is required")
+			}
+			copy := *client
+			copy.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+			copy.Jar = nil
+			doer = &copy
+		}
 	}
 	operations := make(map[string]OperationManifest, len(manifest.Operations))
 	for _, operation := range manifest.Operations {
@@ -175,7 +187,7 @@ func (a *HTTPAdapter) Invoke(ctx context.Context, invocation domain.Invocation) 
 			request.Header.Set("Accept", "application/vnd.github+json")
 			request.Header.Set("X-GitHub-Api-Version", GitHubAPIVersion)
 		}
-		if a.manifest.Provider == "notion" {
+		if a.manifest.Provider == "notion" || a.manifest.Provider == oauth.NotionAPIProvider {
 			request.Header.Set("Notion-Version", notionAPIVersion)
 		}
 		if len(plan.body) > 0 {
@@ -245,7 +257,27 @@ func (a *HTTPAdapter) Invoke(ctx context.Context, invocation domain.Invocation) 
 				return domain.Result{}, providerErr
 			}
 		}
-		decoded := decodeProviderBody(data, response.Header.Get("Content-Type"))
+		var decoded any
+		if a.manifest.Provider == oauth.NotionAPIProvider || a.manifest.Provider == oauth.MiroAPIProvider || a.manifest.Provider == oauth.AsanaAPIProvider {
+			var selected map[string]string
+			switch a.manifest.Provider {
+			case oauth.NotionAPIProvider:
+				selected = projectNotionAPIPage(data, notionAPIPageID(invocation.Connection.Config))
+			case oauth.MiroAPIProvider:
+				selected = projectMiroAPIBoard(data, miroAPIBoardID(invocation.Connection.Config))
+			case oauth.AsanaAPIProvider:
+				selected = projectAsanaAPITask(data, asanaAPITaskGID(invocation.Connection.Config))
+			}
+			if selected == nil {
+				return domain.Result{}, &domain.ProviderError{
+					Kind: "provider_operation_error", StatusCode: response.StatusCode,
+					Attempts: attempt, RequestBytes: requestBytes, ResponseBytes: responseBytes,
+				}
+			}
+			decoded = selected
+		} else {
+			decoded = decodeProviderBody(data, response.Header.Get("Content-Type"))
+		}
 		if shopifyGraphQLPermissionDenied(a.manifest.Provider, plan, data) {
 			providerErr := &domain.ProviderError{
 				Kind: "provider_permission", StatusCode: response.StatusCode, ProviderID: providerID,
@@ -279,6 +311,21 @@ func (a *HTTPAdapter) buildPlan(invocation domain.Invocation) (requestPlan, erro
 	arguments, err := decodeArguments(invocation.Arguments, a.manifest.MaxRequestBytes)
 	if err != nil {
 		return requestPlan{}, err
+	}
+	var boundKey, boundID string
+	switch a.manifest.Provider {
+	case oauth.NotionAPIProvider:
+		boundKey, boundID = "page_id", notionAPIPageID(invocation.Connection.Config)
+	case oauth.MiroAPIProvider:
+		boundKey, boundID = "board_id", miroAPIBoardID(invocation.Connection.Config)
+	case oauth.AsanaAPIProvider:
+		boundKey, boundID = "task_gid", asanaAPITaskGID(invocation.Connection.Config)
+	}
+	if boundKey != "" {
+		if boundID == "" || len(arguments) != 0 || !slices.Equal(invocation.Connection.Scopes, operation.RequiredScopes) {
+			return requestPlan{}, domain.ErrInvalidArguments
+		}
+		arguments[boundKey], _ = json.Marshal(boundID)
 	}
 	for _, required := range operation.Required {
 		value, exists := arguments[required]
@@ -356,6 +403,8 @@ func (a *HTTPAdapter) buildPlan(invocation domain.Invocation) (requestPlan, erro
 		consumed := map[string]bool{"connection_id": true, "provider": true, "expected_external_id": true}
 		if a.manifest.Provider == "gmail" && operation.Name == "outreach.gmail.attachments.get" {
 			path, err = expandPathWithValidators(path, arguments, consumed, map[string]func(string) bool{"attachment_id": validGmailAttachmentID})
+		} else if a.manifest.Provider == oauth.MiroAPIProvider {
+			path, err = expandPathWithValidators(path, arguments, consumed, map[string]func(string) bool{"board_id": ValidMiroAPIBoardID})
 		} else {
 			path, err = expandPath(path, arguments, consumed)
 		}
@@ -1401,8 +1450,9 @@ func CatalogWithDoer(doer HTTPDoer, configured ...CatalogOptions) ([]domain.Adap
 		}
 		adapters = append(adapters, adapter)
 	}
+	adapters = append(adapters, newMondayAPIAdapter(doer))
 	for _, newAdapter := range []func(HTTPDoer) (*oauthMCPReadAdapter, error){
-		newMondayMCPAdapter, newAtlassianMCPAdapter, newNotionMCPAdapter, newLinearMCPAdapter, newAirtableMCPAdapter,
+		newMondayMCPAdapter, newAtlassianMCPAdapter, newNotionMCPAdapter, newLinearMCPAdapter, newAirtableMCPAdapter, newVercelMCPAdapter,
 	} {
 		adapter, err := newAdapter(doer)
 		if err != nil {

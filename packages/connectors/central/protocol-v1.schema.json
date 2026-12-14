@@ -35,6 +35,15 @@
         "recipient"
       ]
     },
+    "InteractiveInvocationStatusRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "recipient": {"$ref": "#/$defs/Recipient"},
+        "elicitation": {"const": "form-v1"}
+      },
+      "required": ["recipient", "elicitation"]
+    },
     "Setup": {
       "type": "object",
       "additionalProperties": false,
@@ -538,6 +547,10 @@
         "approval_id": {
           "type": "string",
           "maxLength": 256
+        },
+        "elicitation": {
+          "const": "form-v1",
+          "description": "Explicit host opt-in for human-mediated read operations and a 16 KiB argument limit."
         }
       },
       "required": [
@@ -605,13 +618,77 @@
         },
         "result_available": {
           "type": "boolean"
+        },
+        "elicitation": {
+          "$ref": "#/$defs/ElicitationForm"
         }
       },
+      "allOf": [
+        {
+          "if": {"required": ["elicitation"]},
+          "then": {
+            "properties": {
+              "status": {"const": "pending"},
+              "result_available": {"const": false}
+            },
+            "not": {"required": ["result"]}
+          }
+        }
+      ],
       "required": [
         "invocation_id",
         "status",
         "result_available"
       ]
+    },
+    "ElicitationForm": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"},
+        "message": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "question": {"type": "string", "minLength": 1, "maxLength": 512},
+        "options": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 6,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"},
+              "label": {"type": "string", "minLength": 1, "maxLength": 256},
+              "allows": {"type": "boolean"}
+            },
+            "required": ["id", "label", "allows"]
+          }
+        },
+        "expires_at": {"type": "string", "format": "date-time"}
+      },
+      "required": ["id", "message", "question", "options", "expires_at"]
+    },
+    "DecideElicitationRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "recipient": {"$ref": "#/$defs/Recipient"},
+        "contract_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "grant_revision": {"type": "integer", "minimum": 1},
+        "elicitation_id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"},
+        "decision": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "action": {"enum": ["accept", "decline", "cancel"]},
+            "option_id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"}
+          },
+          "required": ["action"],
+          "if": {"properties": {"action": {"const": "accept"}}},
+          "then": {"required": ["option_id"]},
+          "else": {"not": {"required": ["option_id"]}}
+        }
+      },
+      "required": ["recipient", "contract_sha256", "grant_revision", "elicitation_id", "decision"]
     },
     "Error": {
       "type": "object",
@@ -638,8 +715,13 @@
         "google-sheets-mcp",
         "google-tasks-mcp",
         "linear-mcp",
+        "asana-api",
+        "miro-api",
+        "monday-api",
         "monday-mcp",
-        "notion-mcp"
+        "notion-api",
+        "notion-mcp",
+        "vercel-mcp"
       ]
     },
     "QualificationRequest": {
@@ -689,8 +771,7 @@
         },
         "resource_id": {
           "type": "string",
-          "pattern": "^[1-9][0-9]{0,15}$",
-          "description": "The exact board identifier for a Monday MCP trial."
+          "description": "The exact board, page, task, or team/project reference admitted for a resource-bound trial."
         }
       },
       "required": [
@@ -701,26 +782,91 @@
         "recipient",
         "expires_at"
       ],
-      "allOf": [
+      "oneOf": [
         {
-          "if": {
-            "properties": {
-              "catalog_id": {
-                "const": "monday-mcp"
+          "properties": {
+            "catalog_id": {
+              "enum": ["monday-api", "monday-mcp"]
+            },
+            "resource_id": {
+              "pattern": "^[1-9][0-9]{0,15}$"
+            }
+          },
+          "required": [
+            "resource_id"
+          ]
+        },
+        {
+          "properties": {
+            "catalog_id": {
+              "const": "asana-api"
+            },
+            "resource_id": {
+              "pattern": "^[1-9][0-9]{0,63}$"
+            }
+          },
+          "required": [
+            "resource_id"
+          ]
+        },
+        {
+          "properties": {
+            "catalog_id": {
+              "const": "miro-api"
+            },
+            "resource_id": {
+              "pattern": "^[A-Za-z0-9_-]{1,128}={0,2}$"
+            }
+          },
+          "required": [
+            "resource_id"
+          ]
+        },
+        {
+          "properties": {
+            "catalog_id": {
+              "const": "notion-api"
+            },
+            "resource_id": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            }
+          },
+          "required": [
+            "resource_id"
+          ]
+        },
+        {
+          "properties": {
+            "catalog_id": {
+              "const": "vercel-mcp"
+            },
+            "resource_id": {
+              "pattern": "^team_[A-Za-z0-9]{1,128}/prj_[A-Za-z0-9]{1,128}$"
+            }
+          },
+          "required": [
+            "resource_id"
+          ]
+        },
+        {
+          "properties": {
+            "catalog_id": {
+              "not": {
+                "enum": [
+                  "asana-api",
+                  "miro-api",
+                  "monday-api",
+                  "monday-mcp",
+                  "notion-api",
+                  "vercel-mcp"
+                ]
               }
             }
           },
-          "then": {
+          "not": {
             "required": [
               "resource_id"
             ]
-          },
-          "else": {
-            "not": {
-              "required": [
-                "resource_id"
-              ]
-            }
           }
         }
       ]
@@ -861,6 +1007,12 @@
     },
     {
       "$ref": "#/$defs/InvocationResult"
+    },
+    {
+      "$ref": "#/$defs/InteractiveInvocationStatusRequest"
+    },
+    {
+      "$ref": "#/$defs/DecideElicitationRequest"
     },
     {
       "$ref": "#/$defs/RecipientRequest"
