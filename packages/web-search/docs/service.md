@@ -65,6 +65,12 @@ at most 32 pages. Office transport accepts DOCX, XLSX, PPTX, ODT, ODS and ODP
 containers with a matching type or an appropriate extension on a generic
 binary response. Office text extraction uses a bounded subprocess with Python 3.
 If extraction fails, the original attachment is still returned.
+Direct MP3 and MP4 reads return an attachment and no extracted transcript.
+The reader checks the declared MIME type (or extension for generic binary
+responses), bounded MPEG Layer III frames or an MP4 video track and payload.
+It never plays, transcodes or follows media references. This is structural
+validation. Playback depends on the client's codec support. The default and
+maximum size is 10 MiB. Set `MAX_AUDIO_VIDEO_BYTES` to lower the limit.
 Treat attachments as private even when the source is public.
 Keep binary bodies, credentials and operator data out of model history.
 `MAX_PDF_BYTES` defaults to 5 MiB and `MAX_OFFICE_BYTES` to 10 MiB.

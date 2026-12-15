@@ -83,6 +83,13 @@ Text extraction uses a separate Python 3 process with only standard library modu
 
 For direct images, `readPublicMedia` from `dist/public-media.js` returns `{mimeType, data, bytes, width, height}` or null for text. Its optional limits are `maxImageBytes`, `maxImageSide`, `maxImagePixels`, `maxResponseBytes` and `timeout` in milliseconds. The helper also accepts a host-selected `userAgent`. The same module exports `readImageDimensions`, `sniffImageMimeType`, `classifyResponseBody` and `UnsupportedContentError`.
 
+## Audio and video files
+
+The private read service accepts bounded MP3 and MP4 files under the
+[same guarded file policy](docs/service.md). The lower-level extractor
+offers them only with `includeMedia: true`. Plain text extraction still
+rejects binary files. A successful read is never a delivery receipt.
+
 ## Verification
 
 `npm test` builds the package and runs provider fixtures, MCP stdio, HTTP redirects, response limits, MIME typing, structured extraction, cancellation and browser isolation tests. Provision a system Chromium to include real browser fixtures. Provider fixtures use synthetic responses. Live provider credentials and production adoption are separate checks.

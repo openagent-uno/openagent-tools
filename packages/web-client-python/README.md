@@ -1,7 +1,7 @@
-# OpenAgent Web Python adapter 0.2.2
+# OpenAgent Web Python adapter 0.3.0
 
 Build with `uv build --wheel --out-dir /path/to/wheels`. Install
-`openagent_web-0.2.2-py3-none-any.whl` and run `python -m unittest discover -s tests`.
+`openagent_web-0.3.0-py3-none-any.whl` and run `python -m unittest discover -s tests`.
 The adapter requires Python 3.11+ and aiohttp. It uses the host's public
 catalog, resource and tool factories without embedding the engine.
 
@@ -59,7 +59,7 @@ When the user explicitly asks to receive a file in this chat, the model
 chooses `web_fetch(url=..., attach=True)` for the direct public file URL.
 The adapter consumes `attach` locally, then offers at most one 10 MiB file
 from the guarded web service. Supported responses include PDFs, raster
-images, Office Open XML and OpenDocument files. An unavailable file returns
+images, Office Open XML, OpenDocument, MP3 and MP4 files. An unavailable file returns
 `attachmentAvailable: false`. The adapter removes remote content envelopes
 and neutralizes media markers even on ordinary reads. Delivery requires a
 durable model call. App-surface calls cannot request file delivery.

@@ -73,7 +73,7 @@ export class WebTools {
     }
     const page = await this.extractor.extractPage({
       url: args.url, maxContentLength: args.maxChars ?? 12000,
-      render: args.render, signal: deadline(this.signal(signal)), includePdf: true, includeOffice: true,
+      render: args.render, signal: deadline(this.signal(signal)), includePdf: true, includeOffice: true, includeMedia: true,
     });
     const result: WebPage = { url: page.finalUrl ?? args.url, title: page.title, text: page.content };
     if (page.truncated) result.truncated = true;
@@ -86,6 +86,7 @@ export class WebTools {
     }
     if (page.pdf) result.attachment = page.pdf;
     if (page.office) result.attachment = page.office;
+    if (page.media) result.attachment = page.media;
     return result;
   }
 

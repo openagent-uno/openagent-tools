@@ -161,3 +161,15 @@ reports an unknown outcome. Control resumes only after enrollment and current
 authorization. HTML previews retain text and structural elements. Render them
 in a sandboxed frame with an opaque origin. The enrolled guest browser and
 desktop viewer provide interactive access to applications.
+
+
+## Reply file compatibility
+
+Check the same authorized source bytes through both SDKs using
+`python tests/test_web_file_parity.py` from the repository root with
+Python 3.11+, aiohttp, Node 20.11+ and ffmpeg for the encoded media cases.
+Cover PDF, OpenDocument, OOXML, GIF and MP3/MP4. Archive member names and
+file signatures are preliminary checks. Serve only results of the guarded
+[read service](../packages/web-search/docs/service.md). Preserve destination
+approval and the host's own byte limits. A source read, a turn reference
+and provider acceptance are three distinct outcomes.

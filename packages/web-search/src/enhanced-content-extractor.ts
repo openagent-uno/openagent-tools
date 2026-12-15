@@ -6,6 +6,7 @@ import {
   DEFAULT_MAX_IMAGE_BYTES, DEFAULT_MAX_IMAGE_PIXELS, DEFAULT_MAX_IMAGE_SIDE,
   UnsupportedContentError, classifyResponseBody,
 } from './public-media.js';
+import { streamAttachment } from './stream-media.js';
 import { withPage } from './render.js';
 import type { ContentExtractionOptions, ExtractedPage, SearchResult, WebAttachment } from './types.js';
 import {
@@ -72,7 +73,7 @@ export class EnhancedContentExtractor {
   }
 
   async extractContent(options: ContentExtractionOptions): Promise<string> {
-    const page = await this.extractPage({ ...options, includePdf: false, includeOffice: false });
+    const page = await this.extractPage({ ...options, includePdf: false, includeOffice: false, includeMedia: false });
     if (page.image) {
       throw new UnsupportedContentError(options.url, page.image.mimeType, 'Image has no text content', 'image_without_text');
     }
@@ -114,6 +115,8 @@ export class EnhancedContentExtractor {
         const type = String(response.headers['content-type'] ?? '');
         const office = options.includeOffice && officeAttachment(url, response.data, type);
         if (office) return { content: '', title: null, office, ...destination };
+        const media = options.includeMedia && streamAttachment(url, response.data, type);
+        if (media) return { content: '', title: null, media, ...destination };
         const body = classifyResponseBody(url, response.data, type, this.imageLimits);
         if ('image' in body) return { content: '', title: null, image: body.image, ...destination };
         if (/^(?:text\/plain|application\/json)\b/i.test(type)) {
@@ -218,7 +221,7 @@ export class EnhancedContentExtractor {
 
   async extractContentForResults(
     results: SearchResult[], targetCount = results.length,
-    options: Omit<ContentExtractionOptions, 'url' | 'includePdf' | 'includeOffice'> = {},
+    options: Omit<ContentExtractionOptions, 'url' | 'includePdf' | 'includeOffice' | 'includeMedia'> = {},
   ): Promise<SearchResult[]> {
     const outcomes = await Promise.allSettled(results.slice(0, targetCount).map(async row => {
       if (isPdfUrl(row.url)) return { ...row, error: 'PDF available through get-single-web-page-content' };

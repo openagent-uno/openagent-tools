@@ -79,7 +79,7 @@ def _definitions(define, offer_files):
         "language": {"type": "string", "description": "Language code, e.g. it"},
     }
     url = {"type": "string", "maxLength": 4096}
-    fetch_description = "Read a public page or PDF. Includes available product details and images."
+    fetch_description = "Read a public page, image, document, MP3 or MP4. Includes available product details and images."
     if offer_files:
         fetch_description = (
             'To send a file explicitly requested in this chat, use "attach":true with the direct file URL '

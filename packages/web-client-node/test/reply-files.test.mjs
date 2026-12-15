@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { createWebReplyFiles } from '../index.js';
 
 const pdf = label => ({
-  mimeType: 'application/pdf', filename: 'guide.pdf', data: Buffer.from('%PDF-1.5\n' + label).toString('base64'),
+  mimeType: 'application/pdf', filename: 'guide.pdf', data: Buffer.from('%PDF-1.5\n' + label + '\n%%EOF').toString('base64'),
 });
 
 test('private per-turn references expose no bytes and cannot cross turns', () => {

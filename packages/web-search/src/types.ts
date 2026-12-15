@@ -74,6 +74,7 @@ export interface ExtractedPage {
   image?: PageImage;
   pdf?: WebAttachment;
   office?: WebAttachment;
+  media?: WebAttachment;
   product?: Product;
   images?: string[];
   finalUrl?: string;
@@ -88,6 +89,7 @@ export interface ContentExtractionOptions {
   render?: boolean;
   includePdf?: boolean;
   includeOffice?: boolean;
+  includeMedia?: boolean;
 }
 
 export interface WebSearchToolInput {

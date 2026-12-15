@@ -15,13 +15,19 @@ _TYPES = {
     "image/jpeg": ("jpg", b"\xff\xd8\xff"),
     "image/png": ("png", b"\x89PNG\r\n\x1a\n"),
     "image/webp": ("webp", b"RIFF"),
-    "image/gif": ("gif", b"GIF8"),
+    "image/gif": ("gif", (b"GIF87a", b"GIF89a")),
+    "audio/mpeg": ("mp3", (b"ID3", b"\xff")),
+    "video/mp4": ("mp4", b"\x00"),
     _OFFICE + "wordprocessingml.document": ("docx", b"PK\x03\x04"),
     _OFFICE + "spreadsheetml.sheet": ("xlsx", b"PK\x03\x04"),
     _OFFICE + "presentationml.presentation": ("pptx", b"PK\x03\x04"),
     _OPEN_DOCUMENT + "text": ("odt", b"PK\x03\x04"),
     _OPEN_DOCUMENT + "spreadsheet": ("ods", b"PK\x03\x04"),
     _OPEN_DOCUMENT + "presentation": ("odp", b"PK\x03\x04"),
+}
+_OFFICE_PARTS = {
+    "docx": b"word/document.xml", "xlsx": b"xl/workbook.xml", "pptx": b"ppt/presentation.xml",
+    "odt": b"content.xml", "ods": b"content.xml", "odp": b"content.xml",
 }
 _MARKER = re.compile(r"\[(?:FILE|VOICE|VIDEO|IMAGE)\s*:", re.IGNORECASE)
 _FIELDS = {"url", "title", "text", "truncated", "product", "images", "results", "elements", "state", "error"}
@@ -80,6 +86,30 @@ async def authorize_offer(callback, context, url):
         raise PermissionError("File delivery unavailable")
 
 
+def _valid_content(content, extension):
+    # Recheck the service's bounded file offer without decoding media or extracting archives.
+    if extension in _OFFICE_PARTS:
+        return (_OFFICE_PARTS[extension] in content and b"PK\x05\x06" in content[-65557:]
+                and b"vbaProject.bin" not in content)
+    if extension == "pdf":
+        return re.match(rb"%PDF-\d\.\d[\r\n]", content) and content[-1024:].rstrip().endswith(b"%%EOF")
+    if extension == "webp":
+        return content[8:12] == b"WEBP"
+    if extension == "mp4":
+        return content[4:8] == b"ftyp" and all(part in content for part in (b"moov", b"vide", b"mdat"))
+    if extension == "mp3":
+        offset = 0
+        if content.startswith(b"ID3"):
+            if len(content) < 10 or any(b > 127 for b in content[6:10]):
+                return False
+            for b in content[6:10]:
+                offset = offset * 128 + b
+            offset += 10
+        return (len(content) >= offset + 24 and content[offset] == 0xff
+                and content[offset + 1] & 0xe6 == 0xe2)
+    return True
+
+
 def offer_file(result, attachment):
     """Offer one bounded service-validated file. Core verifies publication and owns all markers."""
     if "error" in result or not isinstance(attachment, dict) or "mediaType" not in result:
@@ -94,11 +124,8 @@ def offer_file(result, attachment):
     except (ValueError, binascii.Error):
         return {**result, "attachmentAvailable": False}
     if (len(content) > _MAX_BYTES or not content.startswith(signature)
-            or (extension == "pdf" and (not re.match(rb"%PDF-\d\.\d[\r\n]", content)
-                                        or not content[-1024:].rstrip().endswith(b"%%EOF")))
-            or (signature == b"PK\x03\x04" and (b"PK\x05\x06" not in content[-65557:]
-                                            or b"vbaProject.bin" in content))
-            or (extension == "webp" and content[8:12] != b"WEBP")):
+            or attachment.get("mimeType") != mime or base64.b64encode(content).decode() != blob
+            or not _valid_content(content, extension)):
         return {**result, "attachmentAvailable": False}
     filename = attachment.get("filename")
     if not (isinstance(filename, str) and re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,119}", filename)

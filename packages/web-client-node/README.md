@@ -1,6 +1,6 @@
 # OpenAgent Web client for Node.js
 
-`openagent-web-client` 0.2.1 provides dependency-free CommonJS and ESM named
+`openagent-web-client` 0.3.0 provides dependency-free CommonJS and ESM named
 exports, TypeScript declarations and public tool schemas for Web v1. Use
 Node.js 20.11 or newer in a trusted server process. Run `npm test` and
 `npm pack` from this directory to verify and produce the versioned package.
@@ -75,7 +75,7 @@ establish physical page numbers. The helper accepts both literal commas and
 For hosts that already support private file replies, allocate
 `createWebReplyFiles()` per authorized turn. After rechecking read access,
 call `admit(result.attachment)` only on the direct Web v1 read response.
-This accepts bounded PDF, OOXML and raster files. The return value is
+This accepts bounded PDF, OOXML, OpenDocument, raster, MP3 and MP4 files. The return value is
 metadata with a temporary ID, or undefined. Never expose the input bytes.
 Only resolve the ID for an explicit attachment selection. Recheck authority
 and validate the file with the host's content policy before private upload.
