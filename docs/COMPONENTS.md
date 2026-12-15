@@ -7,6 +7,7 @@ Tools is independent of the reasoning engine and any embedding application.
 
 | Directory / distribution | Responsibility and communication |
 | --- | --- |
+| [Device location](../packages/device-location/README.md) | Approximate location for the current authorized turn, Python and JavaScript |
 | [Message reactions](../packages/message-reactions/README.md) | Scoped conversation feedback, Python and JavaScript |
 | `packages/tool-protocol/` / `openagent-tool-protocol` | Neutral manifests, risk classification, full ToolResult and optional MCP transport |
 | `packages/mcp-client/` / `openagent-mcp-client` | Independent operation-scoped official MCP SDK client; typed errors, bounded catalogs and cancellation preservation |
@@ -97,3 +98,13 @@ See [usage examples](USAGE.md), [connector contracts](../packages/connectors/REA
 and [Core composition](https://github.com/openagent-uno/openagent-core/blob/main/docs/COMPONENTS.md).
 
 - [Desktop execution, live media and native artifacts](desktop-tools.md)
+
+### Device location
+
+Expose get_current_location only to interactive, private turns on devices
+with a foreground permission flow. Use the origin-bound live channel and
+LocationRequests from the [device location package](../packages/device-location/README.md).
+Python readers may return LocationReading for optional host-validated place
+results from the same fix. Treat these fields as untrusted data and omit
+precise coordinates. Verify access again after the wait. Neither discovery
+nor conversation replay may initiate a location request.

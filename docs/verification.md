@@ -80,3 +80,15 @@ back to another screen. Undiscovered IDs and clicks without coordinates on an
 explicit display were rejected. Coordinate mapping with a negative display origin is
 unit-tested. A real multiple-monitor setup and signed cross-platform bundles
 remain unqualified.
+
+## Device location candidate
+
+The 0.1.0 beta 1 package has three Python checks and four JavaScript
+checks using synthetic readings. They cover scope and argument rejection,
+denial, malformed and stale inputs, precision, timeout, cancellation,
+single-use challenges, duplicate calls and untrusted nearby place data.
+Run the [package tests](../packages/device-location/README.md) with the
+candidate wheel on PYTHONPATH. The Python wheel can be reproduced with
+SOURCE_DATE_EPOCH=1797033600, umask 022 and Python 3.11 using pip wheel
+with --no-build-isolation and --no-deps. No device, live location request
+or provider credential is needed for these checks.

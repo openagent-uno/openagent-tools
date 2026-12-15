@@ -1,0 +1,9 @@
+{
+  "name": "get_current_location",
+  "description": "Request the user's current approximate location from their foreground device when they ask where they are or their request genuinely depends on nearby places, local weather or another location-specific answer. Only use for the current private conversation and honor refusals. No arguments. Latitude and longitude are decimal degrees, accuracy metres, capturedAt Unix milliseconds. The device can decline or be unavailable. If unavailable, ask for a city or area. Do not infer location from history or IP, store as memory, disclose coordinates without an explicit request, or use as proof of presence.",
+  "inputSchema": {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": false
+  }
+}
