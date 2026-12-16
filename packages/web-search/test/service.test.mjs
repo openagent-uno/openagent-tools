@@ -4,6 +4,7 @@ import {randomBytes, randomUUID} from 'node:crypto';
 import {request} from 'node:http';
 import test from 'node:test';
 import {createWebService} from '../dist/service.js';
+import {SearchUnavailableError} from '../dist/search-engine.js';
 
 const applications = {
   app: ['a', 'browse'], second: ['b', 'browse'], operator: ['a', 'operator'],
@@ -92,6 +93,33 @@ test('strict requests, no cross-user cache, no sensitive diagnostics or metrics'
   assert.equal(status,200);
   assert.equal(metrics.counters['a/v1/search/cache'],1);
   assert.ok(!JSON.stringify(metrics).includes(args.query));
+});
+
+test('private metrics distinguish empty search and fixed causes without exposing upstream details', async t => {
+  const marker = 'synthetic-sensitive-detail';
+  const {send} = await fixture(t, {
+    tools: {
+      async search(args) {
+        if (args.query.startsWith('empty')) return { results: [] };
+        throw new SearchUnavailableError(['dns', 'timeout', 'dns', marker]);
+      },
+      async read() {
+        throw { isAxiosError: true, response: { status: 503, data: marker } };
+      },
+      async close() {},
+    },
+  });
+  assert.deepEqual(await send('search',{query:'empty '+marker}),[200,{result:{results:[]},untrusted:true}]);
+  assert.deepEqual(await send('search',{query:marker}),[502,{error:'web_unavailable'}]);
+  assert.deepEqual(await send('read',{url:'https://example.org/'+marker}),[502,{error:'web_unavailable'}]);
+  assert.equal((await send('metrics',null))[0],404);
+  const [status,metrics]=await send('metrics',null,'monitor');
+  assert.equal(status,200);
+  assert.equal(metrics.counters['a/v1/search/results/empty'],1);
+  assert.equal(metrics.counters['a/v1/search/failure/dns'],1);
+  assert.equal(metrics.counters['a/v1/search/failure/timeout'],1);
+  assert.equal(metrics.counters['a/v1/read/failure/http_server'],1);
+  assert.doesNotMatch(JSON.stringify(metrics),new RegExp(marker));
 });
 
 test('quota applies even on cache hits, another user retains access',async t=>{

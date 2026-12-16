@@ -7,6 +7,7 @@ import { brave, duckduckgo, hits, searxng, tavily, type Query } from './http-sea
 import { withPage } from './render.js';
 import type { SearchOptions, SearchResult, SearchResultWithMetadata } from './types.js';
 import { resultUrl } from './utils.js';
+import { upstreamFailure, type UpstreamFailure } from './upstream-failure.js';
 import { deadline, Slots, webLimit } from './web-limits.js';
 
 export { resolveChromiumExecutable } from './browser-executable.js';
@@ -47,7 +48,7 @@ function withinSite(result: SearchResult, site: string): boolean {
 
 export class SearchUnavailableError extends Error {
   readonly code = 'search_unavailable';
-  constructor() {
+  constructor(readonly failures: readonly UpstreamFailure[] = []) {
     super('No configured web search provider could complete this request');
   }
 }
@@ -104,6 +105,7 @@ export class SearchEngine {
 
     return this.slots.run(signal, async () => {
       let best: SearchResultWithMetadata | undefined;
+      const failures = new Set<UpstreamFailure>();
       let remaining = providers.size;
       for (const [name, search] of providers) {
         signal.throwIfAborted();
@@ -125,12 +127,13 @@ export class SearchEngine {
             best = { results, engine };
           }
           if (results.length && process.env.FORCE_MULTI_ENGINE_SEARCH !== 'true') break;
-        } catch {
+        } catch (error) {
           // Never pass upstream request configs, credentials or query URLs to a client.
           signal.throwIfAborted();
+          failures.add(upstreamFailure(attempt.aborted ? attempt.reason : error));
         }
       }
-      if (!best) throw new SearchUnavailableError();
+      if (!best) throw new SearchUnavailableError([...failures]);
       return best;
     });
   }

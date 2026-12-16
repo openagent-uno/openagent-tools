@@ -3,6 +3,8 @@ import {createServer, type IncomingMessage, type ServerResponse} from 'node:http
 import {isAxiosError} from 'axios';
 import {z} from 'zod';
 import {InteractiveBrowser, browserArgsSchema} from './interactive.js';
+import {SearchUnavailableError} from './search-engine.js';
+import {isUpstreamFailure, upstreamFailure} from './upstream-failure.js';
 import {WebTools} from './web.js';
 import {pdfText} from './pdf.js';
 import {officeText} from './office.js';
@@ -164,6 +166,7 @@ export function createWebService(options: ServiceOptions) {
           increment(key+'/requests');
           const response = await tools.search(query,abort.signal);
           abort.signal.throwIfAborted();
+          if (!response.results.length) increment(key+'/results/empty');
           if (response.results.length && Buffer.byteLength(JSON.stringify(response)) <= 65536) {
             if (cache.size >= 128) cache.delete(cache.keys().next().value!);
             cache.set(cacheKey,{result:response,expires:Date.now()+30000});
@@ -198,8 +201,16 @@ export function createWebService(options: ServiceOptions) {
       else if (/^browser_[a-z_]+$/.test(code)) send(res,409,{error:code});
       else if (route === '/v1/read' && isAxiosError(error) && [401,403,451].includes(error.response?.status ?? 0)) {
         increment(key+'/source_refused');
+        increment(key+'/failure/http_refused');
         send(res,502,{error:'source_refused'});
-      } else send(res,502,{error:'web_unavailable'});
+      } else {
+        const failures = error instanceof SearchUnavailableError
+          ? error.failures.filter(isUpstreamFailure) : [];
+        for (const failure of new Set(failures.length ? failures : [upstreamFailure(error)])) {
+          increment(key+'/failure/'+failure);
+        }
+        send(res,502,{error:'web_unavailable'});
+      }
     } finally {
       clearTimeout(timer);
       release?.();

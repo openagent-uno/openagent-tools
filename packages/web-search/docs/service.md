@@ -33,6 +33,17 @@ utility and an isolated temporary directory. Use a non-root UID with no extra
 capabilities. Restrict egress to public web addresses and the trusted resolver.
 Check for a working sandbox inside the actual pod. See [browser controls](interactive.md).
 
+The monitor counts successful searches with no results under
+`/v1/search/results/empty` for each app. Failures returned as 502
+increment `/failure/<category>` on the relevant route. Categories include
+`dns`, `tls`, `transport`, `timeout`, `http_refused`, `http_throttled`,
+`http_client`, `http_server`, `http_unexpected` and `other`. A failed search
+counts each category once even when multiple providers encounter it. The `timeout`
+category covers an upstream attempt. Status 504 records an exceeded operation
+or service deadline.
+Counters contain no queries, URLs, credentials, request configuration,
+or upstream error messages.
+
 ## Host contract
 
 Authenticate with HTTP Bearer authorization. Send JSON with the exact keys

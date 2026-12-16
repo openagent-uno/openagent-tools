@@ -1,6 +1,7 @@
 import axios, { type AxiosRequestConfig } from 'axios';
 import { load } from 'cheerio';
 import type { SearchOptions, SearchResult } from './types.js';
+import { UpstreamStatusError } from './upstream-failure.js';
 import { cleanText, resultUrl } from './utils.js';
 
 export interface Query extends SearchOptions {
@@ -55,7 +56,7 @@ async function request<T>(url: string, signal: AbortSignal, options: AxiosReques
     url, signal, proxy: false, maxRedirects: 0, maxContentLength: 2 * 1024 * 1024,
     ...options,
   });
-  if (response.status !== 200) throw new Error('Search provider unavailable');
+  if (response.status !== 200) throw new UpstreamStatusError(response.status);
   return response.data;
 }
 

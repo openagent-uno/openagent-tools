@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { resolveChromiumExecutable, SearchEngine } from '../dist/search-engine.js';
+import { resolveChromiumExecutable, SearchEngine, SearchUnavailableError } from '../dist/search-engine.js';
 
 const hit = {
   title: 'Relevant result',
@@ -61,6 +61,37 @@ test('later empty or failed engines cannot erase earlier search results', async 
     if (previousQuality === undefined) delete process.env.ENABLE_RELEVANCE_CHECKING;
     else process.env.ENABLE_RELEVANCE_CHECKING = previousQuality;
   }
+});
+
+test('a failed search preserves distinct fixed provider causes instead of raw errors', async t => {
+  const engine = new SearchEngine();
+  const providerError = code => Object.assign(new Error('synthetic private provider detail'), { code });
+  t.mock.method(engine, 'providers', () => new Map([
+    ['one', async () => { throw providerError('ENOTFOUND'); }],
+    ['two', async () => { throw new Error('synthetic wrapper', { cause: providerError('ERR_TLS_CERT_ALTNAME_INVALID') }); }],
+    ['three', async () => { throw providerError('EAI_AGAIN'); }],
+    ['four', async () => { throw { isAxiosError: true, response: { status: 429, data: 'synthetic token' } }; }],
+  ]));
+  await assert.rejects(engine.search({ query: 'example' }), error => {
+    assert.ok(error instanceof SearchUnavailableError);
+    assert.deepEqual(error.failures, ['dns', 'tls', 'http_throttled']);
+    assert.equal(error.cause, undefined);
+    assert.doesNotMatch(error.message, /synthetic/);
+    return true;
+  });
+});
+
+test('an unexpected successful HTTP response is a provider failure rather than an empty search', async t => {
+  const { default: axios } = await import('axios');
+  const provider = t.mock.method(axios, 'request', async () => ({ status: 202, data: 'synthetic private page' }));
+  const engine = new SearchEngine();
+  t.mock.method(engine, 'providers', () => new Map([['one', query => engine.tryDuckDuckGoSearch(query)]]));
+  await assert.rejects(engine.search({ query: 'example' }), error => {
+    assert.ok(error instanceof SearchUnavailableError);
+    assert.deepEqual(error.failures, ['http_unexpected']);
+    return true;
+  });
+  assert.equal(provider.mock.callCount(), 1);
 });
 
 test('Chromium resolution prefers operator config and falls back to system Chrome', () => {
