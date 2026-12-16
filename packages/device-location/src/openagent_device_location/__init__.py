@@ -8,6 +8,7 @@ from importlib.resources import files
 
 _SPEC = json.loads(files(__package__).joinpath("tool.json").read_text(encoding="utf-8"))
 NAME = _SPEC["name"]
+DESCRIPTION = _SPEC["description"]
 SOURCE = "device_location"
 _KEYS = {"latitude", "longitude", "accuracy", "capturedAt"}
 _MAX_AGE = 120_000
@@ -53,7 +54,7 @@ class DeviceLocation:
 
     async def discover(self, context):
         from openagent_core.capabilities import ToolDefinition
-        return (ToolDefinition(NAME, _SPEC["description"], _SPEC["inputSchema"]),)
+        return (ToolDefinition(NAME, DESCRIPTION, _SPEC["inputSchema"]),)
 
     async def call_tool(self, name, arguments, context):
         if name != NAME or type(arguments) is not dict or arguments:

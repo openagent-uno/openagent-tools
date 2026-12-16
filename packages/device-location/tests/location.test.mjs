@@ -58,3 +58,20 @@ test('denial, cancellation and expiry do not cause another prompt',async()=>{
     assert.equal(broker.respond(key,request.requestId,point),false);
   }
 });
+
+test('fresh checks in the same session require a separate device response for each turn', async () => {
+  assert.match(locationTool.description, /fresh call.*follow-ups/);
+  const broker = new LocationRequests();
+  const first = ['principal', 'chat', 'one'];
+  const next = ['principal', 'chat', 'two'];
+  const a = broker.request(first);
+  const accepted = broker.pending(first);
+  assert.equal(broker.respond(first, accepted.requestId, {...point, capturedAt:Date.now()}), true);
+  assert.equal((await a).latitude, 1.235);
+  const b = broker.request(next);
+  const challenge = broker.pending(next);
+  assert.notEqual(challenge.requestId, accepted.requestId);
+  assert.equal(broker.respond(next, accepted.requestId, point), false);
+  assert.equal(broker.respond(next, challenge.requestId, null), true);
+  assert.equal(await b, null);
+});
