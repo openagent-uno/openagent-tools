@@ -126,6 +126,9 @@ once. It serves a WebSocket live view at `/live` (and `GET /health`):
 - In: `mouse` (`press|release|move`, `x`/`y` normalized 0–1), `wheel` (`dx`, `dy`),
   `text` (inserted text), `key` (Enter, Backspace, Tab, Escape, Delete, arrows,
   Home/End/PageUp/PageDown with modifiers), `navigate` (http/https), `back`, `done`.
+- Use `key` with `Enter` for native activation of the focused control or form
+  submission. `text` inserts characters into the focused field. A new viewer
+  connection resumes the live session with its current page and focus.
 - `done`, `--timeout` (30–86400 s) or SIGTERM close the browser cleanly so cookies
   are flushed; stdout ends with `{"status": ...}`. The view follows popups (OAuth).
 
