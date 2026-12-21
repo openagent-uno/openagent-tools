@@ -101,6 +101,149 @@ export function inputCommands(message, frame) {
   }
 }
 
+// Serialize changes to the screencast, never viewer input. A popup may disappear
+// at any await. Keep the current stream until a replacement has a real frame.
+export function createLiveStream(cdp, screencast, { onFrame, onPage, onError }) {
+  let active, candidate, refreshing;
+  let changes = Promise.resolve();
+  const enqueue = (operation) => {
+    const result = changes.then(operation);
+    changes = result.catch(() => {});
+    return result;
+  };
+  const detach = (page) => {
+    if (page?.sessionId) void cdp.send("Target.detachFromTarget", { sessionId: page.sessionId }).catch(() => {});
+  };
+  const publish = (page, params) => {
+    page.frame = params.metadata;
+    onFrame(params);
+  };
+  cdp.on("Page.screencastFrame", (params, sid) => {
+    // Acknowledge even a retiring stream, always on its own CDP session.
+    void cdp.send("Page.screencastFrameAck", { sessionId: params.sessionId }, sid).catch(() => {});
+    if (sid === candidate?.sessionId) candidate.latest = params;
+    else if (sid === active?.sessionId && !active.lost) publish(active, params);
+  }, "*");
+  cdp.on("Page.frameNavigated", (params, sid) => {
+    if (params.frame.parentId) return;
+    if (sid === candidate?.sessionId) candidate.url = params.frame.url;
+    else if (sid === active?.sessionId && !active.lost) onPage(params.frame.url);
+  }, "*");
+
+  async function start(page, signal) {
+    // Register the listener before starting. Chromium can deliver the first
+    // image before replying, including on an otherwise completely static page.
+    const waiting = new AbortController();
+    const until = AbortSignal.any([signal, waiting.signal, page.lifetime.signal]);
+    try {
+      const [frame] = await Promise.all([
+        cdp.once("Page.screencastFrame", { sessionId: page.sessionId, signal: until }),
+        cdp.send("Page.startScreencast", screencast, page.sessionId, { signal: until }),
+      ]);
+      if (!frame || page.lost) throw new Error("Browser stream unavailable");
+    } finally {
+      waiting.abort();
+    }
+  }
+  async function follow({ targetId, openerId }, signal = AbortSignal.timeout(4000)) {
+    const next = { targetId, openerId, lifetime: new AbortController() };
+    candidate = next;
+    try {
+      const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true }, undefined, { signal });
+      next.sessionId = sessionId;
+      await cdp.send("Page.enable", {}, sessionId, { signal });
+      // The initial tab may have nothing to paint until the first navigation.
+      // A replacement must be visibly ready before retiring a working stream.
+      if (active) await start(next, signal);
+      else await cdp.send("Page.startScreencast", screencast, sessionId, { signal });
+      if (next.lost) throw new Error("Browser page unavailable");
+      const previous = active;
+      active = next;
+      candidate = undefined;
+      detach(previous);
+      if (next.url) onPage(next.url);
+      if (next.latest) publish(active, next.latest);
+      delete next.latest;
+    } finally {
+      if (candidate === next) {
+        candidate = undefined;
+        detach(next);
+      }
+    }
+  }
+  async function restore(page) {
+    if (active !== page) return;
+    const signal = AbortSignal.timeout(4000);
+    const { targetInfos } = await cdp.send("Target.getTargets", {}, undefined, { signal });
+    const pages = targetInfos.filter((t) => t.type === "page");
+    const target = pages.find((t) => t.targetId === page.targetId)
+      ?? pages.find((t) => t.targetId === page.openerId) ?? pages.at(-1);
+    if (!target) throw new Error("Browser page unavailable");
+    await follow(target, signal);
+  }
+  const lost = (matches) => {
+    if (candidate && matches(candidate)) {
+      candidate.lost = true;
+      candidate.lifetime.abort();
+    }
+    const page = active;
+    if (!page || page.lost || !matches(page)) return;
+    page.lost = true;
+    page.lifetime.abort();
+    void enqueue(() => restore(page)).catch(onError);
+  };
+  cdp.on("Target.targetDestroyed", ({ targetId }) => lost((page) => page.targetId === targetId));
+  cdp.on("Target.detachedFromTarget", ({ sessionId }) => lost((page) => page.sessionId === sessionId));
+  cdp.on("Target.targetCreated", ({ targetInfo }) => {
+    if (targetInfo.type !== "page" || !targetInfo.openerId) return;
+    void enqueue(async () => {
+      if (targetInfo.targetId === active?.targetId) return;
+      try { await follow(targetInfo); }
+      catch {
+        // A short-lived popup can close before attach. Its opener stays live.
+        if (active?.lost) await restore(active);
+      }
+    }).catch(onError);
+  });
+
+  return {
+    open: (target, url) => enqueue(async () => {
+      await follow(target);
+      await cdp.send("Page.navigate", { url }, active.sessionId);
+    }),
+    refresh() {
+      // Reuse the negotiated stream geometry, JPEG quality and frame credits.
+      // One in-flight refresh covers concurrent viewers. No periodic polling.
+      refreshing ??= enqueue(async () => {
+        const page = active;
+        if (page.lost) return restore(page);
+        const signal = AbortSignal.timeout(4000);
+        try {
+          await cdp.send("Page.getLayoutMetrics", {}, page.sessionId, { signal });
+          await cdp.send("Page.stopScreencast", {}, page.sessionId, { signal });
+          await start(page, signal);
+        } catch {
+          await restore(page);
+        }
+      }).finally(() => { refreshing = undefined; });
+      return refreshing;
+    },
+    async input(message) {
+      const page = active;
+      if (page.lost) throw new Error("Browser page unavailable");
+      const commands = inputCommands(message, page.frame);
+      try {
+        for (const [method, params] of commands) await cdp.send(method, params, page.sessionId);
+      } catch {
+        // A failed command may already have taken effect. Repair observation
+        // only, without retrying input or sending part of it to another tab.
+        void enqueue(() => restore(page)).catch(onError);
+        throw new Error("Browser input could not be confirmed");
+      }
+    },
+  };
+}
+
 async function main() {
   const options = parseArgs(process.argv.slice(2));
   const token = process.env.OPENAGENT_BROWSER_LIVE_TOKEN || "";
@@ -116,7 +259,7 @@ async function main() {
   // arriving meanwhile replace the pending one. Two in flight hide one network round
   // trip without letting frames queue on a slow link.
   const viewers = new Map();
-  let session = null, targetId = null, frame = null, finished = false;
+  let frame = null, finished = false;
   const broadcast = (payload) => {
     const text = JSON.stringify(payload);
     for (const viewer of viewers.keys()) if (viewer.readyState === 1) viewer.send(text);
@@ -128,16 +271,7 @@ async function main() {
   };
   const screencast = { format: "jpeg", quality: options.quality, maxWidth: options.maxWidth, maxHeight: Math.round(options.maxWidth * 0.75), everyNthFrame: 1 };
 
-  async function follow(id) {
-    if (session) { try { await cdp.send("Page.stopScreencast", {}, session); } catch {} }
-    const attached = await cdp.send("Target.attachToTarget", { targetId: id, flatten: true });
-    session = attached.sessionId; targetId = id;
-    await cdp.send("Page.enable", {}, session);
-    await cdp.send("Page.startScreencast", screencast, session);
-  }
-
-  cdp.on("Page.screencastFrame", async (params, sid) => {
-    if (sid !== session) return;
+  function onFrame(params) {
     const resized = !frame || frame.deviceWidth !== params.metadata.deviceWidth || frame.deviceHeight !== params.metadata.deviceHeight;
     frame = params.metadata;
     if (resized) broadcast({ type: "viewport", width: frame.deviceWidth, height: frame.deviceHeight });
@@ -148,27 +282,16 @@ async function main() {
       if (state.inFlight && Date.now() - state.sentAt > 5000) state.inFlight = 0;
       deliver(viewer, state);
     }
-    try { await cdp.send("Page.screencastFrameAck", { sessionId: params.sessionId }, session); } catch {}
-  }, "*");
-  cdp.on("Page.frameNavigated", async (params, sid) => {
-    if (sid !== session || params.frame.parentId) return;
-    broadcast({ type: "page", url: params.frame.url });
-  }, "*");
-  // Sign-in flows open popups (OAuth, identity providers): the view follows the newest page.
+  }
   await cdp.send("Target.setDiscoverTargets", { discover: true });
-  cdp.on("Target.targetCreated", async ({ targetInfo }) => {
-    if (targetInfo.type === "page" && targetInfo.targetId !== targetId && targetInfo.openerId) await follow(targetInfo.targetId).catch(() => {});
+  const stream = createLiveStream(cdp, screencast, {
+    onFrame,
+    onPage: (url) => broadcast({ type: "page", url }),
+    onError: () => broadcast({ type: "error", error: "Browser stream unavailable" }),
   });
-  cdp.on("Target.targetDestroyed", async ({ targetId: gone }) => {
-    if (gone !== targetId) return;
-    const pages = (await cdp.send("Target.getTargets")).targetInfos.filter((t) => t.type === "page");
-    if (pages.length) await follow(pages[pages.length - 1].targetId).catch(() => {});
-  });
-
   const pages = (await cdp.send("Target.getTargets")).targetInfos.filter((t) => t.type === "page");
-  const first = pages.length ? pages[0].targetId : (await cdp.send("Target.createTarget", { url: "about:blank" })).targetId;
-  await follow(first);
-  await cdp.send("Page.navigate", { url: options.url }, session);
+  const first = pages[0] ?? await cdp.send("Target.createTarget", { url: "about:blank" });
+  await stream.open(first, options.url);
 
   async function finish(status, code = 0) {
     if (finished) return;
@@ -195,22 +318,29 @@ async function main() {
       const state = { inFlight: 0, sentAt: 0, latest: null };
       viewers.set(viewer, state);
       viewer.on("close", () => viewers.delete(viewer));
+      const refresh = () => {
+        if (state.refreshing) return;
+        state.refreshing = true;
+        stream.refresh().catch(() => {
+          if (viewer.readyState === 1) viewer.send('{"type":"error","error":"Browser stream unavailable"}');
+        }).finally(() => { state.refreshing = false; });
+      };
       viewer.on("message", async (raw) => {
         let message;
         try { message = JSON.parse(raw.toString()); } catch { viewer.send('{"type":"error","error":"invalid JSON"}'); return; }
         if (message.type === "frame_ack") { state.inFlight = Math.max(0, state.inFlight - 1); deliver(viewer, state); return; }
+        if (message.type === "refresh_frame") { refresh(); return; }
         if (message.type === "done") { await finish("done"); return; }
         try {
-          for (const [method, params] of inputCommands(message, frame)) await cdp.send(method, params, session);
+          await stream.input(message);
         } catch (error) {
           viewer.send(JSON.stringify({ type: "error", error: String(error.message || error) }));
         }
       });
-      viewer.send(JSON.stringify({ type: "ready", url: options.url }));
+      viewer.send(JSON.stringify({ type: "ready", url: options.url, capabilities: ["refresh_frame"] }));
       if (frame) viewer.send(JSON.stringify({ type: "viewport", width: frame.deviceWidth, height: frame.deviceHeight }));
       // Force a fresh frame for a late viewer.
-      cdp.send("Page.stopScreencast", {}, session).then(() =>
-        cdp.send("Page.startScreencast", screencast, session)).catch(() => {});
+      refresh();
     });
   });
   server.listen(options.port, options.host);

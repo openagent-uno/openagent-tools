@@ -118,6 +118,16 @@ once. It serves a WebSocket live view at `/live` (and `GET /health`):
 - Out: each frame is a **binary** WebSocket message (JPEG bytes); text messages are
   `{"type":"viewport","width","height"}`, `{"type":"page","url"}`, `{"type":"ready"}`,
   `{"type":"error"}`, `{"type":"closed","status"}`.
+- Since Device Tools `1.0.0b23`, the initial `ready` message includes
+  `"capabilities":["refresh_frame"]`. Check for that capability before sending
+  `{"type":"refresh_frame"}`. Older sessions continue to stream ordinary frames.
+  Use this request when resuming an idle viewer or checking an apparently frozen
+  screen. A WebSocket pong and `/health` only indicate transport or process health.
+- A refresh checks the renderer and restarts the screencast with the same size
+  and quality settings. Even a static page produces a fresh binary JPEG.
+  Show and acknowledge it like any other frame. Concurrent requests share a
+  refresh and normal updates can continue while the page changes. The session
+  does no periodic captures. A fresh image cannot confirm the effect of input.
 - Flow control: after showing a frame the viewer sends `{"type":"frame_ack"}`; at most
   `--frames-in-flight` (1–4, default 2) frames are unacknowledged and newer frames
   replace the pending one, so a slow link never queues frames (a viewer silent for
@@ -131,6 +141,17 @@ once. It serves a WebSocket live view at `/live` (and `GET /health`):
   connection resumes the live session with its current page and focus.
 - `done`, `--timeout` (30–86400 s) or SIGTERM close the browser cleanly so cookies
   are flushed; stdout ends with `{"status": ...}`. The view follows popups (OAuth).
+  A popup takes over after its first frame. If it disappears before then, its
+  opener stays live. The session tries to reattach on a lost target or a failed
+  refresh, preferring the opener when the current tab closes. If recovery fails,
+  the viewer receives an `error` message. Reconnect to the same session if
+  needed. Never automatically replay a click, keystroke or form submission.
+
+Run `node --test host/browser-session.test.mjs` from this directory after
+`npm ci --ignore-scripts` in `host`. Set `OPENAGENT_TEST_LIVE_IDLE_MS=121000`
+to check an idle connection before reconnecting. The Chromium fixture uses
+a temporary profile and loopback pages for consecutive refreshes, focus, form
+submission, repeated clicks and both short-lived and persistent popups.
 
 ```sh
 OPENAGENT_BROWSER_LIVE_TOKEN=... OPENAGENT_CHROME_PROFILE_DIR=/profiles/chrome \

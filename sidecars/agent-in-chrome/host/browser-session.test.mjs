@@ -9,7 +9,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import WebSocket from 'ws';
-import { authorized, inputCommands, parseArgs } from './browser-session.js';
+import { authorized, createLiveStream, inputCommands, parseArgs } from './browser-session.js';
 import { CDPConnection } from './cdp.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -66,7 +66,102 @@ test('viewer input maps normalized coordinates and rejects unsafe messages', () 
   assert.throws(() => inputCommands({ type: 'eval', code: '1' }, frame), /unsupported/);
 });
 
-test('real Chromium session activates buttons and submits forms with Enter after reconnect', { skip: !binary, timeout: 90000 + idleMs }, async (t) => {
+// Drive real CDP listener ordering without depending on how quickly the OS
+// closes a popup or how long a broken renderer takes to signal detachment.
+async function fixtureStream({ delayFirstFrame = false } = {}) {
+  const cdp = new CDPConnection('ws://unused');
+  const emit = (method, params, sessionId) => cdp._onMessage(JSON.stringify({ method, params, sessionId }));
+  const home = { type: 'page', targetId: 'home' };
+  const popup = { type: 'page', targetId: 'popup', openerId: 'home' };
+  const calls = [], frames = [], errors = [];
+  let serial = 0;
+  const image = (session) => emit('Page.screencastFrame', {
+    sessionId: 7, data: session, metadata: { deviceWidth: 840, deviceHeight: 610 },
+  }, session);
+  const api = { cdp, emit, home, popup, calls, frames, errors, image };
+  cdp.send = async (method, params, session, options) => {
+    calls.push({ method, params, session });
+    if (api.hook) await api.hook(method, params, session, options);
+    if (method === 'Target.getTargets') return { targetInfos: [home, { type: 'page', targetId: 'other' }] };
+    if (method === 'Target.attachToTarget') return { sessionId: params.targetId + ++serial };
+    if (method === 'Page.startScreencast') {
+      if (!delayFirstFrame) image(session);
+      delayFirstFrame = false;
+    }
+    return {};
+  };
+  const stream = createLiveStream(cdp, { format: 'jpeg', maxWidth: 640 }, {
+    onFrame: (frame) => frames.push(frame.data), onPage: () => {}, onError: (err) => errors.push(err),
+  });
+  await stream.open(home, 'about:blank');
+  assert.equal(calls.find((call) => call.method === 'Page.navigate').params.url, 'about:blank');
+  return Object.assign(api, { stream });
+}
+
+test('a late initial frame does not block navigation or a viewer refresh', async () => {
+  const f = await fixtureStream({ delayFirstFrame: true });
+  assert.deepEqual(f.frames, []);
+  await f.stream.refresh();
+  assert.deepEqual(f.frames, ['home1']);
+  assert.deepEqual(f.errors, []);
+});
+
+test('a popup closing during attach or before its first frame leaves the opener live', async () => {
+  for (const failAt of ['Target.attachToTarget', 'Page.enable', 'Page.startScreencast']) {
+    const f = await fixtureStream();
+    f.hook = (method) => {
+      if (method === failAt) {
+        f.emit('Target.targetDestroyed', { targetId: 'popup' });
+        throw new Error('popup closed');
+      }
+    };
+    f.emit('Target.targetCreated', { targetInfo: f.popup });
+    await delay(0);
+    f.image('home1');
+    await f.stream.input({ type: 'mouse', action: 'press', x: 0.3, y: 0.2 });
+    assert.equal(f.calls.at(-1).session, 'home1');
+    assert.equal(f.calls.some((c) => c.method === 'Page.stopScreencast'), false);
+    assert.deepEqual(f.frames, ['home1', 'home1']);
+    assert.deepEqual(f.errors, []);
+    assert.equal(f.cdp.listeners.has('popup2:Page.screencastFrame'), false);
+    assert.equal(f.cdp._closeHandlers.length, 0);
+  }
+});
+
+test('popup closure prefers its opener and ignores stale frames and delayed detach events', async () => {
+  const f = await fixtureStream();
+  f.emit('Target.targetCreated', { targetInfo: f.popup });
+  await delay(0);
+  f.image('home1');
+  f.emit('Target.detachedFromTarget', { sessionId: 'home1' });
+  f.emit('Target.targetDestroyed', { targetId: 'popup' });
+  f.emit('Target.detachedFromTarget', { sessionId: 'popup2' });
+  await delay(0);
+  f.image('popup2');
+  assert.deepEqual(f.frames, ['home1', 'popup2', 'home3']);
+  assert.equal(f.calls.at(-1).session, 'popup2', 'ack on source session only');
+  assert.deepEqual(f.errors, []);
+});
+
+test('coalesced refresh repairs a failed restart and failed input is never replayed', async () => {
+  const f = await fixtureStream();
+  f.hook = (method, _, session) => {
+    if (method === 'Page.startScreencast' && session === 'home1') throw new Error('detached');
+    if (method === 'Input.dispatchMouseEvent') throw new Error('unknown outcome');
+  };
+  await Promise.all([f.stream.refresh(), f.stream.refresh()]);
+  assert.deepEqual(f.frames, ['home1', 'home2']);
+  assert.equal(f.calls.filter((c) => c.method === 'Page.getLayoutMetrics').length, 1);
+  assert.equal(f.cdp.listeners.has('home1:Page.screencastFrame'), false);
+  assert.equal(f.cdp._closeHandlers.length, 0);
+  await assert.rejects(f.stream.input({ type: 'mouse', action: 'release', x: 0.4, y: 0.5 }), /could not be confirmed/);
+  await delay(0);
+  assert.deepEqual(f.frames, ['home1', 'home2', 'home3']);
+  assert.equal(f.calls.filter((c) => c.method === 'Input.dispatchMouseEvent').length, 1);
+  assert.deepEqual(f.errors, []);
+});
+
+test('real Chromium live session refreshes static frames, follows popups and preserves Enter after reconnect', { skip: !binary, timeout: 90000 + idleMs }, async (t) => {
   const site = http.createServer((request, response) => {
     response.writeHead(200, { 'Content-Type': 'text/html' });
     const form = (prefix = '') => `<title>Form</title>
@@ -90,6 +185,15 @@ test('real Chromium session activates buttons and submits forms with Enter after
       '/next': form(),
       '/embedded': '<title>Embedded form</title><iframe src="/embedded-form" title="Test form"></iframe>',
       '/embedded-form': form('embedded-'),
+      '/controls': `<style>body{margin:0}button{width:33vw;height:100vh}</style>
+        <button id=increment>Count</button><button id=flash>Brief popup</button><button id=launch>Open popup</button>
+        <script>
+          window.activation = { clicks: 0 };
+          increment.onclick = () => { increment.textContent = String(++window.activation.clicks) };
+          flash.onclick = () => { window.open('about:blank').close() };
+          launch.onclick = () => { window.open('/popup') };
+        </script>`,
+      '/popup': '<body style="margin:0"><button style="width:100vw;height:100vh" onclick="window.close()">Close popup</button>',
     };
     response.end(pages[request.url] ?? '');
   });
@@ -116,7 +220,11 @@ test('real Chromium session activates buttons and submits forms with Enter after
       const candidate = new WebSocket(`ws://127.0.0.1:${livePort}/live`, { headers: { Authorization: `Bearer ${TOKEN}` } });
       const viewer = { socket: candidate, messages: [], frames: 0, firstFrame: null };
       candidate.on('message', (raw, isBinary) => {
-        if (isBinary) { viewer.frames += 1; viewer.firstFrame ??= raw; return; }
+        if (isBinary) {
+          viewer.frames += 1; viewer.firstFrame ??= raw; viewer.lastFrame = raw;
+          if (viewer.autoAck) candidate.send('{"type":"frame_ack"}');
+          return;
+        }
         viewer.messages.push(JSON.parse(raw.toString()));
       });
       try {
@@ -146,6 +254,7 @@ test('real Chromium session activates buttons and submits forms with Enter after
   const send = (input) => viewer.socket.send(JSON.stringify(input));
   const key = (name, modifiers = {}) => send({ type: 'key', key: name, ...modifiers });
   const initialFrame = await waitFor(() => viewer.firstFrame, 'first frame');
+  assert.ok(viewer.messages.find((m) => m.type === 'ready')?.capabilities.includes('refresh_frame'));
   assert.ok(initialFrame.subarray(0, 2).equals(Buffer.from([0xff, 0xd8])), 'binary JPEG frame');
   // Flow control: the click changes the page, but no new frame arrives before frame_ack.
   const before = viewer.frames;
@@ -193,7 +302,14 @@ test('real Chromium session activates buttons and submits forms with Enter after
   key('Tab');
   await waitFor(() => focusIs('submit'), 'Tab focused the submit button');
 
+  viewer.autoAck = true;
+  send({ type: 'frame_ack' });
   await delay(idleMs);
+  const beforeRefresh = viewer.frames;
+  send({ type: 'refresh_frame' });
+  await waitFor(() => viewer.frames > beforeRefresh, 'same socket received a fresh frame after idle');
+  assert.equal(await focusIs('submit'), true);
+  assert.deepEqual((await readState()).submissions, []);
   const closed = once(viewer.socket, 'close');
   viewer.socket.close();
   await closed;
@@ -225,6 +341,45 @@ test('real Chromium session activates buttons and submits forms with Enter after
   key('Enter');
   await waitFor(async () => (await readState()).submissions.length === 1, 'Enter submitted the iframe form');
   assert.deepEqual((await readState()).submissions, ['iframe value']);
+
+  viewer.autoAck = true;
+  send({ type: 'frame_ack' });
+  send({ type: 'navigate', url: `${origin}/controls` });
+  await waitFor(async () => (await readState()).clicks === 0, 'static controls');
+  await delay(400);
+  for (let i = 0; i < 2; i++) {
+    const count = viewer.frames;
+    const image = viewer.lastFrame;
+    send({ type: 'refresh_frame' });
+    await waitFor(() => viewer.frames > count, 'fresh image of a static page');
+    await delay(200);
+    assert.equal(viewer.frames, count + 1);
+    assert.ok(viewer.lastFrame.equals(image), 'same JPEG geometry and content');
+  }
+  const click = (x) => {
+    send({ type: 'mouse', action: 'press', x, y: 0.5 });
+    send({ type: 'mouse', action: 'release', x, y: 0.5 });
+  };
+  const countClick = async (expected) => {
+    const count = viewer.frames;
+    click(0.15);
+    await waitFor(async () => (await readState()).clicks === expected && viewer.frames > count, 'one visible click');
+  };
+  await countClick(1);
+  click(0.5);
+  await delay(400);
+  await countClick(2);
+  const pages = async () => (await observer.send('Target.getTargets')).targetInfos.filter((t) => t.type === 'page');
+  const hasPopup = async () => (await pages()).some((t) => t.url === `${origin}/popup` && t.attached);
+  const beforePopup = viewer.frames;
+  click(0.85);
+  await waitFor(async () => await hasPopup() && viewer.frames > beforePopup, 'popup opened');
+  await delay(200);
+  click(0.5);
+  await waitFor(async () => !(await pages()).some((t) => t.url === `${origin}/popup`), 'popup closed');
+  await delay(300);
+  await countClick(3);
+  assert.equal(viewer.messages.some((m) => m.type === 'error'), false);
 
   send({ type: 'navigate', url: 'javascript:alert(1)' });
   await waitFor(() => viewer.messages.some((message) => message.type === 'error'), 'rejected navigation');
