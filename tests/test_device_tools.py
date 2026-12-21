@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,12 @@ from openagent_device_tools import (
     discover_sidecars,
     sidecar_source,
 )
+from openagent_device_tools._version import __version__
+
+
+def test_device_tools_bundle_version_matches_package_release() -> None:
+    project = Path(__file__).resolve().parents[1] / "packages/device-tools/pyproject.toml"
+    assert __version__ == tomllib.loads(project.read_text(encoding="utf-8"))["project"]["version"]
 
 
 def test_agent_in_chrome_sources_and_manifest_ship_with_device_tools() -> None:
