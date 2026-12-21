@@ -147,6 +147,19 @@ once. It serves a WebSocket live view at `/live` (and `GET /health`):
   the viewer receives an `error` message. Reconnect to the same session if
   needed. Never automatically replay a click, keystroke or form submission.
 
+- Viewers may also use `input_trace` when the `ready` capabilities advertise it.
+  Add `trace: "first"` on a pointer press, `trace: "last"` on its release,
+  or `trace: "single"` on one special-key command. Opt in for one gesture on
+  a connection. Receipts contain only the part, stage and two booleans. The
+  stages are `received`, `accepted`, `rejected` and `timeout`. `targetChanged`
+  compares the active target with the last streamed frame and the target at
+  press/dispatch time. `dialog` means Chromium reported an open JavaScript
+  dialog. This indication does not cover every browser-native UI. Receipt
+  `accepted` is a CDP response and does not guarantee a web application acted.
+  The viewer must never retry a gesture based on these receipts. The runner
+  neither records nor returns input parameters, error strings or dialog contents
+  in diagnostic receipts.
+
 Run `node --test host/browser-session.test.mjs` from this directory after
 `npm ci --ignore-scripts` in `host`. Set `OPENAGENT_TEST_LIVE_IDLE_MS=121000`
 to check an idle connection before reconnecting. The Chromium fixture uses

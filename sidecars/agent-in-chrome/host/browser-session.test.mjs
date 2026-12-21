@@ -9,7 +9,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import WebSocket from 'ws';
-import { authorized, createLiveStream, inputCommands, parseArgs } from './browser-session.js';
+import { authorized, createLiveStream, diagnosticPart, inputCommands, parseArgs } from './browser-session.js';
 import { CDPConnection } from './cdp.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -26,6 +26,14 @@ async function existingBrowserBinary() {
 }
 const binary = await existingBrowserBinary();
 const idleMs = Number(process.env.OPENAGENT_TEST_LIVE_IDLE_MS ?? 1000);
+
+test('diagnostic opt-in recognizes only a pointer phase or a special-key command', () => {
+  assert.equal(diagnosticPart({ type: 'mouse', action: 'press', trace: 'first' }), 'first');
+  assert.equal(diagnosticPart({ type: 'mouse', action: 'release', trace: 'last' }), 'last');
+  assert.equal(diagnosticPart({ type: 'key', key: 'Tab', trace: 'single' }), 'single');
+  assert.equal(diagnosticPart({ type: 'mouse', action: 'move', trace: 'first' }), undefined);
+  assert.equal(diagnosticPart({ type: 'text', text: 'fixture', trace: 'single' }), undefined);
+});
 
 test('arguments are bounded and only http(s) start pages are accepted', () => {
   assert.deepEqual(
@@ -356,16 +364,21 @@ test('real Chromium live session refreshes static frames, follows popups and pre
     assert.equal(viewer.frames, count + 1);
     assert.ok(viewer.lastFrame.equals(image), 'same JPEG geometry and content');
   }
-  const click = (x) => {
-    send({ type: 'mouse', action: 'press', x, y: 0.5 });
-    send({ type: 'mouse', action: 'release', x, y: 0.5 });
+  const click = (x, traced = false) => {
+    send({ type: 'mouse', action: 'press', x, y: 0.5, ...(traced ? { trace: 'first' } : {}) });
+    send({ type: 'mouse', action: 'release', x, y: 0.5, ...(traced ? { trace: 'last' } : {}) });
   };
   const countClick = async (expected) => {
     const count = viewer.frames;
-    click(0.15);
+    click(0.15, expected === 1);
     await waitFor(async () => (await readState()).clicks === expected && viewer.frames > count, 'one visible click');
   };
   await countClick(1);
+  await waitFor(() => viewer.messages.filter(message => message.type === 'input_trace').length === 4, 'four gesture receipts');
+  for (const part of ['first', 'last']) {
+    assert.deepEqual(viewer.messages.filter(message => message.type === 'input_trace' && message.part === part),
+      ['received', 'accepted'].map(stage => ({ type: 'input_trace', part, stage, targetChanged: false, dialog: false })));
+  }
   click(0.5);
   await delay(400);
   await countClick(2);
