@@ -83,7 +83,10 @@ export function inputCommands(message, frame) {
       if (!code) throw new Error("key must be a supported special key");
       const modifiers = (message.shift ? 8 : 0) | (message.ctrl ? 2 : 0) | (message.alt ? 1 : 0) | (message.meta ? 4 : 0);
       const base = { key: message.key, code: message.key, windowsVirtualKeyCode: code, modifiers };
-      return [["Input.dispatchKeyEvent", { type: "rawKeyDown", ...base, ...(message.key === "Enter" ? { text: "\r" } : {}) }],
+      // Enter needs the character event that Chromium uses for native button and form activation.
+      const producesCharacter = message.key === "Enter" && !message.ctrl && !message.alt && !message.meta;
+      const down = producesCharacter ? { type: "keyDown", text: "\r" } : { type: "rawKeyDown" };
+      return [["Input.dispatchKeyEvent", { ...base, ...down }],
         ["Input.dispatchKeyEvent", { type: "keyUp", ...base }]];
     }
     case "navigate": {
