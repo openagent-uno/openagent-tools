@@ -116,7 +116,7 @@ export function createLiveStream(cdp, screencast, { onFrame, onPage, onError }) 
   };
   const publish = (page, params) => {
     page.frame = params.metadata;
-    onFrame(params);
+    onFrame(params, page);
   };
   cdp.on("Page.screencastFrame", (params, sid) => {
     // Acknowledge even a retiring stream, always on its own CDP session.
@@ -129,6 +129,13 @@ export function createLiveStream(cdp, screencast, { onFrame, onPage, onError }) 
     if (sid === candidate?.sessionId) candidate.url = params.frame.url;
     else if (sid === active?.sessionId && !active.lost) onPage(params.frame.url);
   }, "*");
+  function dialogState(sid, open) {
+    const page = [active, candidate].find((item) => item?.sessionId === sid);
+    if (page) page.dialogOpen = open;
+  }
+  // Only keep the state of a JavaScript dialog. Never read or relay its contents.
+  cdp.on("Page.javascriptDialogOpening", (_, sid) => dialogState(sid, true), "*");
+  cdp.on("Page.javascriptDialogClosed", (_, sid) => dialogState(sid, false), "*");
 
   async function start(page, signal) {
     // Register the listener before starting. Chromium can deliver the first
@@ -146,7 +153,7 @@ export function createLiveStream(cdp, screencast, { onFrame, onPage, onError }) 
     }
   }
   async function follow({ targetId, openerId }, signal = AbortSignal.timeout(4000)) {
-    const next = { targetId, openerId, lifetime: new AbortController() };
+    const next = { targetId, openerId, marker: Symbol(), lifetime: new AbortController() };
     candidate = next;
     try {
       const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true }, undefined, { signal });
@@ -228,13 +235,15 @@ export function createLiveStream(cdp, screencast, { onFrame, onPage, onError }) 
       }).finally(() => { refreshing = undefined; });
       return refreshing;
     },
-    async input(message) {
+    activePage: () => active,
+    async input(message, reportTimeout) {
       const page = active;
       if (page.lost) throw new Error("Browser page unavailable");
       const commands = inputCommands(message, page.frame);
       try {
         for (const [method, params] of commands) await cdp.send(method, params, page.sessionId);
-      } catch {
+      } catch (error) {
+        if (error instanceof Error && /^CDP command '.+' timed out /.test(error.message)) reportTimeout?.();
         // A failed command may already have taken effect. Repair observation
         // only, without retrying input or sending part of it to another tab.
         void enqueue(() => restore(page)).catch(onError);
@@ -242,6 +251,12 @@ export function createLiveStream(cdp, screencast, { onFrame, onPage, onError }) 
       }
     },
   };
+}
+
+export function diagnosticPart(message) {
+  if (message.type === "mouse" && message.action === "press" && message.trace === "first") return "first";
+  if (message.type === "mouse" && message.action === "release" && message.trace === "last") return "last";
+  if (message.type === "key" && message.trace === "single") return "single";
 }
 
 async function main() {
@@ -267,17 +282,19 @@ async function main() {
   const deliver = (viewer, state) => {
     if (!state.latest || viewer.readyState !== 1 || state.inFlight >= options.inFlight) return;
     viewer.send(state.latest, { binary: true });
+    state.sentMarker = state.latestMarker;
     state.latest = null; state.inFlight += 1; state.sentAt = Date.now();
   };
   const screencast = { format: "jpeg", quality: options.quality, maxWidth: options.maxWidth, maxHeight: Math.round(options.maxWidth * 0.75), everyNthFrame: 1 };
 
-  function onFrame(params) {
+  function onFrame(params, page) {
     const resized = !frame || frame.deviceWidth !== params.metadata.deviceWidth || frame.deviceHeight !== params.metadata.deviceHeight;
     frame = params.metadata;
     if (resized) broadcast({ type: "viewport", width: frame.deviceWidth, height: frame.deviceHeight });
     const jpeg = Buffer.from(params.data, "base64");
     for (const [viewer, state] of viewers) {
       state.latest = jpeg;
+      state.latestMarker = page.marker;
       // A viewer silent for 5 s may have lost acks; resume instead of freezing.
       if (state.inFlight && Date.now() - state.sentAt > 5000) state.inFlight = 0;
       deliver(viewer, state);
@@ -331,13 +348,30 @@ async function main() {
         if (message.type === "frame_ack") { state.inFlight = Math.max(0, state.inFlight - 1); deliver(viewer, state); return; }
         if (message.type === "refresh_frame") { refresh(); return; }
         if (message.type === "done") { await finish("done"); return; }
+        const part = diagnosticPart(message);
+        const page = stream.activePage();
+        const sentMarker = state.sentMarker;
+        const pressMarker = state.pressMarker;
+        const result = (stage) => {
+          if (!part || viewer.readyState !== 1) return;
+          const currentPage = stream.activePage();
+          viewer.send(JSON.stringify({ type: "input_trace", part, stage,
+            targetChanged: Boolean((sentMarker && sentMarker !== page?.marker) || (part === "last" && pressMarker && pressMarker !== page?.marker) || currentPage !== page || page?.lost),
+            dialog: Boolean(page?.dialogOpen || currentPage?.dialogOpen) }));
+        };
+        if (part === "first") state.pressMarker = page?.marker;
+        else if (part === "last") state.pressMarker = undefined;
+        let failedStage = "rejected";
+        result("received");
         try {
-          await stream.input(message);
+          await stream.input(message, part ? () => { failedStage = "timeout"; } : undefined);
+          result("accepted");
         } catch (error) {
+          result(failedStage);
           viewer.send(JSON.stringify({ type: "error", error: String(error.message || error) }));
         }
       });
-      viewer.send(JSON.stringify({ type: "ready", url: options.url, capabilities: ["refresh_frame"] }));
+      viewer.send(JSON.stringify({ type: "ready", url: options.url, capabilities: ["refresh_frame", "input_trace"] }));
       if (frame) viewer.send(JSON.stringify({ type: "viewport", width: frame.deviceWidth, height: frame.deviceHeight }));
       // Force a fresh frame for a late viewer.
       refresh();
