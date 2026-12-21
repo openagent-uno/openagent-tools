@@ -27,8 +27,21 @@ inferred. Each operation owns and closes a fresh SDK session.
 `operation="list"` returns unique catalog entries containing `name`,
 `description` and `input_schema`. Defaults bound the catalog to 64 pages and
 4096 tools; repeated cursors, duplicate names and exceeded bounds fail closed.
+`include_annotations=True` additionally exposes standard annotations supplied
+by the remote tool, such as `readOnlyHint`. Treat them as vendor metadata.
 `operation="call"` preserves the official SDK `CallToolResult` dictionary. A
 well-formed result with `isError=true` remains a result, not a transport failure.
+
+An embedding host can pass an async `admit_call(tool, arguments)` function for
+a call that requires a live grant check after discovery. The SDK looks up the
+exact tool in the current bounded catalog and invokes the function with the
+official MCP `Tool` and a copy of the original arguments. The callback has
+no authority from the provider metadata. The host can verify its current
+grant and commit its invocation admission there. Raising `PermissionError`
+closes the SDK session without dispatching the tool or wrapping the denial.
+A successful callback admits one call on that same SDK session. The caller
+retains responsibility for the outcome audit and for any result publication
+or attribution checks after the call.
 
 ## Error contract
 
