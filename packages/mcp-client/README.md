@@ -1,6 +1,6 @@
 # OpenAgent MCP client
 
-`openagent-mcp-client==0.1.0b2` is an independent, engine-free **source candidate**.
+`openagent-mcp-client==0.1.0b3` is an independent, engine-free **source candidate**.
 It uses the official MCP Python SDK for protocol negotiation, sessions, catalog
 pagination and tool envelopes. Installing it starts no listener, agent or model.
 Publication and receiving-host qualification are separate from source tests.

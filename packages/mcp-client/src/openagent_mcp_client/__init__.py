@@ -14,7 +14,7 @@ from mcp.client.streamable_http import streamablehttp_client
 from mcp.shared.exceptions import McpError
 from mcp.types import Tool
 
-__version__ = "0.1.0b2"
+__version__ = "0.1.0b3"
 
 
 class MCPClientError(Exception):
