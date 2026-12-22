@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "openagent-mcp-client"
-version = "0.1.0b2"
+version = "0.1.0b3"
 description = "Operation-scoped MCP client with stable error and cancellation semantics"
 requires-python = ">=3.11"
 license = "MIT"
