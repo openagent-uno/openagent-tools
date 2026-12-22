@@ -22,6 +22,7 @@ import { CDP_PORT, ensureBrowser, closeDedicatedBrowser } from "./browser.js";
 import { CDPConnection } from "./cdp.js";
 
 const MAX_MESSAGE_BYTES = 64 * 1024;
+const FRAME_ACK_TIMEOUT_MS = 5000;
 const SPECIAL_KEYS = {
   Enter: 13, Backspace: 8, Tab: 9, Escape: 27, Delete: 46,
   ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Home: 36, End: 35, PageUp: 33, PageDown: 34,
@@ -126,8 +127,14 @@ export function createLiveStream(cdp, screencast, { onFrame, onPage, onError }) 
   }, "*");
   cdp.on("Page.frameNavigated", (params, sid) => {
     if (params.frame.parentId) return;
-    if (sid === candidate?.sessionId) candidate.url = params.frame.url;
-    else if (sid === active?.sessionId && !active.lost) onPage(params.frame.url);
+    if (sid === candidate?.sessionId) {
+      candidate.url = params.frame.url;
+      delete candidate.latest;
+    } else if (sid === active?.sessionId && !active.lost) {
+      // The same target and CDP session can now host a different document.
+      active.marker = Symbol();
+      onPage(params.frame.url);
+    }
   }, "*");
   function dialogState(sid, open) {
     const page = [active, candidate].find((item) => item?.sessionId === sid);
@@ -161,8 +168,16 @@ export function createLiveStream(cdp, screencast, { onFrame, onPage, onError }) 
       await cdp.send("Page.enable", {}, sessionId, { signal });
       // The initial tab may have nothing to paint until the first navigation.
       // A replacement must be visibly ready before retiring a working stream.
-      if (active) await start(next, signal);
-      else await cdp.send("Page.startScreencast", screencast, sessionId, { signal });
+      if (active) {
+        await start(next, signal);
+        // Navigation can invalidate the first JPEG before start resolves.
+        // Do not drop the previous page until the new document has painted.
+        while (!next.latest && !next.lost) {
+          await cdp.once("Page.screencastFrame", {
+            sessionId, signal: AbortSignal.any([signal, next.lifetime.signal]),
+          });
+        }
+      } else await cdp.send("Page.startScreencast", screencast, sessionId, { signal });
       if (next.lost) throw new Error("Browser page unavailable");
       const previous = active;
       active = next;
@@ -280,7 +295,38 @@ async function main() {
     for (const viewer of viewers.keys()) if (viewer.readyState === 1) viewer.send(text);
   };
   const deliver = (viewer, state) => {
-    if (!state.latest || viewer.readyState !== 1 || state.inFlight >= options.inFlight) return;
+    if (!state.latest || viewer.readyState !== 1) return;
+    if (state.inFlight >= options.inFlight) {
+      // A static page may never paint again. Schedule one wakeup for the newest
+      // pending JPEG, relative to the last send, not the last image received.
+      if (!state.wakeup) {
+        const remaining = FRAME_ACK_TIMEOUT_MS - (Date.now() - state.sentAt);
+        state.wakeup = setTimeout(() => {
+          state.wakeup = undefined;
+          if (viewer.bufferedAmount) {
+            // The previous image is still queued in the transport.
+            state.sentAt = Date.now();
+            deliver(viewer, state);
+            return;
+          }
+          state.inFlight = 0;
+          deliver(viewer, state);
+        }, Math.max(0, remaining));
+        state.wakeup.unref();
+      }
+      return;
+    }
+    clearTimeout(state.wakeup);
+    state.wakeup = undefined;
+    const active = stream.activePage();
+    if (active.lost || state.latestMarker !== active.marker) {
+      state.latest = null;
+      return;
+    }
+    if (state.sentMarker !== state.latestMarker) {
+      state.view = (state.view ?? 0) + 1;
+      viewer.send(JSON.stringify({ type: "frame_target", view: state.view }));
+    }
     viewer.send(state.latest, { binary: true });
     state.sentMarker = state.latestMarker;
     state.latest = null; state.inFlight += 1; state.sentAt = Date.now();
@@ -295,8 +341,6 @@ async function main() {
     for (const [viewer, state] of viewers) {
       state.latest = jpeg;
       state.latestMarker = page.marker;
-      // A viewer silent for 5 s may have lost acks; resume instead of freezing.
-      if (state.inFlight && Date.now() - state.sentAt > 5000) state.inFlight = 0;
       deliver(viewer, state);
     }
   }
@@ -334,7 +378,10 @@ async function main() {
     live.handleUpgrade(request, socket, head, (viewer) => {
       const state = { inFlight: 0, sentAt: 0, latest: null };
       viewers.set(viewer, state);
-      viewer.on("close", () => viewers.delete(viewer));
+      viewer.on("close", () => {
+        clearTimeout(state.wakeup);
+        viewers.delete(viewer);
+      });
       const refresh = () => {
         if (state.refreshing) return;
         state.refreshing = true;
@@ -350,19 +397,33 @@ async function main() {
         if (message.type === "done") { await finish("done"); return; }
         const part = diagnosticPart(message);
         const page = stream.activePage();
-        const sentMarker = state.sentMarker;
-        const pressMarker = state.pressMarker;
+        const marker = page.marker;
+        const press = message.type === "mouse" && message.action === "press";
+        const release = message.type === "mouse" && message.action === "release";
+        // A release can arrive after the popup has changed even when the new
+        // image is already on the wire. Match the gesture for every viewer,
+        // including connections that didn't opt into diagnostic receipts.
+        const stale = state.sentMarker !== marker || page.lost ||
+          (message.view !== undefined && message.view !== state.view) ||
+          (release && state.pressMarker !== undefined && state.pressMarker !== marker);
+        if (press) state.pressMarker = stale ? null : marker;
+        if (release) state.pressMarker = undefined;
         const result = (stage) => {
           if (!part || viewer.readyState !== 1) return;
           const currentPage = stream.activePage();
           viewer.send(JSON.stringify({ type: "input_trace", part, stage,
-            targetChanged: Boolean((sentMarker && sentMarker !== page?.marker) || (part === "last" && pressMarker && pressMarker !== page?.marker) || currentPage !== page || page?.lost),
+            targetChanged: Boolean(stale || currentPage.marker !== marker || page.lost),
             dialog: Boolean(page?.dialogOpen || currentPage?.dialogOpen) }));
         };
-        if (part === "first") state.pressMarker = page?.marker;
-        else if (part === "last") state.pressMarker = undefined;
         let failedStage = "rejected";
         result("received");
+        if (stale) {
+          // Don't queue a gesture for a future frame or replay it on a new tab.
+          result("rejected");
+          if (message.type !== "mouse" || message.action !== "move")
+            viewer.send('{"type":"error","error":"Browser page changed before input"}');
+          return;
+        }
         try {
           await stream.input(message, part ? () => { failedStage = "timeout"; } : undefined);
           result("accepted");
@@ -371,7 +432,7 @@ async function main() {
           viewer.send(JSON.stringify({ type: "error", error: String(error.message || error) }));
         }
       });
-      viewer.send(JSON.stringify({ type: "ready", url: options.url, capabilities: ["refresh_frame", "input_trace"] }));
+      viewer.send(JSON.stringify({ type: "ready", url: options.url, capabilities: ["refresh_frame", "input_trace", "frame_target"] }));
       if (frame) viewer.send(JSON.stringify({ type: "viewport", width: frame.deviceWidth, height: frame.deviceHeight }));
       // Force a fresh frame for a late viewer.
       refresh();

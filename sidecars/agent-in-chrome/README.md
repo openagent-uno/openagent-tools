@@ -130,9 +130,19 @@ once. It serves a WebSocket live view at `/live` (and `GET /health`):
   does no periodic captures. A fresh image cannot confirm the effect of input.
 - Flow control: after showing a frame the viewer sends `{"type":"frame_ack"}`; at most
   `--frames-in-flight` (1–4, default 2) frames are unacknowledged and newer frames
-  replace the pending one, so a slow link never queues frames (a viewer silent for
-  5 s is resumed). `--quality` (20–95,
+  replace the pending one. As of Device Tools `1.0.0b25`, a pending image is
+  retried after 5 s of missing acknowledgements even if the page stays static.
+  The viewer does not receive additional images while its transport is backed up.
+  `--quality` (20–95,
   default 60) and `--max-width` (320–2560, default 1280) size the stream.
+- With the `frame_target` capability, a `{"type":"frame_target","view":1}`
+  message precedes the first JPEG of each document or tab on a connection.
+  Associate the connection-local number with each subsequent JPEG at receipt.
+  Set `view` on input to the number of the image actually drawn, even when
+  another image has arrived but is still decoding. Preserve the press view
+  through release. Stale gestures fail with `Browser page changed before input`
+  and stale moves are dropped. Older clients without a view receive protection
+  against changes since the last transmitted frame only. Do not retry inputs.
 - In: `mouse` (`press|release|move`, `x`/`y` normalized 0–1), `wheel` (`dx`, `dy`),
   `text` (inserted text), `key` (Enter, Backspace, Tab, Escape, Delete, arrows,
   Home/End/PageUp/PageDown with modifiers), `navigate` (http/https), `back`, `done`.

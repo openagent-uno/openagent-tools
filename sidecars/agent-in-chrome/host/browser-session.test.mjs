@@ -114,6 +114,24 @@ test('a late initial frame does not block navigation or a viewer refresh', async
   assert.deepEqual(f.errors, []);
 });
 
+test('a document change during popup startup waits for a new frame', async () => {
+  const f = await fixtureStream();
+  const send = f.cdp.send;
+  f.cdp.send = async (method, params, session, options) => {
+    const result = await send(method, params, session, options);
+    if (method === 'Page.startScreencast' && session === 'popup2')
+      f.emit('Page.frameNavigated', { frame: { url: 'about:blank' } }, session);
+    return result;
+  };
+  f.emit('Target.targetCreated', { targetInfo: f.popup });
+  await delay(0);
+  assert.equal(f.stream.activePage().targetId, 'home');
+  f.image('popup2');
+  await delay(0);
+  assert.equal(f.stream.activePage().targetId, 'popup');
+  assert.equal(f.frames.at(-1), 'popup2');
+});
+
 test('a popup closing during attach or before its first frame leaves the opener live', async () => {
   for (const failAt of ['Target.attachToTarget', 'Page.enable', 'Page.startScreencast']) {
     const f = await fixtureStream();
@@ -169,7 +187,7 @@ test('coalesced refresh repairs a failed restart and failed input is never repla
   assert.deepEqual(f.errors, []);
 });
 
-test('real Chromium live session refreshes static frames, follows popups and preserves Enter after reconnect', { skip: !binary, timeout: 90000 + idleMs }, async (t) => {
+async function browserFixture(t, startPath, inFlight) {
   const site = http.createServer((request, response) => {
     response.writeHead(200, { 'Content-Type': 'text/html' });
     const form = (prefix = '') => `<title>Form</title>
@@ -193,7 +211,7 @@ test('real Chromium live session refreshes static frames, follows popups and pre
       '/next': form(),
       '/embedded': '<title>Embedded form</title><iframe src="/embedded-form" title="Test form"></iframe>',
       '/embedded-form': form('embedded-'),
-      '/controls': `<style>body{margin:0}button{width:33vw;height:100vh}</style>
+      '/controls': `<!doctype html><style>body{margin:0;display:flex}button{flex:1;height:100vh}</style>
         <button id=increment>Count</button><button id=flash>Brief popup</button><button id=launch>Open popup</button>
         <script>
           window.activation = { clicks: 0 };
@@ -209,7 +227,7 @@ test('real Chromium live session refreshes static frames, follows popups and pre
   const origin = `http://127.0.0.1:${site.address().port}`;
   const profile = await mkdtemp(path.join(tmpdir(), 'oa-session-'));
   const livePort = 20000 + Math.floor(Math.random() * 20000);
-  const child = spawn(process.execPath, [path.join(here, 'browser-session.js'), '--url', `${origin}/`, '--listen', `127.0.0.1:${livePort}`, '--timeout', String(60 + Math.ceil(idleMs / 1000)), '--frames-in-flight', '1'], {
+  const child = spawn(process.execPath, [path.join(here, 'browser-session.js'), '--url', origin + startPath, '--listen', `127.0.0.1:${livePort}`, '--timeout', String(60 + Math.ceil(idleMs / 1000)), '--frames-in-flight', String(inFlight)], {
     env: { ...process.env, OPENAGENT_BROWSER_LIVE_TOKEN: TOKEN, OPENAGENT_CHROME_PROFILE_DIR: profile,
       OPENAGENT_CHROME_BINARY: binary, OPENAGENT_CHROME_CDP_PORT: String(livePort + 1), OPENAGENT_CHROME_HEADLESS: 'true' },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -223,10 +241,11 @@ test('real Chromium live session refreshes static frames, follows popups and pre
     await rm(profile, { recursive: true, force: true });
   });
 
-  async function connectViewer() {
+  async function connectViewer(autoAck = false) {
     for (let attempt = 0; attempt < 60; attempt += 1) {
       const candidate = new WebSocket(`ws://127.0.0.1:${livePort}/live`, { headers: { Authorization: `Bearer ${TOKEN}` } });
-      const viewer = { socket: candidate, messages: [], frames: 0, firstFrame: null };
+      const viewer = { socket: candidate, messages: [], frames: 0, firstFrame: null, autoAck };
+      viewer.send = (input) => candidate.send(JSON.stringify(input));
       candidate.on('message', (raw, isBinary) => {
         if (isBinary) {
           viewer.frames += 1; viewer.firstFrame ??= raw; viewer.lastFrame = raw;
@@ -247,10 +266,6 @@ test('real Chromium live session refreshes static frames, follows popups and pre
     assert.fail('live view did not come up');
   }
 
-  let viewer = await connectViewer();
-  const rejected = new WebSocket(`ws://127.0.0.1:${livePort}/live`, { headers: { Authorization: 'Bearer wrong' } });
-  await assert.rejects(once(rejected, 'open'), /401/);
-
   const waitFor = async (check, label) => {
     for (let i = 0; i < 100; i += 1) {
       const found = await check();
@@ -259,6 +274,14 @@ test('real Chromium live session refreshes static frames, follows popups and pre
     }
     throw new Error(`timed out waiting for ${label}`);
   };
+  return { origin, livePort, connectViewer, waitFor, exited, output: () => stdout };
+}
+
+test('real Chromium live session refreshes static frames, follows popups and preserves Enter after reconnect', { skip: !binary, timeout: 90000 + idleMs }, async (t) => {
+  const { origin, livePort, connectViewer, waitFor, exited, output } = await browserFixture(t, '/', 1);
+  let viewer = await connectViewer();
+  const rejected = new WebSocket(`ws://127.0.0.1:${livePort}/live`, { headers: { Authorization: 'Bearer wrong' } });
+  await assert.rejects(once(rejected, 'open'), /401/);
   const send = (input) => viewer.socket.send(JSON.stringify(input));
   const key = (name, modifiers = {}) => send({ type: 'key', key: name, ...modifiers });
   const initialFrame = await waitFor(() => viewer.firstFrame, 'first frame');
@@ -271,9 +294,16 @@ test('real Chromium live session refreshes static frames, follows popups and pre
   await waitFor(() => viewer.messages.some((m) => m.type === 'page' && m.url.endsWith('/next')), 'navigation after click');
   await delay(800);
   assert.equal(viewer.frames, before, 'frames must wait for frame_ack');
+  const priorView = viewer.messages.findLast(m => m.type === 'frame_target').view;
+  send({ type: 'key', key: 'Enter', view: priorView, trace: 'single' });
+  await waitFor(() => viewer.messages.some(m => m.type === 'input_trace' &&
+    m.stage === 'rejected' && m.targetChanged), 'key to the previous document rejected');
+  await waitFor(() => viewer.messages.some(m => m.type === 'error'), 'stale key error');
+  viewer.messages.length = 0;
   send({ type: 'frame_ack' });
   await waitFor(() => viewer.frames > before, 'frame after acknowledgement');
   assert.equal(viewer.frames, before + 1, 'ack releases exactly the latest frame');
+  assert.notEqual(viewer.messages.findLast(m => m.type === 'frame_target').view, priorView);
 
   // Inspect the fixture's DOM and effects. All user input goes through the live viewer.
   const version = await fetch(`http://127.0.0.1:${livePort + 1}/json/version`);
@@ -321,7 +351,7 @@ test('real Chromium live session refreshes static frames, follows popups and pre
   const closed = once(viewer.socket, 'close');
   viewer.socket.close();
   await closed;
-  viewer = await connectViewer();
+  viewer = await connectViewer(true);
   await waitFor(() => viewer.firstFrame, 'fresh frame after reconnect');
   assert.equal(await focusIs('submit'), true);
   assert.deepEqual((await readState()).submissions, [], 'reconnect never submits the form');
@@ -350,8 +380,6 @@ test('real Chromium live session refreshes static frames, follows popups and pre
   await waitFor(async () => (await readState()).submissions.length === 1, 'Enter submitted the iframe form');
   assert.deepEqual((await readState()).submissions, ['iframe value']);
 
-  viewer.autoAck = true;
-  send({ type: 'frame_ack' });
   send({ type: 'navigate', url: `${origin}/controls` });
   await waitFor(async () => (await readState()).clicks === 0, 'static controls');
   await delay(400);
@@ -399,7 +427,63 @@ test('real Chromium live session refreshes static frames, follows popups and pre
   send({ type: 'done' });
   const [code] = await exited;
   assert.equal(code, 0);
-  assert.deepEqual(JSON.parse(stdout.trim().split('\n').pop()), { status: 'done' });
+  assert.deepEqual(JSON.parse(output().trim().split('\n').pop()), { status: 'done' });
+});
+
+test('a stalled viewer gets the static popup after two lost acknowledgements and never clicks an unseen page', { skip: !binary, timeout: 40000 }, async (t) => {
+  const { origin, livePort, connectViewer, waitFor, exited } = await browserFixture(t, '/controls', 2);
+  const fast = await connectViewer(true);
+  await waitFor(() => fast.firstFrame, 'first viewer');
+  const version = await fetch(`http://127.0.0.1:${livePort + 1}/json/version`);
+  const observer = new CDPConnection((await version.json()).webSocketDebuggerUrl);
+  await observer.connect();
+  t.after(() => observer.close());
+  const popup = async () => (await observer.send('Target.getTargets')).targetInfos
+    .find((target) => target.type === 'page' && target.url === origin + '/popup' && target.attached);
+  const slow = await connectViewer();
+  await waitFor(() => slow.frames > 0, 'second viewer');
+  slow.send({ type: 'refresh_frame' });
+  await waitFor(() => slow.frames === 2, 'two unacknowledged images');
+  const previous = slow.lastFrame;
+  const oldView = slow.messages.findLast(m => m.type === 'frame_target').view;
+  const click = (viewer, x) => {
+    viewer.send({ type: 'mouse', action: 'press', x, y: 0.5 });
+    viewer.send({ type: 'mouse', action: 'release', x, y: 0.5 });
+  };
+  click(fast, 0.85);
+  await waitFor(async () => await popup() && !fast.lastFrame.equals(previous), 'popup for the healthy viewer');
+  await delay(250);
+  assert.equal(slow.frames, 2);
+  click(slow, 0.5); // This would close the popup if it were delivered.
+  await waitFor(() => slow.messages.filter(m => m.type === 'error').length === 2, 'untraced stale gesture rejected');
+  slow.send({ type: 'key', key: 'Enter', trace: 'single' });
+  await waitFor(() => slow.messages.some(m => m.type === 'input_trace' && m.stage === 'rejected' && m.targetChanged), 'stale key rejected');
+  assert.ok(await popup(), 'no action in the unseen popup');
+
+  // No more frames, acknowledgements or refresh requests. Recovery needs its own wakeup.
+  await waitFor(() => slow.frames === 3, 'latest image delivered without another paint');
+  assert.ok(slow.lastFrame.equals(fast.lastFrame), 'the newest image, not the opener');
+  assert.ok(await popup(), 'recovery never replays input');
+  slow.send({ type: 'mouse', action: 'press', x: 0.5, y: 0.5, view: oldView });
+  slow.send({ type: 'mouse', action: 'release', x: 0.5, y: 0.5, view: oldView });
+  await waitFor(() => slow.messages.filter(m => m.type === 'error').length === 5, 'previously painted view refused');
+  assert.ok(await popup(), 'the new frame is in flight but not yet drawn');
+  slow.autoAck = true;
+  slow.send({ type: 'frame_ack' });
+  slow.send({ type: 'mouse', action: 'press', x: 0.5, y: 0.5 });
+  await delay(150);
+  const old = await popup();
+  const prior = slow.lastFrame;
+  await observer.send('Target.closeTarget', { targetId: old.targetId });
+  await waitFor(() => slow.frames > 3 && !slow.lastFrame.equals(prior), 'opener restored');
+  slow.send({ type: 'mouse', action: 'release', x: 0.15, y: 0.5, trace: 'last' });
+  await waitFor(() => slow.messages.some(m => m.type === 'input_trace' && m.part === 'last'
+    && m.stage === 'rejected' && m.targetChanged), 'release cannot cross targets');
+  const restored = slow.lastFrame;
+  click(slow, 0.15);
+  await waitFor(() => !slow.lastFrame.equals(restored), 'a new gesture works after the return');
+  slow.send({ type: 'done' });
+  assert.equal((await exited)[0], 0);
 });
 
 test('a foreign host lock is cleared only when the host declares exclusive ownership', async (t) => {
