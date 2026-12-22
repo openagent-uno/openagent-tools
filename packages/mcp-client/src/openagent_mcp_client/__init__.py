@@ -98,7 +98,7 @@ async def request(url: str, *, operation: str, headers: Mapping[str, str] | None
                   call_meta: Mapping[str, Any] | None = None,
                   timeout: float = 35, http_client_factory: Callable | None = None,
                   max_catalog_pages: int = 64, max_catalog_tools: int = 4096,
-                  include_annotations: bool = False,
+                  include_annotations: bool = False, wire_result: bool = False,
                   admit_call: Callable[[Tool, Mapping[str, Any]], Awaitable[None]] | None = None) -> Any:
     """Perform exactly one operation with fresh SDK session lifecycle.
 
@@ -115,6 +115,8 @@ async def request(url: str, *, operation: str, headers: Mapping[str, str] | None
     A guarded call obtains the exact named tool in the same SDK session before
     invoking the host's admission callback with a copy of the arguments.
     A rejected admission sends no tool request.
+    A call with ``wire_result=True`` uses the official result field aliases,
+    including ``_meta``, for hosts that send the result onward as JSON-RPC.
     """
     parsed = urlsplit(url)
     if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password or parsed.fragment:
@@ -131,6 +133,8 @@ async def request(url: str, *, operation: str, headers: Mapping[str, str] | None
         raise TypeError("Call metadata requires a tool call and a mapping")
     if type(include_annotations) is not bool or include_annotations and operation != "list":
         raise ValueError("Catalog annotations require a list operation")
+    if type(wire_result) is not bool or wire_result and operation != "call":
+        raise ValueError("Wire result aliases require a call operation")
     if admit_call is not None and (operation != "call" or not callable(admit_call)):
         raise TypeError("Admission requires a call operation and an async callable")
     guarded_arguments = deepcopy(dict(arguments or {})) if admit_call is not None else {}
@@ -163,7 +167,7 @@ async def request(url: str, *, operation: str, headers: Mapping[str, str] | None
                                     result = await session.call_tool(name, payload)
                                 else:
                                     result = await session.call_tool(name, payload, meta=metadata)
-                                output = result.model_dump(mode="json", exclude_none=True)
+                                output = result.model_dump(mode="json", exclude_none=True, by_alias=wire_result)
                         else:
                             output = []
                             for item in await _catalog(session, max_catalog_pages, max_catalog_tools):

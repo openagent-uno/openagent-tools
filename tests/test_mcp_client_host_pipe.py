@@ -78,7 +78,8 @@ assert endpoint.call_params["arguments"] == {"filter": {"name": "approvato"}}
         self.assertFalse(output["result"]["isError"])
         self.assertEqual({"source": "https://records.example/data"}, output["result"]["structuredContent"])
         envelope = output["result"]
-        self.assertEqual({"fixture.example/source": "attribution-context"}, envelope.get("_meta", envelope.get("meta")))
+        self.assertEqual({"fixture.example/source": "attribution-context"}, envelope["_meta"])
+        self.assertNotIn("meta", envelope)
 
     async def _run(self, endpoint, *, command=_COMMAND, respond=None, timeout=1):
         reader = asyncio.StreamReader(limit=MAX_FRAME_BYTES)

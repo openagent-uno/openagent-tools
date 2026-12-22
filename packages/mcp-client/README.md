@@ -31,6 +31,7 @@ inferred. Each operation owns and closes a fresh SDK session.
 by the remote tool, such as `readOnlyHint`. Treat them as vendor metadata.
 `operation="call"` preserves the official SDK `CallToolResult` dictionary. A
 well-formed result with `isError=true` remains a result, not a transport failure.
+Use `wire_result=True` to serialize with protocol aliases such as `_meta`.
 
 An embedding host can pass an async `admit_call(tool, arguments)` function for
 a call that requires a live grant check after discovery. The SDK looks up the
@@ -70,7 +71,7 @@ Each UTF-8 frame is a newline-terminated JSON object with `protocol` set to
 - One terminal `result` frame reports `status` as `ok`, `tool_error`,
   `denied`, `invalid_request`, `timeout`, `too_large` or `unavailable`.
   `ok` and `tool_error` include the typed provider result or catalog. This
-  preserves tool metadata and structured content. The supervisor verifies
+  preserves tool metadata in `_meta` and structured content. The supervisor verifies
   the correlation and current grant, then records the audit outcome before
   releasing a result to the original caller.
 

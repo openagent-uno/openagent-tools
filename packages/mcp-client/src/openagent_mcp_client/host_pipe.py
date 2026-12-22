@@ -206,7 +206,7 @@ async def serve_operation(
                         raise PermissionError("Host pipe read was not admitted")
 
                 result = await request(endpoint, operation="call", name=name, arguments=arguments,
-                                       admit_call=admit, max_catalog_tools=_MAX_CATALOG_TOOLS,
+                                       admit_call=admit, max_catalog_tools=_MAX_CATALOG_TOOLS, wire_result=True,
                                        http_client_factory=client, timeout=timeout)
                 if result["isError"]:
                     status = "tool_error"
