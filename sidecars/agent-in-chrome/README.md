@@ -225,9 +225,28 @@ page-initiated `file:` navigations, fetches and popups (covered by
 `navigation.test.mjs` against a real browser). Hosts that want a browser-wide
 backstop can also set the Chromium `URLBlocklist` policy to `["file://*"]`.
 
-Token discipline: prefer `find` + `read_page` + `get_page_text` (structured,
-cheap) to locate and read; take a `computer` screenshot only when you need to
-see pixels.
+## Compact observations
+
+Start with `tabs_context_mcp` and use the exact `tabId`. In sidecar 3.1.0,
+`read_page(filter="compact")` returns the current viewport, controls with
+document-bound refs, headings and status in up to 4,000 characters by default.
+Use `find` for offscreen controls, `get_page_text` for prose and a screenshot
+for visual details. Use `browser_locate` with a specific `wait_for` and short
+`timeout_ms` when a page changes asynchronously.
+
+When advertised by the schema, use `observe="compact"` with `navigate`,
+`form_input` or `computer` to get fresh state with the action. For example,
+use `computer(action="left_click", ref=..., tabId=..., observe="compact")`.
+Choose one of `ref` and `coordinate`. Keep `browser_locate` refs paired with
+`browser_action`. A compact scroll returns text instead of image bytes.
+Explicit screenshots and zoom still return pixels.
+
+New tabs open in the background. Input does not switch the active tab.
+Hidden tabs use DOM scrolling on the targeted scroll container to avoid
+waiting for a compositor. Modified scrolling requires a visible tab.
+An observation is a snapshot, not confirmation of the site's final result.
+If the observation fails after dispatch, inspect the same tab before deciding
+what to do. Never repeat an action just to refresh its result.
 
 ## Site verification
 

@@ -251,9 +251,25 @@ class BrowserController {
         if (p.entry) pushConsole(p.entry.level || "info", p.entry.text || "", p.entry.url);
       }, sessionId));
 
+      // Do not observe a previous document while a main-frame navigation is
+      // still waiting for its response. A child frame never changes this flag.
+      const { frameTree } = await connection.send("Page.getFrameTree", {}, sessionId);
+      sess.mainFrame = frameTree.frame.id;
+      sess.loaderId = frameTree.frame.loaderId;
+      listeners.push(connection.on("Page.frameStartedLoading", ({ frameId }) => {
+        if (frameId === sess.mainFrame) sess.pending = true;
+      }, sessionId));
+      for (const event of ["Page.frameStoppedLoading", "Page.navigatedWithinDocument"]) {
+        listeners.push(connection.on(event, ({ frameId }) => {
+          if (frameId === sess.mainFrame) sess.pending = false;
+        }, sessionId));
+      }
       // Reset the ref map / clear network on a real (main-frame) navigation.
       listeners.push(connection.on("Page.frameNavigated", (p) => {
         if (p.frame && !p.frame.parentId) {
+          sess.mainFrame = p.frame.id;
+          sess.loaderId = p.frame.loaderId;
+          sess.pending = false;
           this.network.set(tid, []);
           sess.injected = false;
         }
@@ -289,9 +305,10 @@ class BrowserController {
     // addScriptToEvaluateOnNewDocument covers future documents; make sure the
     // CURRENT document has the helper too.
     try {
-      const check = await this.evaluate(sess, "typeof window.__openagentChrome !== 'undefined'");
+      const check = await this.evaluate(sess, "window.__openagentChrome?.version === 2");
       if (!(check.result && check.result.value)) {
-        await this.evaluate(sess, PAGE_SCRIPT, { returnByValue: false });
+        const installed = await this.evaluate(sess, PAGE_SCRIPT, { returnByValue: false });
+        if (installed.exceptionDetails) return;
       }
       sess.injected = true;
     } catch {
@@ -301,12 +318,23 @@ class BrowserController {
 
   // Call a window.__openagentChrome.<fn>(...) safely, re-injecting if needed.
   async callPageFn(sess, jsExpr) {
-    await this.injectPageScript(sess);
+    if (!sess.injected) await this.injectPageScript(sess);
     const res = await this.evaluate(sess, jsExpr, { returnByValue: true });
     if (res.exceptionDetails) {
       throw new Error(res.exceptionDetails.text || "page function error");
     }
     return res.result ? res.result.value : undefined;
+  }
+
+  async pageTree(sess, opts, requireReady = false) {
+    // Capture viewport and tree in the same renderer task. Never mix documents.
+    return this.callPageFn(sess, `(() => {
+      if (${requireReady} && (document.readyState === "loading" || !document.body)) return null;
+      const options = ${JSON.stringify(opts)};
+      const tree = window.__openagentChrome.generateAccessibilityTree(options);
+      if (typeof tree !== "string" || options.filter === "compact" || tree.startsWith("Error:")) return tree;
+      return tree + "\\n\\nViewport: " + window.innerWidth + "x" + window.innerHeight;
+    })()`);
   }
 
   async enableNetwork(sess, tid) {
@@ -474,8 +502,18 @@ async function mouseClick(sess, x, y, opts = {}) {
   const clickCount = opts.clickCount || 1;
   const modifiers = opts.modifiers || 0;
   const buttons = button === "right" ? 2 : 1;
-  await dispatchMouse(sess, "mouseMoved", x, y, { modifiers });
-  await sleep(30);
+  // A hidden compositor can hold a mouse move for seconds. A real CDP
+  // press and release carry their own coordinates and do not need that move.
+  const hidden = opts.hidden ?? (await controller.evaluate(sess, "document.hidden")).result?.value;
+  if (!hidden) {
+    await dispatchMouse(sess, "mouseMoved", x, y, { modifiers });
+    await sleep(30);
+    if (opts.ref) {
+      // A hover may have moved or replaced the original target.
+      const current = await controller.callPageFn(sess, "window.__openagentChrome.getRefCoordinates(" + JSON.stringify(opts.ref) + ")");
+      if (!current || current.x !== x || current.y !== y) return false;
+    }
+  }
   try {
     await dispatchMouse(sess, "mousePressed", x, y, { button, clickCount, modifiers, buttons });
     await sleep(30);
@@ -483,14 +521,54 @@ async function mouseClick(sess, x, y, opts = {}) {
   finally {
     await dispatchMouse(sess, "mouseReleased", x, y, { button, clickCount, modifiers, buttons: 0 }, { signal: null });
   }
+  return true;
 }
 
-async function waitForLoad(sess, timeout = 15000) {
-  const signal = invocation.getStore()?.signal;
-  // Start listening before navigation, but do not leave an unhandled promise
-  // if that navigation command itself fails or is cancelled first.
-  return controller.cdp.once("Page.loadEventFired", { sessionId: sess.sessionId, timeout, signal })
-    .catch((error) => { if (signal?.aborted) return null; throw error; });
+// A history traversal can be a same-document navigation with no load event.
+function navigationReady(sess, signal, compact) {
+  const options = { sessionId: sess.sessionId, timeout: compact ? 3000 : 15000, signal };
+  return Promise.race([
+    sess.connection.once(compact ? "Page.domContentEventFired" : "Page.loadEventFired", options),
+    sess.connection.once("Page.navigatedWithinDocument", {
+      ...options, predicate: ({ frameId }) => frameId === sess.mainFrame,
+    }),
+  ]).catch(() => null);
+}
+
+// The action has already been dispatched. A failed, slow or interrupted read
+// must never turn it into a retryable mutation. Only retry observation.
+async function observeAfter(sess, result, loaderId) {
+  if (result.isError) return result;
+  const parent = invocation.getStore()?.signal;
+  const deadline = AbortSignal.timeout(2000);
+  const signal = parent ? AbortSignal.any([parent, deadline]) : deadline;
+  const unavailable = () => text(result.content[0].text +
+    "\nObservation unavailable. Inspect the same tab before any further action. Do not repeat this action.");
+  try {
+    return await invocation.run({ signal }, async () => {
+      // Allow immediate click handlers and new-document commits to run.
+      await sleep(50);
+      for (;;) {
+        signal.throwIfAborted();
+        if (controller.humanControl || controller.sessions.get(sess.targetId) !== sess) return unavailable();
+        if (!sess.pending && (!loaderId || sess.loaderId === loaderId)) {
+          const before = sess.loaderId;
+          try {
+            const tree = await controller.pageTree(sess, { filter: "compact" }, true);
+            if (controller.humanControl || controller.sessions.get(sess.targetId) !== sess) return unavailable();
+            if (typeof tree === "string" && !sess.pending && sess.loaderId === before) {
+              return text(result.content[0].text + "\n" + tree);
+            }
+          } catch (error) {
+            if (!/context was destroyed|cannot find context/i.test(error.message)) return unavailable();
+          }
+        }
+        await sleep(50);
+      }
+    });
+  } catch {
+    return unavailable();
+  }
 }
 
 // ── Result helpers ──────────────────────────────────────────────────────────
@@ -503,11 +581,132 @@ function textImage(t, base64) {
 // ───────────────────────────────────────────────────────────────────────────
 // Tool implementations
 // ───────────────────────────────────────────────────────────────────────────
+async function computerAction(sess, args) {
+  const { action } = args;
+  let coordinate = args.coordinate;
+  let hidden;
+  if (args.ref && coordinate) return toolError("Use either ref or coordinate, not both.");
+  if (args.ref) {
+    const c = await controller.callPageFn(sess, `window.__openagentChrome.getRefCoordinates(${JSON.stringify(args.ref)})`);
+    if (!c) return toolError(`Could not resolve ref "${args.ref}" to a current visible target. Refresh find/read_page in this tab.`);
+    coordinate = [c.x, c.y];
+    hidden = c.hidden;
+  }
+  const modifiers = parseModifierString(args.modifiers);
+
+  switch (action) {
+    case "screenshot": {
+      const { base64, imageId } = await controller.screenshot(sess);
+      return textImage(`Captured screenshot (${VIEWPORT.width}x${VIEWPORT.height}, jpeg) - ID: ${imageId}`, base64);
+    }
+    case "left_click":
+    case "right_click":
+    case "double_click":
+    case "triple_click": {
+      if (!coordinate) return toolError(`coordinate (or ref) is required for ${action}`);
+      const map = { left_click: {}, right_click: { button: "right" }, double_click: { clickCount: 2 }, triple_click: { clickCount: 3 } };
+      const clicked = await mouseClick(sess, coordinate[0], coordinate[1], { ...map[action], modifiers, hidden, ref: args.ref });
+      if (!clicked) return toolError("Target changed during hover. Refresh find/read_page in this tab.");
+      return text(`${action.replace("_", " ")} at (${coordinate[0]}, ${coordinate[1]})`);
+    }
+    case "hover": {
+      if (!coordinate) return toolError("coordinate is required for hover");
+      await dispatchMouse(sess, "mouseMoved", coordinate[0], coordinate[1], { modifiers });
+      await sleep(150);
+      return text(`Hovered at (${coordinate[0]}, ${coordinate[1]})`);
+    }
+    case "type": {
+      if (!args.text) return toolError("text is required for type");
+      await controller.send("Input.insertText", { text: args.text }, sess);
+      return text("Text inserted.");
+    }
+    case "key": {
+      if (!args.text) return toolError("text is required for key");
+      const repeat = Math.min(args.repeat || 1, 100);
+      const keys = args.text.split(" ").filter(Boolean);
+      for (let r = 0; r < repeat; r++) {
+        for (const keyStr of keys) {
+          const { key, modifiers: keyMod } = parseKeyCombo(keyStr);
+          const isChar = key.length === 1;
+          const common = {
+            key, modifiers: keyMod,
+            code: isChar ? (/[a-z]/i.test(key) ? `Key${key.toUpperCase()}` : key) : key,
+            windowsVirtualKeyCode: isChar ? key.toUpperCase().charCodeAt(0) : undefined,
+          };
+          try {
+            await controller.send("Input.dispatchKeyEvent", { type: "keyDown", text: isChar && !keyMod ? key : undefined, ...common }, sess);
+          } finally {
+            await controller.send("Input.dispatchKeyEvent", { type: "keyUp", ...common }, sess, { signal: null });
+          }
+          await sleep(20);
+        }
+      }
+      return text("Key input dispatched.");
+    }
+    case "scroll": {
+      if (!coordinate) return toolError("coordinate is required for scroll");
+      const dir = args.scroll_direction || "down";
+      const amount = Math.min(args.scroll_amount || 3, 10);
+      const deltaX = dir === "left" ? -amount * 100 : dir === "right" ? amount * 100 : 0;
+      const deltaY = dir === "up" ? -amount * 100 : dir === "down" ? amount * 100 : 0;
+      const params = JSON.stringify([...coordinate, deltaX, deltaY, modifiers]);
+      const route = await controller.callPageFn(sess, "window.__openagentChrome.scrollBackground(..." + params + ")");
+      if (route === "wheel") {
+        await controller.send("Input.dispatchMouseEvent", { type: "mouseWheel", x: coordinate[0], y: coordinate[1], deltaX, deltaY, modifiers }, sess);
+        await sleep(args.observe ? 50 : 300);
+      } else if (route !== "scrolled") {
+        return toolError(route === "modifiers" ? "Modified scrolling requires a visible tab." : "Scroll target unavailable.");
+      }
+      if (args.observe) return text("Scroll dispatched.");
+      const { base64 } = await controller.screenshot(sess);
+      return textImage(`Scrolled ${dir} by ${amount} at (${coordinate[0]}, ${coordinate[1]})`, base64);
+    }
+    case "scroll_to": {
+      if (args.ref) await controller.callPageFn(sess, `window.__openagentChrome.scrollToRef(${JSON.stringify(args.ref)})`);
+      else if (coordinate) await controller.evaluate(sess, `window.scrollTo(${coordinate[0]}, ${coordinate[1]})`);
+      else return toolError("coordinate or ref is required for scroll_to");
+      if (!args.observe) await sleep(250);
+      return text("Scrolled to target.");
+    }
+    case "wait": {
+      const d = Math.min(args.duration ?? 1, 30);
+      await sleep(d * 1000);
+      return text(`Waited ${d}s`);
+    }
+    case "left_click_drag": {
+      if (!args.start_coordinate || !coordinate) return toolError("start_coordinate and coordinate are required for left_click_drag");
+      const [sx, sy] = args.start_coordinate;
+      const [ex, ey] = coordinate;
+      await dispatchMouse(sess, "mouseMoved", sx, sy, { modifiers });
+      await sleep(30);
+      try {
+        await dispatchMouse(sess, "mousePressed", sx, sy, { button: "left", modifiers, buttons: 1, clickCount: 1 });
+        for (let i = 1; i <= 10; i++) {
+          await dispatchMouse(sess, "mouseMoved", sx + ((ex - sx) * i) / 10, sy + ((ey - sy) * i) / 10, { modifiers, buttons: 1 });
+          await sleep(16);
+        }
+      } finally {
+        await dispatchMouse(sess, "mouseReleased", ex, ey, { button: "left", modifiers, buttons: 0, clickCount: 1 }, { signal: null });
+      }
+      return text(`Dragged from (${sx}, ${sy}) to (${ex}, ${ey})`);
+    }
+    case "zoom": {
+      if (!args.region || args.region.length !== 4) return toolError("region [x0,y0,x1,y1] is required for zoom");
+      const [x0, y0, x1, y1] = args.region;
+      const clip = { x: x0, y: y0, width: Math.max(1, x1 - x0), height: Math.max(1, y1 - y0), scale: 2 };
+      const { data } = await controller.send("Page.captureScreenshot", { format: "jpeg", quality: 80, clip }, sess);
+      return textImage(`Zoom region [${args.region.join(", ")}]`, data);
+    }
+    default:
+      return toolError(`Unknown computer action: ${action}`);
+  }
+}
+
 const tools = {
   async tabs_context_mcp(args) {
     let tabs = await controller.listTabs();
     if (tabs.length === 0 && args.createIfEmpty) {
-      const { targetId } = await controller.cdp.send("Target.createTarget", { url: "about:blank" });
+      const { targetId } = await controller.cdp.send("Target.createTarget", { url: "about:blank", background: true });
       const deadline = Date.now() + 5000;
       do {
         tabs = await controller.listTabs();
@@ -524,7 +723,7 @@ const tools = {
   },
 
   async tabs_create_mcp() {
-    const { targetId } = await controller.cdp.send("Target.createTarget", { url: "about:blank" });
+    const { targetId } = await controller.cdp.send("Target.createTarget", { url: "about:blank", background: true });
     const tabId = controller._intForTarget(targetId);
     const tabs = await controller.listTabs();
     let out = `Created new tab. Tab ID: ${tabId}\n\nTab Context:\n- Available tabs:\n`;
@@ -536,153 +735,64 @@ const tools = {
     const { url, tabId } = args;
     const sess = await controller.ensureAttached(tabId);
 
-    if (url === "back" || url === "forward") {
+    const compact = args.observe === "compact";
+    const history = url === "back" || url === "forward";
+    let entryId, target;
+    if (history) {
       const hist = await controller.send("Page.getNavigationHistory", {}, sess);
       const idx = hist.currentIndex + (url === "back" ? -1 : 1);
       if (idx < 0 || idx >= hist.entries.length) return text(`Cannot go ${url}: no ${url} history.`);
-      const entryId = hist.entries[idx].id;
-      const p = waitForLoad(sess, 12000);
-      await controller.send("Page.navigateToHistoryEntry", { entryId }, sess);
-      await p;
+      entryId = hist.entries[idx].id;
     } else {
       const resolved = navigationTarget(url);
       if (resolved.error) return toolError(resolved.error);
-      const target = resolved.url;
-      const p = waitForLoad(sess, 15000);
-      const nav = await controller.send("Page.navigate", { url: target }, sess);
-      if (nav.errorText && nav.errorText !== "net::ERR_ABORTED") {
-        return toolError(`Navigation to ${target} failed: ${nav.errorText}`);
+      target = resolved.url;
+    }
+    const waiting = new AbortController();
+    const parent = invocation.getStore()?.signal;
+    const signal = parent ? AbortSignal.any([parent, waiting.signal]) : waiting.signal;
+    const ready = navigationReady(sess, signal, compact);
+    let nav;
+    try {
+      nav = history
+        ? await controller.send("Page.navigateToHistoryEntry", { entryId }, sess)
+        : await controller.send("Page.navigate", { url: target }, sess);
+      if (nav.isDownload || nav.errorText === "net::ERR_ABORTED") {
+        return text("Navigation dispatched. Check downloads and tab state before another action.");
       }
-      await p;
+      if (nav.errorText) return toolError("Navigation failed: " + nav.errorText);
+      const loaded = history || nav.loaderId ? await ready : true;
+      if (compact) {
+        const sent = text("Navigation dispatched.");
+        if (!loaded && history) return text("History navigation dispatched. Inspect the same tab without repeating it.");
+        return observeAfter(sess, sent, nav.loaderId);
+      }
+    } finally {
+      waiting.abort();
     }
     await sleep(200);
     const tabs = await controller.listTabs();
     const me = tabs.find((t) => t.tabId === Number(tabId));
+    if (!me) return text("Navigation dispatched. The original tab is no longer available.");
     const pages = tabs.map((t, i) => `${i + 1}: ${t.url}${t.tabId === Number(tabId) ? " [selected]" : ""}`).join("\n");
-    return text(`Navigated to ${me ? me.url : target}.\n## Pages\n${pages}`);
+    return text(`Navigated to ${me.url}.\n## Pages\n${pages}`);
   },
 
   async computer(args) {
-    const { action, tabId } = args;
-    const sess = await controller.ensureAttached(tabId);
-    // Bring the tab to front so screenshots reflect what a viewer sees.
-    await controller.send("Target.activateTarget", { targetId: controller.targetForTab(tabId) }).catch(() => {});
-
-    let coordinate = args.coordinate;
-    if (args.ref && !coordinate) {
-      const c = await controller.callPageFn(sess, `window.__openagentChrome.getRefCoordinates(${JSON.stringify(args.ref)})`);
-      if (!c) return toolError(`Could not resolve ref "${args.ref}" to a current visible target. Refresh find/read_page in this tab.`);
-      coordinate = [c.x, c.y];
-    }
-    const modifiers = parseModifierString(args.modifiers);
-
-    switch (action) {
-      case "screenshot": {
-        const { base64, imageId } = await controller.screenshot(sess);
-        return textImage(`Captured screenshot (${VIEWPORT.width}x${VIEWPORT.height}, jpeg) - ID: ${imageId}`, base64);
-      }
-      case "left_click":
-      case "right_click":
-      case "double_click":
-      case "triple_click": {
-        if (!coordinate) return toolError(`coordinate (or ref) is required for ${action}`);
-        const map = { left_click: {}, right_click: { button: "right" }, double_click: { clickCount: 2 }, triple_click: { clickCount: 3 } };
-        await mouseClick(sess, coordinate[0], coordinate[1], { ...map[action], modifiers });
-        return text(`${action.replace("_", " ")} at (${coordinate[0]}, ${coordinate[1]})`);
-      }
-      case "hover": {
-        if (!coordinate) return toolError("coordinate is required for hover");
-        await dispatchMouse(sess, "mouseMoved", coordinate[0], coordinate[1], { modifiers });
-        await sleep(150);
-        return text(`Hovered at (${coordinate[0]}, ${coordinate[1]})`);
-      }
-      case "type": {
-        if (!args.text) return toolError("text is required for type");
-        await controller.send("Input.insertText", { text: args.text }, sess);
-        return text(`Typed "${args.text.slice(0, 60)}${args.text.length > 60 ? "…" : ""}"`);
-      }
-      case "key": {
-        if (!args.text) return toolError("text is required for key");
-        const repeat = Math.min(args.repeat || 1, 100);
-        const keys = args.text.split(" ").filter(Boolean);
-        for (let r = 0; r < repeat; r++) {
-          for (const keyStr of keys) {
-            const { key, modifiers: keyMod } = parseKeyCombo(keyStr);
-            const isChar = key.length === 1;
-            const common = {
-              key, modifiers: keyMod,
-              code: isChar ? (/[a-z]/i.test(key) ? `Key${key.toUpperCase()}` : key) : key,
-              windowsVirtualKeyCode: isChar ? key.toUpperCase().charCodeAt(0) : undefined,
-            };
-            try {
-              await controller.send("Input.dispatchKeyEvent", { type: "keyDown", text: isChar && !keyMod ? key : undefined, ...common }, sess);
-            } finally {
-              await controller.send("Input.dispatchKeyEvent", { type: "keyUp", ...common }, sess, { signal: null });
-            }
-            await sleep(20);
-          }
-        }
-        return text(`Pressed key(s): ${args.text}${repeat > 1 ? ` x${repeat}` : ""}`);
-      }
-      case "scroll": {
-        if (!coordinate) return toolError("coordinate is required for scroll");
-        const dir = args.scroll_direction || "down";
-        const amount = Math.min(args.scroll_amount || 3, 10);
-        const deltaX = dir === "left" ? -amount * 100 : dir === "right" ? amount * 100 : 0;
-        const deltaY = dir === "up" ? -amount * 100 : dir === "down" ? amount * 100 : 0;
-        await controller.send("Input.dispatchMouseEvent", { type: "mouseWheel", x: coordinate[0], y: coordinate[1], deltaX, deltaY, modifiers }, sess);
-        await sleep(300);
-        const { base64 } = await controller.screenshot(sess);
-        return textImage(`Scrolled ${dir} by ${amount} at (${coordinate[0]}, ${coordinate[1]})`, base64);
-      }
-      case "scroll_to": {
-        if (args.ref) await controller.callPageFn(sess, `window.__openagentChrome.scrollToRef(${JSON.stringify(args.ref)})`);
-        else if (coordinate) await controller.evaluate(sess, `window.scrollTo(${coordinate[0]}, ${coordinate[1]})`);
-        else return toolError("coordinate or ref is required for scroll_to");
-        await sleep(250);
-        return text("Scrolled to target.");
-      }
-      case "wait": {
-        const d = Math.min(args.duration ?? 1, 30);
-        await sleep(d * 1000);
-        return text(`Waited ${d}s`);
-      }
-      case "left_click_drag": {
-        if (!args.start_coordinate || !coordinate) return toolError("start_coordinate and coordinate are required for left_click_drag");
-        const [sx, sy] = args.start_coordinate;
-        const [ex, ey] = coordinate;
-        await dispatchMouse(sess, "mouseMoved", sx, sy, { modifiers });
-        await sleep(30);
-        try {
-          await dispatchMouse(sess, "mousePressed", sx, sy, { button: "left", modifiers, buttons: 1, clickCount: 1 });
-          for (let i = 1; i <= 10; i++) {
-            await dispatchMouse(sess, "mouseMoved", sx + ((ex - sx) * i) / 10, sy + ((ey - sy) * i) / 10, { modifiers, buttons: 1 });
-            await sleep(16);
-          }
-        } finally {
-          await dispatchMouse(sess, "mouseReleased", ex, ey, { button: "left", modifiers, buttons: 0, clickCount: 1 }, { signal: null });
-        }
-        return text(`Dragged from (${sx}, ${sy}) to (${ex}, ${ey})`);
-      }
-      case "zoom": {
-        if (!args.region || args.region.length !== 4) return toolError("region [x0,y0,x1,y1] is required for zoom");
-        const [x0, y0, x1, y1] = args.region;
-        const clip = { x: x0, y: y0, width: Math.max(1, x1 - x0), height: Math.max(1, y1 - y0), scale: 2 };
-        const { data } = await controller.send("Page.captureScreenshot", { format: "jpeg", quality: 80, clip }, sess);
-        return textImage(`Zoom region [${args.region.join(", ")}]`, data);
-      }
-      default:
-        return toolError(`Unknown computer action: ${action}`);
-    }
+    const sess = await controller.ensureAttached(args.tabId);
+    // CDP input and captures already target this session. Activating a tab
+    // steals focus and adds a round trip, including for stale refs and waits.
+    const result = await computerAction(sess, args);
+    if (!args.observe || result.content.length > 1) return result;
+    return observeAfter(sess, result);
   },
 
   async read_page(args) {
     const sess = await controller.ensureAttached(args.tabId);
     const opts = { filter: args.filter, depth: args.depth, max_chars: args.max_chars, ref_id: args.ref_id };
-    let tree = await controller.callPageFn(sess, `window.__openagentChrome.generateAccessibilityTree(${JSON.stringify(opts)})`);
+    const tree = await controller.pageTree(sess, opts);
     if (typeof tree !== "string") return toolError("Could not generate accessibility tree");
-    const vp = await controller.evaluate(sess, "window.innerWidth + 'x' + window.innerHeight");
-    if (vp.result && vp.result.value) tree += `\n\nViewport: ${vp.result.value}`;
+    if (tree.startsWith("Error:")) return toolError(tree);
     return text(tree);
   },
 
@@ -713,7 +823,8 @@ const tools = {
       `window.__openagentChrome.setFormValue(${JSON.stringify(args.ref)}, ${JSON.stringify(args.value)})`,
     );
     if (result && result.error) return toolError(`Error: ${result.error}`);
-    return text(`Set ${args.ref} to "${args.value}". ${JSON.stringify(result)}`);
+    const receipt = text("Form input dispatched.");
+    return args.observe ? observeAfter(sess, receipt) : receipt;
   },
 
   async javascript_tool(args) {
@@ -860,7 +971,7 @@ const MCP_INSTRUCTIONS = process.env.OPENAGENT_BROWSER_LOCATION === "server"
   : "Control OpenAgent's dedicated Chromium profile on the current client. " +
     "Call tabs_context_mcp before tab-specific tools. This is not the server's browser.";
 const server = new McpServer(
-  { name: "agent-in-chrome", version: "3.0.0" },
+  { name: "agent-in-chrome", version: "3.1.0" },
   { instructions: MCP_INSTRUCTIONS },
 );
 
@@ -882,6 +993,7 @@ const server = new McpServer(
 }
 
 const n = z.number().finite();
+const observe = z.literal("compact").optional().describe("Return current visible controls and refs in this call. Prefer this over a separate read or screenshot.");
 const tabIdParam = z.number().int().positive().describe("Opaque tab ID from the current tabs_context_mcp result. List tabs again after a controller restart.");
 
 server.tool(
@@ -900,15 +1012,16 @@ server.tool(
 
 server.tool(
   "navigate",
-  "Navigate a tab to a URL (protocol optional, defaults to https), or pass \"back\"/\"forward\" for history. Waits for the page to load.",
-  { url: z.string().describe('URL, or "back"/"forward".'), tabId: tabIdParam },
+  'Open URL in the exact tab, or navigate back/forward. Prefer observe:"compact" for controls at DOM readiness without waiting for media.',
+  { url: z.string().describe('URL, or "back"/"forward".'), tabId: tabIdParam, observe },
   (a, extra) => callTool("navigate", a, extra),
 );
 
 server.tool(
   "computer",
-  "Mouse/keyboard/screenshot control of a tab. Prefer find + read_page (structured, cheap) to locate elements; only screenshot when you need to see pixels. Click at the center of the target. Coordinates are viewport pixels from a screenshot.",
+  'Click via left_click, type, key or scroll in the exact tab. Prefer a ref with observe:"compact". Wait for specific changes with browser_locate. Use screenshots only for pixels.',
   {
+    observe,
     action: z.enum(["left_click", "right_click", "double_click", "triple_click", "type", "screenshot", "wait", "scroll", "key", "left_click_drag", "zoom", "scroll_to", "hover"]).describe("The action to perform."),
     tabId: tabIdParam,
     coordinate: z.array(n).min(2).max(2).optional().describe("(x, y) target. For left_click_drag this is the end point."),
@@ -935,8 +1048,8 @@ server.tool(
 
 server.tool(
   "form_input",
-  "Set the value of a form field by its ref (from find/read_page). Booleans toggle checkboxes; strings fill text inputs and select options.",
-  { ref: z.string().describe("Element ref."), value: z.union([z.string(), z.boolean(), z.number()]).describe("Value to set."), tabId: tabIdParam },
+  'Fill a field, select an option or toggle a checkbox by its ref. Prefer observe:"compact" to include the resulting controls.',
+  { observe, ref: z.string().describe("Element ref."), value: z.union([z.string(), z.boolean(), z.number()]).describe("Value to set."), tabId: tabIdParam },
   (a, extra) => callTool("form_input", a, extra),
 );
 
@@ -950,13 +1063,13 @@ server.tool(
 
 server.tool(
   "read_page",
-  "Accessibility-tree view of the page with element refs. Use filter:\"interactive\" for just buttons/links/inputs. Output is capped; narrow with depth or ref_id if it truncates.",
+  'Accessibility snapshot with refs. Prefer filter:"compact" for viewport controls, headings and status. Use interactive for all controls or all for the full tree. Narrow with depth or ref_id.',
   {
     tabId: tabIdParam,
-    filter: z.enum(["interactive", "all"]).optional().describe('"interactive" or "all" (default).'),
-    depth: n.int().min(0).max(100).optional().describe("Max tree depth (default 15)."),
+    filter: z.enum(["interactive", "all", "compact"]).optional().describe('Defaults to "all".'),
+    depth: n.int().min(0).max(100).optional().describe("Max depth (compact 64, otherwise 15)."),
     ref_id: z.string().optional().describe("Read only this element's subtree."),
-    max_chars: n.int().min(1).max(100000).optional().describe("Output cap (default 50000)."),
+    max_chars: n.int().min(1).max(100000).optional().describe("Output cap (compact 4000, otherwise 50000)."),
   },
   { readOnlyHint: true, idempotentHint: true, destructiveHint: false },
   (a, extra) => callTool("read_page", a, extra),

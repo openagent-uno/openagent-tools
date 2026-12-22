@@ -44,10 +44,15 @@
       },
       {
         "classification": "mutating",
-        "description": "Navigate a tab to a URL (protocol optional, defaults to https), or pass \"back\"/\"forward\" for history. Waits for the page to load.",
+        "description": "Open URL in the exact tab, or navigate back/forward. Prefer observe:\"compact\" for controls at DOM readiness without waiting for media.",
         "input_schema": {
           "$schema": "http://json-schema.org/draft-07/schema#",
           "properties": {
+            "observe": {
+              "const": "compact",
+              "description": "Return current visible controls and refs in this call. Prefer this over a separate read or screenshot.",
+              "type": "string"
+            },
             "tabId": {
               "description": "Opaque tab ID from the current tabs_context_mcp result. List tabs again after a controller restart.",
               "exclusiveMinimum": 0,
@@ -69,7 +74,7 @@
       },
       {
         "classification": "mutating",
-        "description": "Mouse/keyboard/screenshot control of a tab. Prefer find + read_page (structured, cheap) to locate elements; only screenshot when you need to see pixels. Click at the center of the target. Coordinates are viewport pixels from a screenshot.",
+        "description": "Click via left_click, type, key or scroll in the exact tab. Prefer a ref with observe:\"compact\". Wait for specific changes with browser_locate. Use screenshots only for pixels.",
         "input_schema": {
           "$schema": "http://json-schema.org/draft-07/schema#",
           "properties": {
@@ -109,6 +114,11 @@
             },
             "modifiers": {
               "description": "Modifier keys, e.g. \"ctrl\", \"cmd+shift\".",
+              "type": "string"
+            },
+            "observe": {
+              "const": "compact",
+              "description": "Return current visible controls and refs in this call. Prefer this over a separate read or screenshot.",
               "type": "string"
             },
             "ref": {
@@ -202,10 +212,15 @@
       },
       {
         "classification": "mutating",
-        "description": "Set the value of a form field by its ref (from find/read_page). Booleans toggle checkboxes; strings fill text inputs and select options.",
+        "description": "Fill a field, select an option or toggle a checkbox by its ref. Prefer observe:\"compact\" to include the resulting controls.",
         "input_schema": {
           "$schema": "http://json-schema.org/draft-07/schema#",
           "properties": {
+            "observe": {
+              "const": "compact",
+              "description": "Return current visible controls and refs in this call. Prefer this over a separate read or screenshot.",
+              "type": "string"
+            },
             "ref": {
               "description": "Element ref.",
               "type": "string"
@@ -256,26 +271,27 @@
       },
       {
         "classification": "read_only",
-        "description": "Accessibility-tree view of the page with element refs. Use filter:\"interactive\" for just buttons/links/inputs. Output is capped; narrow with depth or ref_id if it truncates.",
+        "description": "Accessibility snapshot with refs. Prefer filter:\"compact\" for viewport controls, headings and status. Use interactive for all controls or all for the full tree. Narrow with depth or ref_id.",
         "input_schema": {
           "$schema": "http://json-schema.org/draft-07/schema#",
           "properties": {
             "depth": {
-              "description": "Max tree depth (default 15).",
+              "description": "Max depth (compact 64, otherwise 15).",
               "maximum": 100,
               "minimum": 0,
               "type": "integer"
             },
             "filter": {
-              "description": "\"interactive\" or \"all\" (default).",
+              "description": "Defaults to \"all\".",
               "enum": [
                 "interactive",
-                "all"
+                "all",
+                "compact"
               ],
               "type": "string"
             },
             "max_chars": {
-              "description": "Output cap (default 50000).",
+              "description": "Output cap (compact 4000, otherwise 50000).",
               "maximum": 100000,
               "minimum": 1,
               "type": "integer"
@@ -668,7 +684,7 @@
       },
       {
         "classification": "mutating",
-        "description": "Act on exactly one current element ref or locator, with bounded readiness waits. Pins the actual element and document; no mutation replay after cancellation or uncertain execution.",
+        "description": "Click, fill, press, select or hover on one exact ref or locator with bounded waits. Pins the actual element and document; no mutation replay after cancellation or uncertain execution.",
         "input_schema": {
           "$schema": "http://json-schema.org/draft-07/schema#",
           "properties": {
@@ -1030,7 +1046,7 @@
         "name": "browser_permissions"
       }
     ],
-    "version": "3.0.0"
+    "version": "3.1.0"
   },
   "computer-control": {
     "id": "computer-control",

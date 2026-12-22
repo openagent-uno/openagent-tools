@@ -79,7 +79,7 @@ def test_native_accessibility_tools_have_explicit_target_and_mutation_contracts(
 
 def test_advanced_sidecar_catalog_preserves_argument_classification():
     browser = {tool.name: tool for tool in AGENT_IN_CHROME_MANIFEST.tools}
-    assert AGENT_IN_CHROME_MANIFEST.version == "3.0.0"
+    assert AGENT_IN_CHROME_MANIFEST.version == "3.1.0"
     assert browser["browser_control"].classification_for({"action": "inventory"}).value == "read_only"
     assert browser["browser_control"].classification_for({"action": "request_takeover"}).value == "mutating"
     assert browser["browser_downloads"].classification_for({"action": "read"}).value == "read_only"
@@ -183,3 +183,17 @@ async def test_actual_mcp_sdk_catalog_matches_advertised_snapshot_exactly(name):
         assert contract_payload(adapter.manifest) == contract_payload(expected)
     finally:
         await adapter.close()
+
+
+def test_browser_observations_keep_action_effects_and_exact_targets():
+    from openagent_device_tools.sidecars import FALLBACK_MANIFESTS
+
+    for manifest in (AGENT_IN_CHROME_MANIFEST, FALLBACK_MANIFESTS[1]):
+        for name in ("navigate", "computer", "form_input"):
+            tool = manifest.tool(name)
+            assert tool.classification_for({"observe": "compact"}).value == "mutating"
+            assert "tabId" in tool.input_schema["required"]
+            assert "observe" not in tool.input_schema["required"]
+            assert "compact" in str(tool.input_schema["properties"]["observe"])
+        assert manifest.tool("read_page").classification_for({"filter": "compact"}).value == "read_only"
+    assert "compact" in AGENT_IN_CHROME_MANIFEST.tool("read_page").input_schema["properties"]["filter"]["enum"]

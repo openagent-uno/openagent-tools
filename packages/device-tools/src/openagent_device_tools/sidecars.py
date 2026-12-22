@@ -160,7 +160,7 @@ def _chrome_tool(
 _TAB_ID = {"type": "number", "description": "Tab ID from tabs_context_mcp"}
 AGENT_IN_CHROME_MANIFEST = ServerManifest(
     name="agent-in-chrome",
-    version="2.0.0",
+    version="3.1.0",
     instructions=(
         "Control OpenAgent's dedicated Chromium profile on the current client. Call "
         "tabs_context_mcp before tab-specific tools. This is not the server's browser."
@@ -176,15 +176,16 @@ AGENT_IN_CHROME_MANIFEST = ServerManifest(
         _chrome_tool("tabs_create_mcp", "Open a blank tab.", {}, mutating=True),
         _chrome_tool(
             "navigate",
-            "Navigate a tab to a URL or through history.",
-            {"url": {"type": "string"}, "tabId": _TAB_ID},
+            "Open URL or navigate history. Use observe=compact to include controls.",
+            {"url": {"type": "string"}, "tabId": _TAB_ID, "observe": {"const": "compact"}},
             ["url", "tabId"],
             mutating=True,
         ),
         _chrome_tool(
             "computer",
-            "Mouse, keyboard and screenshot control for a browser tab.",
+            "Click via left_click, press keys or scroll without activating the tab. Use observe=compact for controls.",
             {
+                "observe": {"const": "compact"},
                 "action": {"type": "string"},
                 "tabId": _TAB_ID,
                 "coordinate": {"type": "array"},
@@ -202,15 +203,15 @@ AGENT_IN_CHROME_MANIFEST = ServerManifest(
         ),
         _chrome_tool(
             "form_input",
-            "Set a form field by ref.",
-            {"ref": {"type": "string"}, "value": {}, "tabId": _TAB_ID},
+            "Fill a form field by ref. Use observe=compact for updated controls.",
+            {"ref": {"type": "string"}, "value": {}, "tabId": _TAB_ID, "observe": {"const": "compact"}},
             ["ref", "value", "tabId"],
             mutating=True,
         ),
         _chrome_tool("get_page_text", "Extract readable page text.", {"tabId": _TAB_ID}, ["tabId"]),
         _chrome_tool(
             "read_page",
-            "Read the accessibility tree with element refs.",
+            "Accessibility snapshot with refs. Use filter=compact for visible controls.",
             {
                 "tabId": _TAB_ID,
                 "filter": {"type": "string"},

@@ -394,3 +394,115 @@ test('real Chromium element coordinates reject an intercepted or disabled target
   await evaluate(session, 'document.querySelector("div").remove();document.querySelector("button").disabled=true');
   assert.equal(await evaluate(session, `window.__openagentChrome.getRefCoordinates(${JSON.stringify(ref)})`), null);
 });
+
+test('compact views bound work, retain full refs and never read field values', { skip: !binary }, async (t) => {
+  const { tab, evaluate } = await browserFixture(t);
+  const session = await tab('<h2>Catalog</h2><input aria-label="Account" type="password" value="sensitive">' +
+    '<input aria-label="Toggle" type="checkbox" checked><div id="nested"></div>' +
+    '<input aria-label="Contact" value="private"><a href="/detail?code=secret">Detail</a>' +
+    '<label>Text<textarea>private</textarea></label><div role="status"><span contenteditable="true">secret</span></div>' +
+    '<label>Pick<select><option>private</option></select></label><div aria-hidden="true"><button>Hidden</button></div>' +
+    '<button style="display:none">Hidden</button><button style="position:absolute;top:8000px">Far away</button>');
+  const run = text => evaluate(session, text);
+  await run("document.getElementById('nested').attachShadow({mode:'open'}).innerHTML='<button>Shadow action</button>'");
+  const compact = await run('window.__openagentChrome.generateAccessibilityTree({filter:"compact"})');
+  assert.match(compact, /heading "Catalog"/);
+  assert.match(compact, /Toggle" checked=true/);
+  assert.match(compact, /Shadow action/);
+  assert.doesNotMatch(compact, /private|sensitive|secret|Far away|Hidden/);
+  const normal = await run('window.__openagentChrome.generateAccessibilityTree()');
+  assert.doesNotMatch(normal, /sensitive/);
+  assert.match(normal, /Far away/);
+  const uncut = await run('window.__openagentChrome.generateAccessibilityTree({filter:"compact",max_chars:65})');
+  assert.match(uncut, /truncated/);
+  assert.doesNotMatch(uncut, /\[[^\]]*$/);
+  await run("document.body.innerHTML='<button>Many matches</button>'.repeat(2000)");
+  const result = await run('(() => {const a=window.__openagentChrome; const n=Object.keys(a.elementMap).length; return [a.findElements("Many matches").length, Object.keys(a.elementMap).length-n]})()');
+  assert.deepEqual(result, [20, 20], 'only returned matches retain element references');
+});
+
+test('one observation per action on a background tab preserves focus and never replays input', { skip: !binary }, async (t) => {
+  const { profile, port } = await browserFixture(t);
+  const client = await supervisedBrowserMcp(profile, port);
+  t.after(() => client.close());
+  const call = (name, args) => client.callTool({ name, arguments: args });
+  const primary = JSON.parse((await call('tabs_context_mcp', {})).content[0].text.split('\n\n')[0]).availableTabs[0].tabId;
+  const tabId = Number((await call('tabs_create_mcp', {})).content[0].text.match(/Tab ID: (\d+)/)[1]);
+  const script = async (text, id=tabId) => (await call('javascript_tool', { tabId:id, action:'javascript_exec', text })).content[0].text;
+  const active = await script('document.visibilityState',primary);
+  assert.match(active, /visible/);
+  const fixture = '<h1>Search</h1><input aria-label="Input" type="password" oninput="document.querySelector(\'h1\').textContent=\'Ready\'">' +
+    '<button onclick="this.textContent=\'Submitted\'; window.count=(window.count||0)+1">Submit</button>' +
+    '<a href="/?code=private">More</a>' + '<div><a href="/long/details/12345">More details</a></div>'.repeat(500);
+  await script('document.body.innerHTML='+JSON.stringify(fixture));
+  const read = async (filter) => (await call('read_page', { tabId, filter })).content[0].text;
+  const before = await read('all');
+  const controls = await read('compact');
+  const field = controls.match(/textbox "Input".*?\[(ref_\w+)\]/)[1];
+  const submit = controls.match(/button "Submit" \[(ref_\w+)\]/)[1];
+  assert.ok(controls.length < before.length / 5);
+  const action = async (name, args) => {
+    const value = await call(name, { tabId, observe:'compact', ...args });
+    assert.ok(!value.isError, JSON.stringify(value));
+    assert.deepEqual(value.content.map(c=>c.type), ['text']);
+    assert.doesNotMatch(value.content[0].text, /private|sensitive/);
+    return value.content[0].text;
+  };
+  const entered = await action('form_input', { ref:field, value:'sensitive' });
+  assert.match(entered, /Ready/);
+  const start = Date.now();
+  const clicked = await action('computer', { action:'left_click', ref:submit });
+  assert.match(clicked, /Submitted/);
+  assert.match(await script('window.count'), /1/);
+  const scrolled = await action('computer', {action:'scroll', coordinate:[80,85], scroll_amount:3});
+  assert.match(scrolled, /Viewport .*y=300\//);
+  const elapsed = Date.now() - start;
+  t.diagnostic('Background click, count read and scroll with observations in ' + elapsed + ' ms');
+  assert.ok(elapsed < 3000, 'does not block on hidden compositor input');
+  const captured = await call('computer', { tabId, action:'screenshot' });
+  assert.equal(captured.content[1]?.type, 'image', captured.content[0].text);
+  assert.equal(await script('document.visibilityState', primary), active);
+  t.diagnostic('Viewport / full view bytes: ' + Buffer.byteLength(controls) + ' / ' + Buffer.byteLength(before));
+  await script('window.__openagentChrome.generateAccessibilityTree=()=>{throw new Error("read failed")};window.scrollTo(0,0)');
+  const failedRead = await action('computer', { action:'left_click', ref:submit });
+  assert.match(failedRead, /Observation unavailable.*Do not repeat/);
+  assert.match(await script('window.count'), /2/);
+  const invalid = await call('computer', { tabId, observe:'compact', action:'left_click', ref:'unknown' });
+  assert.equal(invalid.isError, true);
+  assert.match(await script('window.count'), /2/);
+  const stale = await call('computer', { tabId, action:'left_click', ref:'unknown', coordinate:[80,85] });
+  assert.equal(stale.isError, true);
+  await script('window.count=0;document.body.innerHTML=' + JSON.stringify(
+    '<button onmousemove="this.replaceWith(this.cloneNode(true))" onclick="window.count++">Moving</button>'
+  ), primary);
+  const tree = await call('read_page', { tabId:primary, filter:'compact' });
+  const changing = tree.content[0].text.match(/Moving" \[(ref_\w+)\]/)[1];
+  const hover = await call('computer', { tabId:primary, action:'left_click', ref:changing, observe:'compact' });
+  assert.equal(hover.isError, true);
+  assert.match(hover.content[0].text, /changed during hover/);
+  assert.equal(await script('window.count',primary), '0');
+});
+
+test('compact navigation observes the committed DOM before media finishes, including history', { skip: !binary }, async (t) => {
+  const { profile, port } = await browserFixture(t);
+  const server = createServer((request, response) => {
+    if (request.url === '/pending') return;
+    response.setHeader('content-type', 'text/html');
+    response.end('<h1>Loaded</h1><img src="/pending"><button>Action</button><div id="next"></div>');
+  });
+  server.listen(0,'127.0.0.1');
+  await once(server, 'listening');
+  t.after(async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); });
+  const client = await supervisedBrowserMcp(profile, port);
+  t.after(() => client.close());
+  const tabId = Number((await client.callTool({ name:'tabs_create_mcp', arguments:{} })).content[0].text.match(/Tab ID: (\d+)/)[1]);
+  const target = 'http://127.0.0.1:' + server.address().port + '/?token=redacted';
+  for (const url of [target, target+'#next', 'back']) {
+    const start = Date.now();
+    const result = await client.callTool({ name:'navigate', arguments:{ tabId, url, observe:'compact' }});
+    assert.ok(!result.isError, JSON.stringify(result));
+    assert.match(result.content[0].text, /button "Action"/);
+    assert.doesNotMatch(result.content[0].text, /redacted/);
+    assert.ok(Date.now()-start < 3000, 'does not await load or a same-document timeout');
+  }
+});

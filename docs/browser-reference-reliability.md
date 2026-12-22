@@ -1,5 +1,32 @@
 # Browser reference and transport reliability
 
+## Compact observations in device-tools `1.0.0b26`
+
+The [sidecar guide](../sidecars/agent-in-chrome/README.md#compact-observations)
+describes the optional snapshot and action parameters. Clients discover
+support in the tool schema. Existing read modes and explicit pixel capture
+remain available. Compact views omit field values, link targets and image
+sources. Visible text can still contain private data. Input receipts omit
+typed text and password fields omit their values in all tree modes.
+
+Navigation observes the committed main document once its DOM is ready.
+History and fragment moves can finish without a load event. Observation
+after dispatch has a separate two-second deadline. It only retries reads
+during a document transition. An unavailable observation leaves the dispatch
+receipt intact. A hover that moves or replaces a referenced target cancels
+the click before the press. A hidden tab takes direct pointer input and
+scrolls via its DOM without activating a different tab.
+
+Run `node --test browser-reliability.test.mjs` in the sidecar host with its
+locked dependencies and a Chromium binary. The isolated browser fixture
+checks background focus, one click despite a failed observation, changed
+targets, stale refs, hidden fields, hash/history transitions and a page
+whose image never finishes. It reports snapshot bytes on 500 links and
+elapsed time for a click, count read and scroll. These are local fixture
+measurements, not a site latency guarantee.
+
+## Earlier reliability work
+
 Device-tools `1.0.0b20` packages the supervised-profile and stale-tab fixes
 along with [context-bound permission revocation](browser-advanced.md#human-control-and-permissions).
 The installed wheel's browser code is qualified on Linux with an isolated

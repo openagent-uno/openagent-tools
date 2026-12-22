@@ -12,7 +12,7 @@
 
 export const PAGE_SCRIPT = String.raw`
 (function () {
-  if (window.__openagentChromeLoaded) return;
+  if (window.__openagentChrome?.version === 2) return;
   window.__openagentChromeLoaded = true;
 
   let refCounter = 0;
@@ -24,11 +24,14 @@ export const PAGE_SCRIPT = String.raw`
   const elementMap = Object.create(null);
   const reverseMap = new WeakMap();
 
+  // WeakRef frees nodes but not their keys in a long-lived SPA.
+  const retired = new FinalizationRegistry(function (ref) { delete elementMap[ref]; });
   function getOrAssignRef(el) {
     const existing = reverseMap.get(el);
     if (existing && elementMap[existing] && elementMap[existing].deref() === el) return existing;
     const ref = "ref_" + refScope + "_" + (++refCounter);
     elementMap[ref] = new WeakRef(el);
+    retired.register(el, ref);
     reverseMap.set(el, ref);
     return ref;
   }
@@ -69,34 +72,35 @@ export const PAGE_SCRIPT = String.raw`
     return TAG_TO_ROLE[tag] || null;
   }
 
-  function getAccessibleName(el) {
+  function getAccessibleName(el, compact = false) {
+    function labelText(node) {
+      if (!node) return "";
+      if (compact && (node.isContentEditable || node.matches("select,textarea") ||
+          node.querySelector("textarea,select,[contenteditable]"))) return "";
+      return node.textContent?.trim() || "";
+    }
     const ariaLabel = el.getAttribute("aria-label");
     if (ariaLabel) return ariaLabel.trim();
 
     const labelledBy = el.getAttribute("aria-labelledby");
     if (labelledBy) {
       const names = labelledBy.split(/\s+/)
-        .map(function (id) { const n = document.getElementById(id); return n && n.textContent ? n.textContent.trim() : null; })
+        .map(function (id) { return labelText(document.getElementById(id)); })
         .filter(Boolean);
       if (names.length) return names.join(" ");
     }
 
-    if (el.placeholder) return el.placeholder.trim();
-    if (el.title) return el.title.trim();
-    if (el.alt) return el.alt.trim();
+    if (typeof el.placeholder === 'string' && el.placeholder) return el.placeholder.trim();
+    if (typeof el.title === 'string' && el.title) return el.title.trim();
+    if (typeof el.alt === 'string' && el.alt) return el.alt.trim();
 
-    if (el.id) {
-      const label = document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
-      if (label) return label.textContent.trim();
-    }
-    if (el.closest("label")) {
-      const labelText = el.closest("label").textContent.trim();
-      if (labelText) return labelText;
-    }
+    // Avoid a full document selector query on every node with an ID.
+    const label = labelText(el.labels?.[0] || el.closest("label"));
+    if (label) return label;
 
     const tag = el.tagName.toLowerCase();
     if (["a","button","h1","h2","h3","h4","h5","h6","li","summary","label","th","td","span"].includes(tag)) {
-      const text = el.textContent ? el.textContent.trim() : "";
+      const text = labelText(el);
       if (text && text.length < 200) return text;
     }
     return "";
@@ -120,11 +124,41 @@ export const PAGE_SCRIPT = String.raw`
     return true;
   }
 
+  // Compact observations never serialize field values, option lists, URLs or
+  // image sources. Only actionable nodes need a document-scoped handle.
+  function compactRow(el, tag, role, interactive, scoped) {
+    if (!interactive && !["heading","dialog","alert","status","alertdialog"].includes(role)) return "";
+    if (!isVisible(el)) return "";
+    const rect = el.getBoundingClientRect();
+    if (!rect.width || !rect.height) return "";
+    if (!scoped && (rect.bottom <= 0 || rect.top >= innerHeight || rect.right <= 0 || rect.left >= innerWidth)) return "";
+    let name = getAccessibleName(el, true);
+    if (!name && !el.isContentEditable && !el.querySelector("textarea,select,[contenteditable]") && !["textarea","input","select","dialog"].includes(tag) &&
+        ["status","alert","button","link","tab","menuitem","heading"].includes(role)) {
+      name = el.innerText || "";
+    }
+    const label = String(name).replace(/\s+/g," ").trim().slice(0,100);
+    let line = (role || tag).replace(/\s+/g, " ").slice(0,40);
+    if (label) line += " " + JSON.stringify(label);
+    if (!interactive) return line;
+    if (el.disabled || el.matches(":disabled") || el.getAttribute("aria-disabled") === "true") line += " disabled";
+    if (el.readOnly) line += " readonly";
+    if (el === el.getRootNode().activeElement) line += " focused";
+    if (tag === "input" && ["radio", "checkbox"].includes(el.type)) line += " checked=" + el.checked;
+    if (tag === "input" && el.type === "password") line += " password";
+    for (const key of ["checked","expanded","selected","pressed","invalid"]) {
+      const state = el.getAttribute("aria-" + key);
+      if (state === "true" || state === "false" || state === "mixed") line += " " + key + "=" + state;
+    }
+    return line + " [" + getOrAssignRef(el) + "]";
+  }
+
   function generateAccessibilityTree(options) {
     options = options || {};
     const filter = options.filter || "all";
-    const maxDepth = options.depth ?? 15;
-    const maxChars = options.max_chars || 50000;
+    const compact = filter === "compact";
+    const maxDepth = options.depth ?? (compact ? 64 : 15);
+    const maxChars = options.max_chars || (compact ? 4000 : 50000);
     const startRefId = options.ref_id || null;
 
     let output = "";
@@ -134,7 +168,8 @@ export const PAGE_SCRIPT = String.raw`
     function append(text) {
       if (truncated) return false;
       if (charCount + text.length > maxChars) {
-        output += text.substring(0, maxChars - charCount);
+        // Avoid exposing a partial reference as if it were usable.
+        if (!compact) output += text.substring(0, maxChars - charCount);
         output += "\n... (truncated)";
         truncated = true;
         return false;
@@ -153,18 +188,17 @@ export const PAGE_SCRIPT = String.raw`
       if (["script","style","noscript","template"].includes(tag)) return;
 
       const role = getRole(el);
-      const name = getAccessibleName(el);
       const interactive = isInteractive(el);
-      const visible = isVisible(el);
-
-      const isContainer = el.children.length > 0;
-      if (filter === "interactive" && !interactive && !isContainer) return;
-
-      const shouldShow =
-        (filter === "all" && (role || name)) ||
-        (filter === "interactive" && interactive);
-
-      if (shouldShow && visible) {
+      if (compact) {
+        if (el.inert || el.getAttribute("aria-hidden") === "true") return;
+        const row = compactRow(el, tag, role, interactive, startRefId);
+        if (row && !append(row + "\n")) return;
+        if (tag === "select" || tag === "textarea" || el.isContentEditable) return;
+      }
+      const show = !compact && (filter === "all" || interactive) && isVisible(el);
+      const name = show ? getAccessibleName(el) : "";
+      const shouldShow = show && (filter === "interactive" || role || name);
+      if (shouldShow) {
         const ref = getOrAssignRef(el);
         let line = indent;
         if (role) line += role;
@@ -172,7 +206,7 @@ export const PAGE_SCRIPT = String.raw`
         line += " [" + ref + "]";
         if (tag === "a" && el.href) line += ' href="' + el.href + '"';
         if (tag === "img" && el.src) line += ' src="' + el.src.substring(0, 100) + '"';
-        if (["input","textarea"].includes(tag) && el.value) line += ' value="' + el.value.substring(0, 100) + '"';
+        if (["input","textarea"].includes(tag) && el.type !== "password" && el.value) line += ' value="' + el.value.substring(0, 100) + '"';
         if (tag === "input") line += ' type="' + (el.type || "text") + '"';
         if (el.getAttribute("aria-expanded")) line += " expanded=" + el.getAttribute("aria-expanded");
         if (el.getAttribute("aria-checked")) line += " checked=" + el.getAttribute("aria-checked");
@@ -185,11 +219,17 @@ export const PAGE_SCRIPT = String.raw`
         if (!append(line + "\n")) return;
       }
 
-      const nextIndent = shouldShow && visible ? indent + "  " : indent;
+      const nextIndent = shouldShow ? indent + "  " : indent;
       if (el.shadowRoot) {
-        for (const child of el.shadowRoot.children) walk(child, depth + 1, nextIndent);
+        for (const child of el.shadowRoot.children) {
+          walk(child, depth + 1, nextIndent);
+          if (truncated) return;
+        }
       }
-      for (const child of el.children) walk(child, depth + 1, nextIndent);
+      for (const child of el.children) {
+        walk(child, depth + 1, nextIndent);
+        if (truncated) return;
+      }
     }
 
     let root = document.body;
@@ -199,6 +239,10 @@ export const PAGE_SCRIPT = String.raw`
       else return 'Error: ref_id "' + startRefId + '" not found or element was garbage collected.';
     }
     if (!root) return "";
+    if (compact && !startRefId) {
+      const extent = document.scrollingElement?.scrollHeight || innerHeight;
+      append("Viewport " + innerWidth + "x" + innerHeight + " y=" + Math.round(scrollY) + "/" + extent + "\n");
+    }
     walk(root, 0, "");
     return output;
   }
@@ -245,17 +289,14 @@ export const PAGE_SCRIPT = String.raw`
     if (!q) return [];
     const results = [];
 
-    function collectAll(root) {
-      const elements = [];
+    function* collectAll(root) {
       for (const el of root.querySelectorAll("*")) {
-        elements.push(el);
-        if (el.shadowRoot) elements.push.apply(elements, collectAll(el.shadowRoot));
+        yield el;
+        if (el.shadowRoot) yield* collectAll(el.shadowRoot);
       }
-      return elements;
     }
 
-    const all = collectAll(document);
-    for (const el of all) {
+    for (const el of collectAll(document)) {
       if (!isVisible(el)) continue;
       const tag = el.tagName.toLowerCase();
       if (["script","style","noscript","template"].includes(tag)) continue;
@@ -270,13 +311,10 @@ export const PAGE_SCRIPT = String.raw`
 
       const searchable = (role + " " + name + " " + text + " " + placeholder + " " + ariaLabel + " " + title + " " + type + " " + tag).toLowerCase();
       if (searchable.includes(q)) {
-        const ref = getOrAssignRef(el);
-        const rect = el.getBoundingClientRect();
         results.push({
-          ref: ref,
+          el: el,
           role: role || tag,
           name: name || text.substring(0, 80),
-          coordinates: [Math.round(rect.x + rect.width / 2), Math.round(rect.y + rect.height / 2)],
           score: (isInteractive(el) ? 4 : 0) + (name.toLowerCase() === q ? 2 : 0),
         });
         results.sort(function (a, b) { return b.score - a.score; });
@@ -284,8 +322,11 @@ export const PAGE_SCRIPT = String.raw`
       }
     }
     return results.map(function (result) {
-      const { score, ...value } = result;
-      return value;
+      // Resolve geometry and retain only the 20 matches the caller receives.
+      const { el, role, name } = result;
+      const rect = el.getBoundingClientRect();
+      return { ref: getOrAssignRef(el), role, name,
+        coordinates: [Math.round(rect.x + rect.width / 2), Math.round(rect.y + rect.height / 2)] };
     });
   }
 
@@ -359,7 +400,7 @@ export const PAGE_SCRIPT = String.raw`
 
     target.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
     target.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
-    return { success: true, value: target.value };
+    return { success: true };
   }
 
   function getRefCoordinates(refId) {
@@ -377,7 +418,32 @@ export const PAGE_SCRIPT = String.raw`
       hit = inner;
     }
     if (!hit || (hit !== el && !el.contains(hit))) return null;
-    return { x: x, y: y };
+    return { x, y, hidden: document.hidden };
+  }
+
+  // Chromium can wait indefinitely for compositor wheel acknowledgements in
+  // a hidden tab. Select one scroll path before dispatch, never retry a wheel.
+  function scrollBackground(x, y, dx, dy, modifiers) {
+    if (!document.hidden) return "wheel";
+    if (modifiers) return "modifiers";
+    let el = document.elementFromPoint(x, y);
+    if (!el) return "outside";
+    while (el.shadowRoot) {
+      const child = el.shadowRoot.elementFromPoint(x, y);
+      if (!child || child === el) break;
+      el = child;
+    }
+    while (el && el !== document.scrollingElement) {
+      const style = getComputedStyle(el);
+      const overflow = dy ? style.overflowY : style.overflowX;
+      const scrollable = dy ? el.scrollHeight > el.clientHeight : el.scrollWidth > el.clientWidth;
+      if (scrollable && ["scroll","auto","overlay"].includes(overflow)) break;
+      el = el.parentElement || el.getRootNode().host;
+    }
+    const scroller = el || document.scrollingElement;
+    if (!scroller) return "outside";
+    scroller.scrollBy({left: dx, top: dy, behavior: "instant"});
+    return "scrolled";
   }
 
   function scrollToRef(refId) {
@@ -388,11 +454,13 @@ export const PAGE_SCRIPT = String.raw`
   }
 
   window.__openagentChrome = {
+    version: 2,
     generateAccessibilityTree: generateAccessibilityTree,
     getPageText: getPageText,
     findElements: findElements,
     setFormValue: setFormValue,
     getRefCoordinates: getRefCoordinates,
+    scrollBackground: scrollBackground,
     scrollToRef: scrollToRef,
     resolveRef: resolveRef,
     elementMap: elementMap,
