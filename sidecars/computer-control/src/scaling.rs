@@ -99,9 +99,34 @@ pub fn api_region_to_logical(
     })
 }
 
+/// Translate a region from display coordinates to the pixels of a captured frame.
+pub fn region_in_frame(region: LogicalRegion, logical: (u32, u32), frame: (u32, u32)) -> LogicalRegion {
+    if logical == frame || logical.0 == 0 || logical.1 == 0 {
+        return region;
+    }
+    let sx = frame.0 as f64 / logical.0 as f64;
+    let sy = frame.1 as f64 / logical.1 as f64;
+    let edge = |value: u32, scale: f64| (value as f64 * scale).round() as u32;
+    let (x, y) = (edge(region.x, sx), edge(region.y, sy));
+    LogicalRegion {
+        x,
+        y,
+        w: edge(region.x + region.w, sx).saturating_sub(x).max(1),
+        h: edge(region.y + region.h, sy).saturating_sub(y).max(1),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn regions_scale_with_the_frame_density() {
+        let region = LogicalRegion { x: 10, y: 20, w: 30, h: 40 };
+        assert_eq!(region_in_frame(region, (100, 100), (100, 100)), region);
+        assert_eq!(region_in_frame(region, (100, 100), (200, 200)), LogicalRegion { x: 20, y: 40, w: 60, h: 80 });
+        assert_eq!(region_in_frame(region, (100, 100), (150, 150)), LogicalRegion { x: 15, y: 30, w: 45, h: 60 });
+    }
 
     #[test]
     fn small_image_no_scaling() {

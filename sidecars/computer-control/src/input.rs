@@ -5,8 +5,9 @@ use anyhow::{anyhow, Context, Result};
 use enigo::{Axis, Button, Coordinate, Direction, Enigo, Keyboard, Mouse, Settings};
 
 #[cfg(target_os = "macos")]
-pub const MAC_ACCESSIBILITY_HINT: &str =
-    "macOS Accessibility permission required. A system prompt was requested — open System Settings → Privacy & Security → Accessibility, enable 'openagent-computer-control' (or add it via '+' at /usr/local/bin/openagent-computer-control or ~/.local/bin/openagent-computer-control), then retry.";
+fn accessibility_hint() -> anyhow::Error {
+    anyhow!(crate::permission::hint(crate::permission::Grant::Accessibility))
+}
 
 #[cfg(target_os = "macos")]
 fn is_accessibility_error(e: &anyhow::Error) -> bool {
@@ -91,12 +92,12 @@ impl InputController {
         // Trigger the TCC prompt FIRST on macOS. If permission is
         // missing, this both surfaces a user-visible dialog and
         // registers the binary in System Settings; the caller then
-        // sees a clean MAC_ACCESSIBILITY_HINT error without enigo
+        // sees a clean permission error without enigo
         // ever being touched.
         #[cfg(target_os = "macos")]
         {
             if !request_accessibility() {
-                return Err(anyhow!(MAC_ACCESSIBILITY_HINT));
+                return Err(accessibility_hint());
             }
         }
 
@@ -106,13 +107,13 @@ impl InputController {
             Err(e) => {
                 #[cfg(target_os = "macos")]
                 if matches!(e, enigo::NewConError::NoPermission) {
-                    return Err(anyhow!(MAC_ACCESSIBILITY_HINT));
+                    return Err(accessibility_hint());
                 }
                 // Fallback: string heuristic for any other permission-related error message
                 let err: anyhow::Error = e.into();
                 #[cfg(target_os = "macos")]
                 if is_accessibility_error(&err) {
-                    return Err(anyhow!(MAC_ACCESSIBILITY_HINT));
+                    return Err(accessibility_hint());
                 }
                 return Err(err.context("enigo init failed"));
             }
@@ -138,20 +139,12 @@ impl InputController {
     }
 
     pub fn key_chord(&mut self, spec: &str) -> Result<()> {
-        let keys = keys::parse(spec).map_err(|e| anyhow!(e))?;
-        if keys.is_empty() {
-            return Err(anyhow!("empty key spec"));
-        }
-        // Press in order, release in reverse order.
-        for k in &keys {
-            self.enigo.key(*k, Direction::Press).context("key press")?;
-        }
-        for k in keys.iter().rev() {
-            self.enigo
-                .key(*k, Direction::Release)
-                .context("key release")?;
-        }
-        Ok(())
+        // The whole chord is resolved first: an unknown key sends nothing.
+        let refused = |error: String| anyhow!("invalid_key: {error}; nothing was sent");
+        let keys = keys::parse(spec).map_err(refused)?;
+        #[cfg(target_os = "macos")]
+        let keys = keys::on_layout(&keys, &crate::native::keyboard_layout()).map_err(refused)?;
+        press_chord(&keys, |key, direction| Ok(self.enigo.key(key, direction)?))
     }
 
     pub fn mouse_move(&mut self, x: i32, y: i32) -> Result<()> {
@@ -161,6 +154,8 @@ impl InputController {
         Ok(())
     }
 
+    /// macOS reads the pointer without this controller and its permission.
+    #[cfg(not(target_os = "macos"))]
     pub fn cursor_position(&self) -> Result<(i32, i32)> {
         self.enigo.location().context("enigo.location")
     }
@@ -204,31 +199,137 @@ impl InputController {
         Ok(())
     }
 
-    pub fn left_click_drag(&mut self, to: (i32, i32)) -> Result<()> {
-        self.enigo
-            .button(Button::Left, Direction::Press)
-            .context("drag press")?;
-        self.mouse_move(to.0, to.1)?;
-        self.enigo
-            .button(Button::Left, Direction::Release)
-            .context("drag release")?;
-        Ok(())
+    /// Drag from a point, or from where the pointer is, with the moves in between
+    /// that sliders, selections and drop targets wait for.
+    pub fn left_click_drag(&mut self, from: Option<(i32, i32)>, to: (i32, i32)) -> Result<()> {
+        let start = match from {
+            Some(from) => {
+                self.mouse_move(from.0, from.1)?;
+                from
+            }
+            None => self.enigo.location().context("drag start")?,
+        };
+        drag_along(&drag_path(start, to), |step| match step {
+            DragStep::Press => self.enigo.button(Button::Left, Direction::Press).context("drag press"),
+            DragStep::Move(x, y) => {
+                std::thread::sleep(std::time::Duration::from_millis(8));
+                self.mouse_move(x, y)
+            }
+            DragStep::Release => self.enigo.button(Button::Left, Direction::Release).context("drag release"),
+        })
     }
 
-    /// Scroll with direction ("up"|"down"|"left"|"right") and optional amount (pixels).
-    /// Default amount: 300 (matches TS behavior).
-    pub fn scroll(&mut self, at: (i32, i32), direction: &str, amount: Option<u32>) -> Result<()> {
+    /// Scroll by a distance in pixels (default 300).
+    pub fn scroll(&mut self, at: (i32, i32), direction: &str, pixels: Option<u32>) -> Result<Scrolled> {
+        let direction = ScrollDirection::parse(direction)?;
+        let pixels = scroll_pixels(pixels)?;
         self.mouse_move(at.0, at.1)?;
-        let amt = amount.unwrap_or(300) as i32;
-        match direction.to_ascii_lowercase().as_str() {
-            "up" => self.enigo.scroll(-amt, Axis::Vertical)?,
-            "down" => self.enigo.scroll(amt, Axis::Vertical)?,
-            "left" => self.enigo.scroll(-amt, Axis::Horizontal)?,
-            "right" => self.enigo.scroll(amt, Axis::Horizontal)?,
-            other => return Err(anyhow!("invalid scroll direction: {other}")),
+        #[cfg(target_os = "macos")]
+        {
+            let (dx, dy) = direction.delta(pixels as i32);
+            crate::native::global_scroll(dx, dy)?;
+            Ok(Scrolled { pixels, wheel_steps: None })
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            // These systems accept whole wheel steps only.
+            let steps = wheel_steps(pixels);
+            self.wheel(direction, steps)?;
+            Ok(Scrolled { pixels, wheel_steps: Some(steps) })
+        }
+    }
+
+    /// Scroll by whole wheel steps, the unit of the desktop stdio `amount` argument.
+    pub fn scroll_steps(&mut self, at: (i32, i32), direction: &str, steps: u32) -> Result<()> {
+        let direction = ScrollDirection::parse(direction)?;
+        self.mouse_move(at.0, at.1)?;
+        self.wheel(direction, steps)
+    }
+
+    fn wheel(&mut self, direction: ScrollDirection, steps: u32) -> Result<()> {
+        let (dx, dy) = direction.delta(steps as i32);
+        if dy != 0 {
+            self.enigo.scroll(dy, Axis::Vertical)?;
+        } else {
+            self.enigo.scroll(dx, Axis::Horizontal)?;
         }
         Ok(())
     }
+}
+
+/// Press in order and release in reverse. A failed press releases what is
+/// already down, otherwise a modifier stays held for the person at the machine.
+fn press_chord<K: Copy>(keys: &[K], mut send: impl FnMut(K, Direction) -> Result<()>) -> Result<()> {
+    let mut pressed = Vec::with_capacity(keys.len());
+    let mut failure = None;
+    for key in keys {
+        if let Err(error) = send(*key, Direction::Press) {
+            failure = Some(error.context("key press"));
+            break;
+        }
+        pressed.push(*key);
+    }
+    for key in pressed.into_iter().rev() {
+        if let Err(error) = send(key, Direction::Release) {
+            failure.get_or_insert(error.context("key release"));
+        }
+    }
+    failure.map_or(Ok(()), Err)
+}
+
+pub const DEFAULT_SCROLL_PIXELS: u32 = 300;
+pub const MAX_SCROLL_PIXELS: u32 = 10_000;
+/// Distance most applications move for one wheel step.
+#[cfg(any(not(target_os = "macos"), test))]
+const PIXELS_PER_WHEEL_STEP: u32 = 100;
+
+/// What a pixel scroll became on this system.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Scrolled {
+    pub pixels: u32,
+    pub wheel_steps: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScrollDirection {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+impl ScrollDirection {
+    pub fn parse(text: &str) -> Result<Self> {
+        match text.to_ascii_lowercase().as_str() {
+            "up" => Ok(Self::Up),
+            "down" => Ok(Self::Down),
+            "left" => Ok(Self::Left),
+            "right" => Ok(Self::Right),
+            other => Err(anyhow!("invalid_scroll: direction must be up, down, left or right, not '{other}'")),
+        }
+    }
+    /// Horizontal and vertical movement; down and right are positive.
+    pub fn delta(self, amount: i32) -> (i32, i32) {
+        match self {
+            Self::Up => (0, -amount),
+            Self::Down => (0, amount),
+            Self::Left => (-amount, 0),
+            Self::Right => (amount, 0),
+        }
+    }
+}
+
+pub fn scroll_pixels(requested: Option<u32>) -> Result<u32> {
+    let pixels = requested.unwrap_or(DEFAULT_SCROLL_PIXELS);
+    if !(1..=MAX_SCROLL_PIXELS).contains(&pixels) {
+        return Err(anyhow!("invalid_scroll: the distance is in pixels, from 1 to {MAX_SCROLL_PIXELS}; nothing was scrolled"));
+    }
+    Ok(pixels)
+}
+
+#[cfg(any(not(target_os = "macos"), test))]
+fn wheel_steps(pixels: u32) -> u32 {
+    ((pixels + PIXELS_PER_WHEEL_STEP / 2) / PIXELS_PER_WHEEL_STEP).max(1)
 }
 
 #[cfg(target_os = "linux")]
@@ -260,9 +361,46 @@ pub fn parse_scroll_text(text: &str) -> Result<(&str, Option<u32>)> {
     Ok((dir, amount))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DragStep {
+    Press,
+    Move(i32, i32),
+    Release,
+}
+
+/// Points after the start, ending exactly at `to`: 4 to 40 of them.
+fn drag_path(from: (i32, i32), to: (i32, i32)) -> Vec<(i32, i32)> {
+    let (dx, dy) = ((to.0 - from.0) as f64, (to.1 - from.1) as f64);
+    let count = (dx.hypot(dy) / 15.0).ceil().clamp(4.0, 40.0) as i32;
+    let at = |start: i32, distance: f64, step: i32| start + (distance * step as f64 / count as f64).round() as i32;
+    (1..=count).map(|step| (at(from.0, dx, step), at(from.1, dy, step))).collect()
+}
+
+/// Release even when a move failed: a held button outlives this call.
+fn drag_along(path: &[(i32, i32)], mut run: impl FnMut(DragStep) -> Result<()>) -> Result<()> {
+    run(DragStep::Press)?;
+    let moved = path.iter().try_for_each(|(x, y)| run(DragStep::Move(*x, *y)));
+    run(DragStep::Release)?;
+    moved
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_drag_moves_in_steps_and_always_releases_the_button() {
+        let path = drag_path((10, 10), (310, 10));
+        assert_eq!((path.len(), path[0], *path.last().unwrap()), (20, (25, 10), (310, 10)));
+        assert_eq!((drag_path((0, 0), (1, 1)).len(), drag_path((0, 0), (9000, -9000)).len()), (4, 40));
+        let mut done = Vec::new();
+        let failed = drag_along(&path, |step| {
+            done.push(step);
+            if done.len() == 3 { Err(anyhow!("blocked")) } else { Ok(()) }
+        });
+        assert!(failed.is_err());
+        assert_eq!(done, [DragStep::Press, DragStep::Move(25, 10), DragStep::Move(40, 10), DragStep::Release]);
+    }
 
     #[test]
     fn text_connection_drops_owned_mapping_before_refreshing_the_snapshot() {
@@ -292,6 +430,54 @@ mod tests {
             *fresh_text_connection(&mut current, || Ok::<_, &str>("fresh map")).unwrap(),
             "fresh map"
         );
+    }
+
+    #[test]
+    fn a_failed_press_releases_the_keys_already_down() {
+        let mut events = Vec::new();
+        let result = press_chord(&["ctrl", "shift", "bad", "a"], |key, direction| {
+            if key == "bad" { return Err(anyhow!("no such key")); }
+            events.push((key, direction));
+            Ok(())
+        });
+        assert!(result.is_err());
+        use Direction::{Press, Release};
+        assert_eq!(events, [("ctrl", Press), ("shift", Press), ("shift", Release), ("ctrl", Release)]);
+    }
+
+    #[test]
+    fn a_failed_release_still_releases_the_other_keys() {
+        let mut released = Vec::new();
+        let result = press_chord(&["ctrl", "shift", "a"], |key, direction| {
+            if direction == Direction::Release {
+                released.push(key);
+                if key == "shift" { return Err(anyhow!("release failed")); }
+            }
+            Ok(())
+        });
+        assert!(result.is_err());
+        assert_eq!(released, ["a", "shift", "ctrl"]);
+    }
+
+    #[test]
+    fn scroll_distance_is_pixels_bounded_and_never_passed_on_as_wheel_steps() {
+        assert_eq!(scroll_pixels(None).unwrap(), 300);
+        assert_eq!(scroll_pixels(Some(10_000)).unwrap(), 10_000);
+        assert!(scroll_pixels(Some(0)).is_err());
+        assert!(scroll_pixels(Some(10_001)).unwrap_err().to_string().contains("pixels"));
+        // The default used to become 300 wheel steps, the end of most pages.
+        assert_eq!(wheel_steps(300), 3);
+        assert_eq!(wheel_steps(1), 1);
+        assert_eq!(wheel_steps(10_000), 100);
+    }
+
+    #[test]
+    fn scroll_directions_have_one_sign_convention() {
+        assert_eq!(ScrollDirection::parse("Down").unwrap().delta(5), (0, 5));
+        assert_eq!(ScrollDirection::parse("up").unwrap().delta(5), (0, -5));
+        assert_eq!(ScrollDirection::parse("left").unwrap().delta(5), (-5, 0));
+        assert_eq!(ScrollDirection::parse("right").unwrap().delta(5), (5, 0));
+        assert!(ScrollDirection::parse("sideways").is_err());
     }
 
     #[test]

@@ -5,6 +5,7 @@ extern "C" {
     fn oa_live_supported()->i32;
     fn oa_live_application_initialize();
     fn oa_live_application_pump();
+    fn oa_live_application_stop();
     fn oa_live_start(display:u32,width:u32,height:u32,fps:u32,error:*mut i32)->*mut c_void;
     fn oa_live_next(handle:*mut c_void,destination:*mut u8,length:usize)->i32;
     fn oa_live_stop(handle:*mut c_void);
@@ -28,3 +29,8 @@ impl Drop for ScreenStream {fn drop(&mut self){unsafe{oa_live_stop(self.handle);
 
 pub fn application_initialize(){unsafe{oa_live_application_initialize();}}
 pub fn application_pump(){unsafe{oa_live_application_pump();}}
+/// Ends the wait of `application_pump` when the worker finishes or panics.
+pub struct ApplicationStop;
+static APPLICATION_ENDED:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
+impl Drop for ApplicationStop {fn drop(&mut self){APPLICATION_ENDED.store(true,std::sync::atomic::Ordering::SeqCst);unsafe{oa_live_application_stop();}}}
+pub fn application_ended()->bool{APPLICATION_ENDED.load(std::sync::atomic::Ordering::SeqCst)}

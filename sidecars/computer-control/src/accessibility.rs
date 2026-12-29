@@ -162,6 +162,23 @@ impl<T> SnapshotStore<T> {
     }
 }
 
+/// One unreadable element must not discard the elements already read.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Debug, PartialEq, Eq)]
+enum AfterUnreadable {
+    Fail,
+    Stop,
+    Skip,
+}
+#[cfg(any(target_os = "macos", test))]
+fn after_unreadable(cancelled: bool, budget_ended: bool) -> AfterUnreadable {
+    match (cancelled, budget_ended) {
+        (true, _) => AfterUnreadable::Fail,
+        (false, true) => AfterUnreadable::Stop,
+        (false, false) => AfterUnreadable::Skip,
+    }
+}
+
 #[cfg(target_os = "macos")]
 #[derive(Default)]
 pub struct AccessibilityService {
@@ -289,6 +306,9 @@ mod macos {
         fn drop(&mut self) {
             QUERY_CONTEXT.with(|slot| slot.replace(self.0.take()));
         }
+    }
+    fn is_cancelled() -> bool {
+        QUERY_CONTEXT.with(|slot| slot.borrow().as_ref().is_some_and(|context| context.cancelled.load(std::sync::atomic::Ordering::SeqCst)))
     }
     fn query_timeout() -> Result<f32> {
         QUERY_CONTEXT.with(|slot| {
@@ -443,7 +463,7 @@ mod macos {
                 return None;
             }
             let length = unsafe { CFStringGetLength(self.0) };
-            if length < 0 || length > 64 * 1024 {
+            if !(0..=64 * 1024).contains(&length) {
                 return Some("[value exceeds text limit]".into());
             }
             let mut bytes = vec![0u8; length as usize * 4 + 1];
@@ -613,14 +633,14 @@ mod macos {
         match code {
             -25204 => anyhow!("accessibility_timeout: app did not answer; take a fresh snapshot before another action"),
             -25202 => anyhow!("stale_accessibility_element: native element no longer exists; take a fresh snapshot"),
-            -25211 => anyhow!("accessibility_permission_required: enable the signed computer-control helper in macOS Accessibility settings"),
+            -25211 => anyhow!(crate::permission::hint(crate::permission::Grant::Accessibility)),
             _ => anyhow!("accessibility_operation_failed: native AX error {code}; outcome may be uncertain, inspect a fresh snapshot"),
         }
     }
 
     fn require_permission() -> Result<()> {
         if !macos_accessibility_client::accessibility::application_is_trusted() {
-            return Err(anyhow!("accessibility_permission_required: enable 'openagent-computer-control' in System Settings → Privacy & Security → Accessibility, then retry"));
+            return Err(anyhow!(crate::permission::hint(crate::permission::Grant::Accessibility)));
         }
         Ok(())
     }
@@ -679,9 +699,19 @@ mod macos {
             }
         }
         if matches.len() != 1 {
-            return Err(anyhow!("ambiguous_accessibility_window: expected exactly one matching AX window, found {}; refresh window inventory", matches.len()));
+            return Err(anyhow!("ambiguous_accessibility_window: expected exactly one matching AX window, found {}; refresh window inventory, or use computer_observe, which tells identical windows apart", matches.len()));
         }
         Ok(matches.pop().expect("exactly one match"))
+    }
+
+    fn same_process(current: &WindowTarget, observed: &WindowTarget) -> bool {
+        current.window_id == observed.window_id
+            && current.pid == observed.pid
+            && current.process_started == observed.process_started
+    }
+    fn still_shows(root: &Object, current: &WindowTarget) -> Result<bool> {
+        let title = root.text_attr("AXTitle")?.unwrap_or_default();
+        Ok(root.bounds()?.is_some_and(|bounds| window_matches(current, bounds, &title)))
     }
 
     fn window_matches(target: &WindowTarget, bounds: [f64; 4], title: &str) -> bool {
@@ -715,6 +745,12 @@ mod macos {
     }
 
     impl Description {
+        /// Same element with the same content. Position and focus may change
+        /// without changing what an action on this element means.
+        fn same_content(&self, other: &Self) -> bool {
+            let content = |value: &Self| Self { bounds: None, focused: None, selected_text_range: None, ..value.clone() };
+            content(self) == content(other)
+        }
         fn read(element: &Object) -> Result<Self> {
             let role = element
                 .text_attr("AXRole")?
@@ -786,7 +822,6 @@ mod macos {
                 "AXDescription",
                 "AXIdentifier",
                 "AXEnabled",
-                "AXFocused",
                 "AXValue",
             ] {
                 if secure && name == "AXValue" {
@@ -867,6 +902,7 @@ mod macos {
         let mut entries: Vec<Entry> = Vec::new();
         let mut rows = Vec::new();
         let mut truncated = false;
+        let mut unreadable = 0;
         let mut retained_bytes = 2 * 1024 * 1024;
         while let Some((element, parent, depth)) = stack.pop() {
             if entries.len() >= max_nodes || started.elapsed() > Duration::from_secs(3) {
@@ -876,18 +912,37 @@ mod macos {
             if entries.iter().any(|entry| entry.element.equal(&element)) {
                 continue;
             }
-            let description = Description::read(&element)?;
+            let read = Description::read(&element).and_then(|description| {
+                let secure = description.role == "AXSecureTextField"
+                    || description.subrole.as_deref() == Some("AXSecureTextField");
+                let observed = ObservedState::read(&element, secure, &mut retained_bytes)?;
+                Ok((description, observed))
+            });
+            let (description, observed) = match read {
+                Ok(read) => read,
+                // Without the window itself there is nothing to return.
+                Err(error) if entries.is_empty() => return Err(error),
+                Err(error) => match after_unreadable(is_cancelled(), query_timeout().is_err()) {
+                    AfterUnreadable::Fail => return Err(error),
+                    AfterUnreadable::Stop => {
+                        truncated = true;
+                        break;
+                    }
+                    AfterUnreadable::Skip => {
+                        unreadable += 1;
+                        continue;
+                    }
+                },
+            };
             let id = format!("element-{}", entries.len());
-            let secure = description.role == "AXSecureTextField"
-                || description.subrole.as_deref() == Some("AXSecureTextField");
-            let observed = ObservedState::read(&element, secure, &mut retained_bytes)?;
             rows.push(serde_json::json!({"element_id": id, "parent_id": parent, "depth": depth, "state": description, "actionable": observed.complete}));
             entries.push(Entry {
                 element: element.clone(),
                 description,
                 observed,
             });
-            let children = element.attr("AXChildren")?;
+            // An element that disappears now has no children to add.
+            let children = element.attr("AXChildren").unwrap_or(None);
             if let Some(children) = children {
                 let children = children.array(unsafe { AXUIElementGetTypeID() }, max_nodes + 1)?;
                 if depth >= max_depth {
@@ -903,7 +958,7 @@ mod macos {
                 }
             }
         }
-        let result = serde_json::json!({"platform": "macos", "window": target, "elements": rows, "truncated": truncated,
+        let result = serde_json::json!({"platform": "macos", "window": target, "elements": rows, "truncated": truncated, "unreadable": unreadable,
             "expires_in_ms": SNAPSHOT_TTL.as_millis(), "single_use": true,
             "supported_actions": ["press", "show_menu", "set_value"]});
         Ok((
@@ -927,13 +982,23 @@ mod macos {
     }
     fn require_focused(root: &Object, target: &WindowTarget) -> Result<()> {
         let app = Object::owned(unsafe { AXUIElementCreateApplication(target.pid as i32) })?;
-        if app.bool_attr("AXFrontmost")? != Some(true)
-            || !app
-                .attr("AXFocusedWindow")?
-                .is_some_and(|window| window.equal(root))
+        if app.bool_attr("AXFrontmost")? != Some(true) {
+            return Err(anyhow!(
+                "native_target_not_focused: this operation uses the shared clipboard and needs the exact app/window in front; focus it explicitly first"
+            ));
+        }
+        require_key_window(root, target)
+    }
+    /// The application may stay in the background, but its own keyboard input
+    /// must belong to this window.
+    fn require_key_window(root: &Object, target: &WindowTarget) -> Result<()> {
+        let app = Object::owned(unsafe { AXUIElementCreateApplication(target.pid as i32) })?;
+        if !app
+            .attr("AXFocusedWindow")?
+            .is_some_and(|window| window.equal(root))
         {
             return Err(anyhow!(
-                "native_target_not_focused: focus the exact app/window explicitly before input"
+                "native_target_not_focused: another window of this application receives its keyboard input; focus the exact window explicitly before key or type"
             ));
         }
         Ok(())
@@ -966,7 +1031,9 @@ mod macos {
         query_timeout()?;
         require_permission()?;
         let current = target(snapshot.target.window_id, snapshot.target.pid)?;
-        if current != snapshot.target || !window(&current)?.equal(&snapshot.root) {
+        // The retained native element is the identity: a window that moved or
+        // changed its title is still the same window.
+        if !same_process(&current, &snapshot.target) || !still_shows(&snapshot.root, &current)? {
             return Err(anyhow!(
                 "stale_accessibility_window: window changed since the snapshot"
             ));
@@ -981,7 +1048,7 @@ mod macos {
         if !entry.observed.complete {
             return Err(anyhow!("accessibility_state_limit: element state could not be retained within snapshot limits"));
         }
-        if description != entry.description || !entry.observed.matches(&observed) {
+        if !description.same_content(&entry.description) || !entry.observed.matches(&observed) {
             return Err(anyhow!(
                 "stale_accessibility_element: element state changed; take a new snapshot"
             ));
@@ -1068,7 +1135,6 @@ mod macos {
                 unsafe { AXUIElementPerformAction(entry.element.0, name.0) }
             }
             Mutation::Select(selection) => {
-                require_focused(&snapshot.root, &current)?;
                 if secure {
                     return Err(anyhow!(
                         "accessibility_action_unsupported: secure field selection is not exposed"
@@ -1107,7 +1173,7 @@ mod macos {
                     return Err(ax_error(status));
                 }
                 return Ok(
-                    serde_json::json!({"ok":true,"window_id":current.window_id,"pid":current.pid,"selected_range_utf16":[start,length],"requires_fresh_snapshot":true,"snapshot_consumed":true}),
+                    serde_json::json!({"ok":true,"window_id":current.window_id,"pid":current.pid,"selected_range_utf16":[start,length],"route":"accessibility","effect":"unverified","requires_fresh_snapshot":true,"snapshot_consumed":true}),
                 );
             }
             Mutation::Input(input) => {
@@ -1119,10 +1185,11 @@ mod macos {
                         return Err(anyhow!("native_coordinate_outside_window"));
                     }
                 }
-                if !matches!(input.action, crate::advanced::InputAction::Focus) {
-                    require_focused(&snapshot.root, &current)?;
+                // Pointer events carry their window; only keys follow the focus.
+                if matches!(input.action, crate::advanced::InputAction::Key | crate::advanced::InputAction::Type) {
+                    require_key_window(&snapshot.root, &current)?;
                 }
-                let mut arguments = serde_json::to_value(&input)?;
+                let mut arguments = input.native(crate::native::keyboard_layout)?;
                 arguments["op"] = serde_json::json!("window_input");
                 arguments["pid"] = serde_json::json!(current.pid);
                 arguments["window_id"] = serde_json::json!(current.window_id);
@@ -1180,6 +1247,8 @@ mod macos {
                 }
                 result["window_id"] = serde_json::json!(current.window_id);
                 result["snapshot_consumed"] = serde_json::json!(true);
+                result["route"] = serde_json::json!(if matches!(input.action, crate::advanced::InputAction::Focus) { "foreground" } else { "process_event" });
+                result["effect"] = serde_json::json!("unverified");
                 return Ok(result);
             }
             Mutation::Paste(items) => {
@@ -1219,7 +1288,7 @@ mod macos {
             return Err(ax_error(status));
         }
         Ok(
-            serde_json::json!({"ok": true, "window_id": current.window_id, "pid": current.pid, "snapshot_consumed": true, "requires_fresh_snapshot": true}),
+            serde_json::json!({"ok": true, "window_id": current.window_id, "pid": current.pid, "route": "accessibility", "effect": "unverified", "snapshot_consumed": true, "requires_fresh_snapshot": true}),
         )
     }
 
@@ -1426,6 +1495,12 @@ mod macos {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn one_unreadable_element_is_skipped_but_cancellation_and_time_end_the_reading() {
+        assert_eq!(after_unreadable(false, false), AfterUnreadable::Skip);
+        assert_eq!(after_unreadable(false, true), AfterUnreadable::Stop);
+        assert_eq!(after_unreadable(true, false), AfterUnreadable::Fail);
+    }
     #[test]
     fn snapshots_expire_and_are_single_use() {
         let now = Instant::now();

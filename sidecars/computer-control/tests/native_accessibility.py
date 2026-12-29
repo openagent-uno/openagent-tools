@@ -122,9 +122,10 @@ async def main():
                     control.write_text("move")
                     await asyncio.sleep(0.3)
                     moved = await action(current, element(current, "oa-fixture-apply"), "press")
-                    assert "stale_accessibility_window" in moved.get("error", ""), moved
-                    await wait_state(state, lambda value: value["clicks"] == 1)
-                    checks.append("moved window rejects stale mutation")
+                    # The window is identified by itself, not by where it is.
+                    assert moved.get("ok") is True, moved
+                    await wait_state(state, lambda value: value["clicks"] == 2)
+                    checks.append("moved window keeps its identity")
                     result = {"platform": "macos", "sidecar_version": initialization.serverInfo.version, "checks": checks, "passed": len(checks), "elapsed_seconds": round(time.monotonic()-started, 3), "fixture_only": True}
                     (ROOT / "target/native-accessibility-evidence.json").write_text(json.dumps(result, indent=2)+"\n")
                     print(json.dumps(result, indent=2))

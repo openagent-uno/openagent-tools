@@ -127,7 +127,7 @@ impl WindowInput {
             .is_some_and(|s| s != "left" && s != "right" && s != "middle")
         {
             return Err(anyhow!(
-                "invalid_native_input: button must be left or right"
+                "invalid_native_input: button must be left, right or middle"
             ));
         }
         if self.click_count.is_some_and(|n| !(1..=3).contains(&n))
@@ -139,6 +139,40 @@ impl WindowInput {
         }
         Ok(())
     }
+    /// Native arguments with every key and text event already resolved, so an
+    /// unknown key is refused before anything is sent.
+    pub fn native(&self, layout: impl FnOnce() -> Vec<crate::chord::LayoutKey>) -> Result<serde_json::Value> {
+        let mut value = serde_json::to_value(self)?;
+        match self.action {
+            InputAction::Key => {
+                let spec = self.key.as_deref().unwrap_or_default();
+                let refused = |error: String| anyhow!("invalid_key: {error}; nothing was sent");
+                let chord = crate::chord::parse(spec).map_err(refused)?;
+                let event = crate::chord::resolve(&chord, &layout()).map_err(refused)?;
+                value["event"] = key_event(&event);
+            }
+            InputAction::Type => value["parts"] = text_events(self.text.as_deref().unwrap_or_default()),
+            _ => {}
+        }
+        Ok(value)
+    }
+}
+/// One resolved key as native arguments.
+pub fn key_event(event: &crate::chord::KeyEvent) -> serde_json::Value {
+    serde_json::json!({"code": event.code, "cmd": event.modifiers.cmd, "ctrl": event.modifiers.ctrl, "alt": event.modifiers.alt,
+        "shift": event.modifiers.shift, "characters": event.characters, "menu_key": event.menu_key})
+}
+/// Text as native keyboard events that never exceed the size macOS delivers.
+pub fn text_events(text: &str) -> serde_json::Value {
+    use crate::typing::TextPart;
+    crate::typing::parts(text)
+        .into_iter()
+        .map(|part| match part {
+            TextPart::Text(text) => serde_json::json!({"text": text}),
+            TextPart::Return => serde_json::json!({"code": crate::chord::RETURN}),
+            TextPart::Tab => serde_json::json!({"code": crate::chord::TAB}),
+        })
+        .collect()
 }
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -420,6 +454,39 @@ mod tests {
         }
     }
     use super::*;
+    fn window_input(action: InputAction) -> WindowInput {
+        WindowInput { action, text: None, key: None, coordinate: None, to_coordinate: None, direction: None, amount: None, button: None, click_count: None, duration_ms: None }
+    }
+    #[test]
+    fn window_text_is_sent_complete_in_events_macos_delivers() {
+        let text = "This sentence is longer than one keyboard event can carry 🌞.\nSecond line";
+        let mut input = window_input(InputAction::Type);
+        input.text = Some(text.into());
+        let native = input.native(Vec::new).unwrap();
+        let parts = native["parts"].as_array().unwrap();
+        let mut joined = String::new();
+        for part in parts {
+            match part["text"].as_str() {
+                Some(chunk) => { assert!(chunk.encode_utf16().count() <= 20); joined.push_str(chunk); }
+                None => { assert_eq!(part["code"], 36); joined.push('\n'); }
+            }
+        }
+        assert_eq!(joined, text);
+    }
+    #[test]
+    fn window_keys_are_resolved_or_refused_before_native_code_runs() {
+        let mut input = window_input(InputAction::Key);
+        for (key, code) in [("page_up", 116), ("option+f13", 105), ("cmd++", 24)] {
+            input.key = Some(key.into());
+            let layout = || vec![crate::chord::LayoutKey { code: 24, shift: true, alt: false, character: '+' }];
+            assert_eq!(input.native(layout).unwrap()["event"]["code"], code, "{key}");
+        }
+        for key in ["insert", "cmd+nothing", "hyper+a"] {
+            input.key = Some(key.into());
+            let error = input.native(Vec::new).unwrap_err().to_string();
+            assert!(error.starts_with("invalid_key: ") && error.contains("nothing was sent"), "{error}");
+        }
+    }
     #[test]
     fn text_ranges_are_unicode_and_ambiguity_safe() {
         let s = |text, start, length, mode: &str| TextSelection {

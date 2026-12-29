@@ -5,11 +5,19 @@ mod live;
 mod accessibility;
 mod advanced;
 mod capture;
+mod chord;
 mod input;
 mod keys;
+mod native;
+mod outcome;
+mod outline;
+mod permission;
 mod record;
 mod scaling;
+mod steps;
 mod tool;
+mod typing;
+mod window_control;
 
 use anyhow::Result;
 use rmcp::{ServiceExt, transport::stdio};
@@ -21,8 +29,11 @@ fn main() -> anyhow::Result<()> {
         // Cocoa owns the real main thread. Capture callbacks keep a live
         // application connection while protocol/encoder work runs off-thread.
         live_macos::application_initialize();
-        let worker=std::thread::spawn(||tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(run()));
-        while !worker.is_finished(){live_macos::application_pump();}
+        let worker=std::thread::spawn(||{
+            let _stop=live_macos::ApplicationStop;
+            tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(run())
+        });
+        while !live_macos::application_ended(){live_macos::application_pump();}
         worker.join().map_err(|_|anyhow::anyhow!("native host worker failed"))?
     }
     #[cfg(not(target_os="macos"))]

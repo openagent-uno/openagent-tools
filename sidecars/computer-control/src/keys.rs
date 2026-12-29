@@ -12,23 +12,18 @@
 //! - nut-js `NumPadEqual` → no equivalent in enigo 0.5; skipped with a comment below.
 //! - nut-js `AudioMute`/`AudioVolDown`/`AudioVolUp` → enigo `VolumeMute`/`VolumeDown`/`VolumeUp`.
 //! - nut-js `AudioPlay`/`AudioPause` → enigo `MediaPlayPause`.
-//! - nut-js `AudioStop` → enigo `MediaStop` (linux/windows only; on macOS emits `Other(0)`
-//!   which is harmless but a no-op).
+//! - nut-js `AudioStop` → enigo `MediaStop` (linux/windows only).
 //! - nut-js `AudioPrev`/`AudioNext` → enigo `MediaPrevTrack`/`MediaNextTrack`.
-//! - enigo `Insert` is `#[cfg(any(windows, linux))]`; on macOS it resolves to `Other(0)`.
-//! - enigo `Numlock` is `#[cfg(any(windows, linux))]`; same note as Insert.
+//! - Insert, Num Lock and MediaStop do not exist on macOS and are refused there.
+//!   `Key::Other(0)` is not a no-op: raw key code 0 is the A key.
 
 use enigo::Key;
 
 /// Parse a xdotool-style key spec into an ordered list of keys to press together.
 /// Example: `"ctrl+shift+a"` → `[Key::LControl, Key::LShift, Key::Unicode('a')]`.
 pub fn parse(spec: &str) -> Result<Vec<Key>, String> {
-    if spec.trim().is_empty() {
-        return Err("empty key spec".to_string());
-    }
-    spec.split('+')
-        .map(str::trim)
-        .filter(|p| !p.is_empty())
+    crate::chord::split(spec)?
+        .into_iter()
         .map(parse_single)
         .collect()
 }
@@ -38,12 +33,18 @@ fn parse_single(name: &str) -> Result<Key, String> {
     if let Some(k) = lookup(&lower) {
         return Ok(k);
     }
+    if let Some(character) = crate::chord::punctuation(&lower) {
+        return Ok(Key::Unicode(character));
+    }
+    if matches!(lower.as_str(), "insert" | "ins" | "num_lock" | "numlock" | "audio_stop" | "stop") {
+        return Err(format!("the {name} key does not exist on this platform"));
+    }
     // Single-character fallback (alphanumerics not in the explicit map).
     let mut chars = name.chars();
     if let (Some(c), None) = (chars.next(), chars.next()) {
         return Ok(Key::Unicode(c));
     }
-    Err(format!("Unknown key: {name}"))
+    Err(format!("'{name}' is not a key name"))
 }
 
 fn lookup(name: &str) -> Option<Key> {
@@ -73,7 +74,7 @@ fn lookup(name: &str) -> Option<Key> {
         // F21–F24 are windows/linux only in enigo; on macOS they compile away.
         // The TS source maps them too, so we keep them — F21–F24 are not exposed
         // by enigo on macOS; the arms are excluded by cfg there
-        // so parse("f21") returns Err("Unknown key: f21") at runtime. On Windows/Linux
+        // so parse("f21") is refused at runtime. On Windows/Linux
         // the arms are active and work normally.
         #[cfg(any(target_os = "windows", all(unix, not(target_os = "macos"))))]
         "f21" => Key::F21,
@@ -101,13 +102,8 @@ fn lookup(name: &str) -> Option<Key> {
         "backspace"          => Key::Backspace,
         "delete" | "del"     => Key::Delete,
         "escape" | "esc"     => Key::Escape,
-        // Insert is windows/linux only in enigo; macOS ignores it.
-        // We keep the mapping so the parser accepts the key name everywhere.
-        // Insert is not available on macOS in enigo 0.5; use Other(0) as a no-op sentinel there.
         #[cfg(any(target_os = "windows", all(unix, not(target_os = "macos"))))]
         "insert" | "ins"     => Key::Insert,
-        #[cfg(target_os = "macos")]
-        "insert" | "ins"     => Key::Other(0),
 
         // ── Modifiers ────────────────────────────────────────────────────────────
         // Shift
@@ -121,7 +117,7 @@ fn lookup(name: &str) -> Option<Key> {
             => Key::RControl,
 
         // Alt  (enigo has a single Alt + Option alias; no separate LControl/RAlt variants)
-        "alt" | "alt_l" | "l_alt"            => Key::Alt,
+        "alt" | "alt_l" | "l_alt" | "option" | "opt" => Key::Alt,
         "alt_r" | "r_alt"                     => Key::Alt,
 
         // Super / Win / Meta / Cmd  — enigo's Meta is the one cross-platform
@@ -163,8 +159,6 @@ fn lookup(name: &str) -> Option<Key> {
         // Num lock (windows/linux only in enigo)
         #[cfg(any(target_os = "windows", all(unix, not(target_os = "macos"))))]
         "num_lock" | "numlock"            => Key::Numlock,
-        #[cfg(target_os = "macos")]
-        "num_lock" | "numlock"            => Key::Other(0),
 
         // ── Letters (a–z) and digits (0–9) ──────────────────────────────────────
         // nut-js had dedicated Key.A … Key.Z, Key.Num0 … Key.Num9.
@@ -176,19 +170,7 @@ fn lookup(name: &str) -> Option<Key> {
         // them in the explicit map would force lowercase because `lookup` receives
         // a lowercased string, breaking "Z" → Unicode('Z').
 
-        // ── Punctuation ──────────────────────────────────────────────────────────
-        // nut-js had dedicated variants (Key.Minus, Key.Equal, …); enigo has none.
-        "minus"                          => Key::Unicode('-'),
-        "equal"                          => Key::Unicode('='),
-        "bracketleft" | "bracket_l" | "l_bracket"  => Key::Unicode('['),
-        "bracketright" | "bracket_r" | "r_bracket" => Key::Unicode(']'),
-        "backslash"                      => Key::Unicode('\\'),
-        "semicolon" | "semi"             => Key::Unicode(';'),
-        "quote"                          => Key::Unicode('\''),
-        "grave"                          => Key::Unicode('`'),
-        "comma"                          => Key::Unicode(','),
-        "period"                         => Key::Unicode('.'),
-        "slash"                          => Key::Unicode('/'),
+        // Punctuation names are shared with the window-scoped path (chord.rs).
 
         // ── Media keys ───────────────────────────────────────────────────────────
         "audio_mute" | "mute"                        => Key::VolumeMute,
@@ -196,16 +178,54 @@ fn lookup(name: &str) -> Option<Key> {
         "audio_vol_up" | "vol_up" | "volup"          => Key::VolumeUp,
         // nut-js AudioPlay and AudioPause both map to enigo's toggle MediaPlayPause.
         "audio_play" | "play" | "audio_pause" | "pause" => Key::MediaPlayPause,
-        // MediaStop is linux/windows only in enigo (no macOS variant); Other(0) on macOS.
         #[cfg(any(target_os = "windows", all(unix, not(target_os = "macos"))))]
         "audio_stop" | "stop"                        => Key::MediaStop,
-        #[cfg(target_os = "macos")]
-        "audio_stop" | "stop"                        => Key::Other(0),
         "audio_prev"                                 => Key::MediaPrevTrack,
         "audio_next"                                 => Key::MediaNextTrack,
 
         _ => return None,
     })
+}
+
+/// Replace characters by the key that produces them on the active layout, with
+/// the Shift or Option it needs. Without this, `ctrl+;` on a layout where `;`
+/// is a shifted key would press the wrong shortcut.
+#[cfg(target_os = "macos")]
+pub fn on_layout(keys: &[Key], layout: &[crate::chord::LayoutKey]) -> Result<Vec<Key>, String> {
+    let shift = |key: &Key| matches!(key, Key::Shift | Key::LShift | Key::RShift);
+    let alt = |key: &Key| matches!(key, Key::Alt | Key::Option);
+    let shortcut = keys.iter().any(|key| matches!(key, Key::Meta | Key::Control | Key::LControl | Key::RControl));
+    let modified = shortcut || keys.iter().any(|key| shift(key) || alt(key));
+    let mut result: Vec<Key> = Vec::with_capacity(keys.len() + 2);
+    for key in keys {
+        let Key::Unicode(character) = key else {
+            result.push(*key);
+            continue;
+        };
+        // `cmd+S` is the S key; a lone `S` is the capital letter.
+        let character = if modified { character.to_lowercase().next().unwrap_or(*character) } else { *character };
+        match crate::chord::position(character, layout) {
+            Some(found) => {
+                if found.shift && !result.iter().any(shift) {
+                    result.push(Key::Shift);
+                }
+                if found.alt && !result.iter().any(alt) {
+                    result.push(Key::Alt);
+                }
+                result.push(Key::Other(found.code as u32));
+            }
+            None if layout.is_empty() || shortcut => {
+                let lower = character.to_lowercase().next().unwrap_or(character);
+                let code = crate::chord::us_position(lower).ok_or_else(|| format!("'{character}' is not on the active keyboard layout"))?;
+                if lower != character {
+                    result.push(Key::Shift);
+                }
+                result.push(Key::Other(code as u32));
+            }
+            None => return Err(format!("'{character}' is not on the active keyboard layout; send it as text")),
+        }
+    }
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -364,15 +384,43 @@ mod tests {
     }
 
     #[test]
-    fn audio_stop_platform_specific() {
-        // On Linux/Windows audio_stop maps to MediaStop; on macOS it's
-        // Key::Other(0) because enigo lacks MediaStop on that platform.
-        let result = parse("audio_stop").unwrap();
-        assert_eq!(result.len(), 1);
-        #[cfg(any(target_os = "windows", all(unix, not(target_os = "macos"))))]
-        assert_eq!(result[0], Key::MediaStop);
-        #[cfg(target_os = "macos")]
-        assert_eq!(result[0], Key::Other(0));
+    fn keys_missing_on_a_platform_are_refused_instead_of_typing_another_key() {
+        for name in ["insert", "ins", "num_lock", "numlock", "audio_stop", "stop"] {
+            #[cfg(target_os = "macos")]
+            assert!(parse(name).unwrap_err().contains("does not exist on this platform"), "{name}");
+            #[cfg(not(target_os = "macos"))]
+            assert!(parse(name).is_ok(), "{name}");
+        }
+        // Raw key code 0 is the A key on macOS: no name may resolve to it.
+        for name in ["insert", "numlock", "audio_stop", "pause", "f20"] {
+            assert_ne!(parse(name).ok(), Some(vec![Key::Other(0)]), "{name}");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn characters_use_the_active_layout_with_the_modifiers_they_need() {
+        use crate::chord::LayoutKey;
+        let layout = [
+            LayoutKey { code: 43, shift: true, alt: false, character: ';' },
+            LayoutKey { code: 1, shift: false, alt: false, character: 's' },
+            LayoutKey { code: 1, shift: true, alt: false, character: 'S' },
+        ];
+        let press = |spec: &str| on_layout(&parse(spec).unwrap(), &layout);
+        assert_eq!(press("ctrl+;").unwrap(), [Key::LControl, Key::Shift, Key::Other(43)]);
+        assert_eq!(press("cmd+S").unwrap(), [Key::Meta, Key::Other(1)]);
+        assert_eq!(press("S").unwrap(), [Key::Shift, Key::Other(1)]);
+        assert_eq!(press("cmd+z").unwrap(), [Key::Meta, Key::Other(6)]);
+        assert!(press("z").is_err());
+        assert_eq!(on_layout(&parse("Z").unwrap(), &[]).unwrap(), [Key::Shift, Key::Other(6)]);
+    }
+
+    #[test]
+    fn plus_and_option_use_the_shared_vocabulary() {
+        assert_eq!(parse("ctrl++").unwrap(), vec![Key::LControl, Key::Unicode('+')]);
+        assert_eq!(parse("ctrl+plus").unwrap(), parse("ctrl++").unwrap());
+        assert_eq!(parse("option+a").unwrap(), parse("alt+a").unwrap());
+        assert!(parse("ctrl+").is_err());
     }
 
     #[test]

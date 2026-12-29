@@ -17,7 +17,7 @@ static NSMutableDictionary<NSString *, NSDictionary *> *OAApps;
 static NSLock *OAAppsLock;
 // Cancellation callback/context are request-local parameters below; never captured
 // by asynchronous OS completions after the Rust request has returned.
-typedef struct { void *context; BOOL (*cancelled)(void *); NSTimeInterval deadline; AXUIElementRef window; AXUIElementRef element; CFTypeRef expectedValue; } OARequest;
+typedef struct { void *context; BOOL (*cancelled)(void *); NSTimeInterval deadline; AXUIElementRef window; AXUIElementRef element; CFTypeRef expectedValue; BOOL background; } OARequest;
 static BOOL OACheck(OARequest r) { return (r.cancelled && r.cancelled(r.context)) || NSDate.timeIntervalSinceReferenceDate >= r.deadline; }
 static NSDictionary *OAError(NSString *code, NSString *message) { return @{ @"error": @{ @"code": code, @"message": message ?: code } }; }
 static NSString *OANonce(NSString *prefix) { return [prefix stringByAppendingString:NSUUID.UUID.UUIDString]; }
@@ -112,7 +112,7 @@ static NSDictionary *OAPolicy(NSDictionary *arguments) {
     return result;
 }
 static BOOL OATargetFocused(pid_t pid,OARequest request) {
-    if(OACheck(request)||NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier!=pid)return NO;
+    if(OACheck(request)||(!request.background&&NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier!=pid))return NO;
     if(!request.window)return YES;
     AXUIElementRef app=AXUIElementCreateApplication(pid),focused=NULL;
     AXUIElementSetMessagingTimeout(app,(float)MAX(0.001,MIN(0.25,request.deadline-NSDate.timeIntervalSinceReferenceDate)));
@@ -127,10 +127,6 @@ static BOOL OAElementStable(pid_t pid,OARequest request) {
     BOOL stable=status==0&&focused&&CFEqual(focused,request.element);if(focused)CFRelease(focused);
     if(stable&&request.expectedValue){status=AXUIElementCopyAttributeValue(request.element,kAXValueAttribute,&value);stable=status==0&&value&&CFEqual(value,request.expectedValue);if(value)CFRelease(value);}
     return stable&&!OACheck(request);
-}
-static CGKeyCode OAKey(NSString *key) {
-    static NSDictionary *keys; static dispatch_once_t once;dispatch_once(&once,^{ keys=@{@"a":@0,@"s":@1,@"d":@2,@"f":@3,@"h":@4,@"g":@5,@"z":@6,@"x":@7,@"c":@8,@"v":@9,@"b":@11,@"q":@12,@"w":@13,@"e":@14,@"r":@15,@"y":@16,@"t":@17,@"1":@18,@"2":@19,@"3":@20,@"4":@21,@"6":@22,@"5":@23,@"=":@24,@"9":@25,@"7":@26,@"-":@27,@"8":@28,@"0":@29,@"]":@30,@"o":@31,@"u":@32,@"[":@33,@"i":@34,@"p":@35,@"return":@36,@"enter":@36,@"l":@37,@"j":@38,@"'":@39,@"k":@40,@";":@41,@"\\":@42,@",":@43,@"/":@44,@"n":@45,@"m":@46,@".":@47,@"tab":@48,@"space":@49,@"backspace":@51,@"escape":@53,@"esc":@53,@"delete":@117,@"home":@115,@"end":@119,@"pageup":@116,@"pagedown":@121,@"left":@123,@"right":@124,@"down":@125,@"up":@126,@"f1":@122,@"f2":@120,@"f3":@99,@"f4":@118,@"f5":@96,@"f6":@97,@"f7":@98,@"f8":@100,@"f9":@101,@"f10":@109,@"f11":@103,@"f12":@111}; });
-    NSNumber *code=keys[key.lowercaseString];return code?code.unsignedShortValue:UINT16_MAX;
 }
 // Resolve native app menu shortcuts using the public AX shortcut metadata.
 // PID-targeted key events bypass AppKit's normal menu routing on some macOS
@@ -168,25 +164,21 @@ static int OAMenuEquivalent(pid_t pid,NSString *key,CGEventFlags flags,OARequest
     }
     if(match)CFRelease(match);return result;
 }
-static BOOL OAKeyPress(pid_t pid,NSString *key,OARequest request,NSUInteger hold) {
-    NSArray *parts=[key componentsSeparatedByString:@"+"]; CGEventFlags flags=kCGEventFlagMaskNonCoalesced;NSString *last=parts.lastObject;
-    for (NSString *modifier in [parts subarrayWithRange:NSMakeRange(0,parts.count-1)]) {
-        NSString *name=modifier.lowercaseString;
-        if ([name isEqual:@"cmd"]||[name isEqual:@"command"]||[name isEqual:@"super"]) flags|=kCGEventFlagMaskCommand;
-        else if ([name isEqual:@"ctrl"]||[name isEqual:@"control"]) flags|=kCGEventFlagMaskControl;
-        else if ([name isEqual:@"alt"]||[name isEqual:@"option"]) flags|=kCGEventFlagMaskAlternate;
-        else if ([name isEqual:@"shift"]) flags|=kCGEventFlagMaskShift;else return NO;
-    }
-    CGKeyCode code=OAKey(last);if(code==UINT16_MAX||OACheck(request)||!OATargetFocused(pid,request))return NO;
-    int equivalent=hold==0?OAMenuEquivalent(pid,last,flags,request):0;
+// `event` is a chord already resolved on the active layout (chord.rs).
+static BOOL OAKeyPress(pid_t pid,NSDictionary *event,OARequest request,NSUInteger hold) {
+    CGEventFlags flags=kCGEventFlagMaskNonCoalesced;
+    if([event[@"cmd"]boolValue])flags|=kCGEventFlagMaskCommand;if([event[@"ctrl"]boolValue])flags|=kCGEventFlagMaskControl;if([event[@"alt"]boolValue])flags|=kCGEventFlagMaskAlternate;if([event[@"shift"]boolValue])flags|=kCGEventFlagMaskShift;
+    if(![event[@"code"]isKindOfClass:NSNumber.class]||OACheck(request)||!OATargetFocused(pid,request))return NO;
+    NSString *menuKey=[event[@"menu_key"]isKindOfClass:NSString.class]?event[@"menu_key"]:@"",*characters=[event[@"characters"]isKindOfClass:NSString.class]?event[@"characters"]:nil;
+    int equivalent=hold==0?OAMenuEquivalent(pid,menuKey,flags,request):0;
     if(equivalent!=0)return equivalent>0;
     if(!OAElementStable(pid,request))return NO;
-    CGEventSourceRef source=CGEventSourceCreate(kCGEventSourceStatePrivate);
+    CGKeyCode code=[event[@"code"]unsignedShortValue];CGEventSourceRef source=CGEventSourceCreate(kCGEventSourceStatePrivate);
     CGEventRef down=CGEventCreateKeyboardEvent(source,code,true),up=CGEventCreateKeyboardEvent(source,code,false);
     if(source)CFRelease(source);
     if(!down||!up){if(down)CFRelease(down);if(up)CFRelease(up);return NO;}
     CGEventSetFlags(down,flags);CGEventSetFlags(up,flags);
-    if(last.length==1){NSString *characters=(flags&kCGEventFlagMaskShift)?last.uppercaseString:last.lowercaseString;UniChar scalar=[characters characterAtIndex:0];CGEventKeyboardSetUnicodeString(down,1,&scalar);CGEventKeyboardSetUnicodeString(up,1,&scalar);}
+    if(characters.length&&characters.length<=20){UniChar text[20];[characters getCharacters:text range:NSMakeRange(0,characters.length)];CGEventKeyboardSetUnicodeString(down,characters.length,text);CGEventKeyboardSetUnicodeString(up,characters.length,text);}
     CGEventPostToPid(pid,down);
     NSTimeInterval until=NSDate.timeIntervalSinceReferenceDate+hold/1000.0;while(NSDate.timeIntervalSinceReferenceDate<until&&!OACheck(request)&&OATargetFocused(pid,request))usleep(10000);
     CGEventPostToPid(pid,up);CFRelease(down);CFRelease(up);return !OACheck(request)&&OATargetFocused(pid,request);
@@ -209,23 +201,31 @@ static NSDictionary *OAInput(NSDictionary *a,OARequest request) {
     pid_t pid=[a[@"pid"] intValue];NSString *action=a[@"action"];
     if ([action isEqual:@"focus"]) { NSRunningApplication *app=[NSRunningApplication runningApplicationWithProcessIdentifier:pid];if(!app||OACheck(request)||![app activateWithOptions:NSApplicationActivateIgnoringOtherApps])return OAError(@"native_focus_failed",@"OS refused activation");while(!OACheck(request)&&NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier!=pid)usleep(10000);if(OACheck(request))return OAError(@"native_focus_indeterminate",@"Activation was submitted but not confirmed; inspect focused app before another mutation");return @{@"ok":@YES}; }
     if(!AXIsProcessTrusted())return OAError(@"accessibility_permission_required",@"Accessibility access required");
-    if(!OATargetFocused(pid,request))return OAError(@"native_target_not_focused",@"Focus the exact observed app/window first");
+    // Every event below names this process. Pointer events also name the window,
+    // so only keyboard events depend on the focus inside the application.
+    BOOL keyboard=[action isEqual:@"key"]||[action isEqual:@"type"];request.background=YES;
+    if(keyboard&&!OATargetFocused(pid,request))return OAError(@"native_target_not_focused",@"Another window of this application receives its keyboard input; focus the exact window first");
     if(OACheck(request))return OAError(@"native_cancelled",@"Input was not started");
-    if(!OAElementStable(pid,request))return OAError(@"stale_accessibility_element",@"Selected element/focus/value changed before native input");
-    if([action isEqual:@"key"]) { if(!OAKeyPress(pid,a[@"key"],request,[a[@"duration_ms"]isKindOfClass:NSNumber.class]?[a[@"duration_ms"]unsignedIntegerValue]:0))return OAError(@"native_key_not_confirmed",@"Key command was not confirmed and may have reached the target; inspect the exact app before another attempt"); }
+    if(keyboard&&!OAElementStable(pid,request))return OAError(@"stale_accessibility_element",@"Selected element/focus/value changed before native input");
+    if([action isEqual:@"key"]) { if(!OAKeyPress(pid,a[@"event"],request,[a[@"duration_ms"]isKindOfClass:NSNumber.class]?[a[@"duration_ms"]unsignedIntegerValue]:0))return OAError(@"native_key_not_confirmed",@"Key command was not confirmed and may have reached the target; inspect the exact app before another attempt"); }
     else if([action isEqual:@"type"]) {
-        NSString *text=a[@"text"];NSUInteger offset=0;
-        while(offset<text.length){ if(OACheck(request)||!OATargetFocused(pid,request))return OAError(@"native_input_indeterminate",@"Focus/cancellation changed after typing started; inspect target before another attempt");NSUInteger count=MIN((NSUInteger)64,text.length-offset);if(offset+count<text.length&&CFStringIsSurrogateHighCharacter([text characterAtIndex:offset+count-1]))count--;
-            UniChar chars[64];[text getCharacters:chars range:NSMakeRange(offset,count)];CGEventRef down=CGEventCreateKeyboardEvent(NULL,0,true),up=CGEventCreateKeyboardEvent(NULL,0,false);if(!down||!up){if(down)CFRelease(down);if(up)CFRelease(up);return OAError(@"native_event_failed",@"Cannot construct keyboard event");}CGEventKeyboardSetUnicodeString(down,count,chars);CGEventKeyboardSetUnicodeString(up,count,chars);CGEventPostToPid(pid,down);CGEventPostToPid(pid,up);CFRelease(down);CFRelease(up);offset+=count;
+        BOOL started=NO;
+        for(NSDictionary *part in a[@"parts"]){
+            if(OACheck(request)||!OATargetFocused(pid,request))return started?OAError(@"native_input_indeterminate",@"Focus/cancellation changed after typing started; inspect target before another attempt"):OAError(@"native_target_not_focused",@"The target changed before typing; nothing was sent");
+            NSString *text=[part[@"text"]isKindOfClass:NSString.class]?part[@"text"]:nil;CGKeyCode code=text?0:[part[@"code"]unsignedShortValue];
+            CGEventRef down=CGEventCreateKeyboardEvent(NULL,code,true),up=CGEventCreateKeyboardEvent(NULL,code,false);if(!down||!up){if(down)CFRelease(down);if(up)CFRelease(up);return OAError(@"native_event_failed",@"Cannot construct keyboard event");}
+            CGEventSetFlags(down,0);CGEventSetFlags(up,0);
+            if(text.length){UniChar chars[64];NSUInteger count=MIN((NSUInteger)64,text.length);[text getCharacters:chars range:NSMakeRange(0,count)];CGEventKeyboardSetUnicodeString(down,count,chars);CGEventKeyboardSetUnicodeString(up,count,chars);}
+            CGEventPostToPid(pid,down);CGEventPostToPid(pid,up);CFRelease(down);CFRelease(up);started=YES;
         }
     } else {
         NSArray *coordinate=a[@"coordinate"];CGPoint point=CGPointMake([a[@"x"] doubleValue]+[coordinate[0] doubleValue],[a[@"y"] doubleValue]+[coordinate[1] doubleValue]);
-        if([action isEqual:@"scroll"]) { NSString *direction=a[@"direction"];int amount=[a[@"amount"] intValue];BOOL horizontal=[direction isEqual:@"left"]||[direction isEqual:@"right"];if([direction isEqual:@"down"]||[direction isEqual:@"right"])amount=-amount;CGEventRef source=CGEventCreateScrollWheelEvent(NULL,kCGScrollEventUnitPixel,2,horizontal?0:amount,horizontal?amount:0),event=OAMouse(kCGEventMouseMoved,point,kCGMouseButtonLeft,0,a);if(!source||!event){if(source)CFRelease(source);if(event)CFRelease(event);return OAError(@"native_event_failed",@"Cannot construct window-bound scroll event");}CGEventSetType(event,kCGEventScrollWheel);CGEventField fields[]={kCGScrollWheelEventDeltaAxis1,kCGScrollWheelEventDeltaAxis2,kCGScrollWheelEventFixedPtDeltaAxis1,kCGScrollWheelEventFixedPtDeltaAxis2,kCGScrollWheelEventPointDeltaAxis1,kCGScrollWheelEventPointDeltaAxis2,kCGScrollWheelEventIsContinuous};for(NSUInteger i=0;i<sizeof(fields)/sizeof(fields[0]);i++)CGEventSetIntegerValueField(event,fields[i],CGEventGetIntegerValueField(source,fields[i]));CFRelease(source);if(!OATargetFocused(pid,request)){CFRelease(event);return OAError(@"native_target_not_focused",@"Scroll was not submitted because the target changed");}CGEventPostToPid(pid,event);CFRelease(event); }
+        if([action isEqual:@"scroll"]) { NSString *direction=a[@"direction"];int amount=[a[@"amount"] intValue];BOOL horizontal=[direction isEqual:@"left"]||[direction isEqual:@"right"];if([direction isEqual:@"down"]||[direction isEqual:@"right"])amount=-amount;CGEventRef source=CGEventCreateScrollWheelEvent(NULL,kCGScrollEventUnitPixel,2,horizontal?0:amount,horizontal?amount:0),event=OAMouse(kCGEventMouseMoved,point,kCGMouseButtonLeft,0,a);if(!source||!event){if(source)CFRelease(source);if(event)CFRelease(event);return OAError(@"native_event_failed",@"Cannot construct window-bound scroll event");}CGEventSetType(event,kCGEventScrollWheel);CGEventField fields[]={kCGScrollWheelEventDeltaAxis1,kCGScrollWheelEventDeltaAxis2,kCGScrollWheelEventFixedPtDeltaAxis1,kCGScrollWheelEventFixedPtDeltaAxis2,kCGScrollWheelEventPointDeltaAxis1,kCGScrollWheelEventPointDeltaAxis2,kCGScrollWheelEventIsContinuous};for(NSUInteger i=0;i<sizeof(fields)/sizeof(fields[0]);i++)CGEventSetIntegerValueField(event,fields[i],CGEventGetIntegerValueField(source,fields[i]));CFRelease(source);if(OACheck(request)){CFRelease(event);return OAError(@"native_cancelled",@"Scroll was not submitted");}CGEventPostToPid(pid,event);CFRelease(event); }
         else {
             BOOL right=[a[@"button"] isEqual:@"right"],middle=[a[@"button"]isEqual:@"middle"];CGMouseButton button=middle?kCGMouseButtonCenter:(right?kCGMouseButtonRight:kCGMouseButtonLeft);CGEventType downType=middle?kCGEventOtherMouseDown:(right?kCGEventRightMouseDown:kCGEventLeftMouseDown),upType=middle?kCGEventOtherMouseUp:(right?kCGEventRightMouseUp:kCGEventLeftMouseUp);
             NSUInteger count=[a[@"click_count"]isKindOfClass:NSNumber.class]?[a[@"click_count"]unsignedIntegerValue]:1,hold=[a[@"duration_ms"]isKindOfClass:NSNumber.class]?[a[@"duration_ms"]unsignedIntegerValue]:0;
             for(NSUInteger n=0;n<count;n++){
-                if(OACheck(request)||!OATargetFocused(pid,request))return OAError(@"native_input_indeterminate",@"Focus/cancellation changed during explicit click sequence");
+                if(OACheck(request))return n?OAError(@"native_input_indeterminate",@"Cancelled during explicit click sequence"):OAError(@"native_cancelled",@"Input was not started");
                 CGEventRef down=OAMouse(downType,point,button,n+1,a);if(!down)return OAError(@"native_event_failed",@"Cannot construct mouse event");CGEventSetIntegerValueField(down,kCGMouseEventClickState,n+1);OABindMouse(down,a);CGEventPostToPid(pid,down);CFRelease(down);
                 if([action isEqual:@"drag"]){NSArray *to=a[@"to_coordinate"];point=CGPointMake([a[@"x"] doubleValue]+[to[0] doubleValue],[a[@"y"] doubleValue]+[to[1] doubleValue]);CGEventRef drag=OAMouse(middle?kCGEventOtherMouseDragged:(right?kCGEventRightMouseDragged:kCGEventLeftMouseDragged),point,button,n+1,a);if(drag){OABindMouse(drag,a);CGEventPostToPid(pid,drag);CFRelease(drag);}}
                 NSTimeInterval until=NSDate.timeIntervalSinceReferenceDate+hold/1000.0;while(NSDate.timeIntervalSinceReferenceDate<until&&!OACheck(request))usleep(10000);

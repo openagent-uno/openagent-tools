@@ -14,9 +14,11 @@ use rmcp::{
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 
-use crate::{accessibility, advanced, capture, input, record, scaling};
+use crate::outcome::{Effect, Route};
+use crate::{accessibility, advanced, capture, input, record, scaling, window_control};
 
 /// All actions supported by the `computer` tool.
 /// Names are snake_case to match the MCP protocol surface (= TS enum values).
@@ -65,12 +67,16 @@ pub struct ComputerArgs {
     /// * right_click: Click the right mouse button. If coordinate is provided, moves to that position first.
     /// * middle_click: Click the middle mouse button. If coordinate is provided, moves to that position first.
     /// * double_click: Double-click the left mouse button. If coordinate is provided, moves to that position first.
-    /// * scroll: Scroll the screen in a specified direction. Requires coordinate (moves there first) and text parameter with direction: "up", "down", "left", or "right". Optionally append ":N" to scroll N pixels (default 300), e.g. "down:500".
+    /// * scroll: Scroll the screen in a specified direction. Requires coordinate (moves there first) and text with a direction: "up", "down", "left" or "right", optionally followed by ":N" pixels (1-10000, default 300), e.g. "down:500". Systems that only accept whole wheel steps round to the nearest step and report wheel_steps.
     /// * get_screenshot: Take a screenshot of the screen.
     pub action: Action,
     /// `(x, y)`: The x (pixels from the left edge) and y (pixels from the top edge) coordinates in API image space; scaled to logical screen by the server.
     #[serde(default)]
     pub coordinate: Option<[i32; 2]>,
+    /// `left_click_drag` only: where the drag starts, in the same space as
+    /// coordinate. Without it the drag starts where the cursor is.
+    #[serde(default)]
+    pub start_coordinate: Option<[i32; 2]>,
     /// Exact display ID from computer_list_displays. Coordinates and screenshot
     /// ROI are relative to this display. Omit to retain primary-display behavior.
     #[serde(default)]
@@ -98,6 +104,24 @@ pub struct ComputerArgs {
     /// if `stop_screen_recording` hasn't been called yet.
     #[serde(default)]
     pub max_duration_seconds: Option<u32>,
+    /// `get_screenshot` only: milliseconds to wait before the capture, 0-5000.
+    /// By default the server waits only what is left of 300 ms after its last
+    /// mouse or keyboard action.
+    #[serde(default)]
+    pub settle_ms: Option<u32>,
+}
+
+/// Time an interface normally needs to draw the result of an input event.
+const SETTLE: Duration = Duration::from_millis(300);
+const MAX_SETTLE_MS: u32 = 5_000;
+
+/// How long a screenshot still has to wait, given the last input action.
+fn settle_delay(requested: Option<u32>, since_input: Option<Duration>) -> Result<Duration> {
+    match requested {
+        Some(value) if value > MAX_SETTLE_MS => Err(anyhow!("invalid_settle: settle_ms must be from 0 to {MAX_SETTLE_MS}")),
+        Some(value) => Ok(Duration::from_millis(value as u64)),
+        None => Ok(since_input.map_or(Duration::ZERO, |elapsed| SETTLE.saturating_sub(elapsed))),
+    }
 }
 
 /// Re-resolve an exact window from the current OS inventory. Both identifiers
@@ -144,6 +168,8 @@ pub struct ComputerControlServer {
     tool_router: ToolRouter<Self>,
     /// Lazily initialized; `None` until the first action that needs input control.
     input: Arc<Mutex<Option<input::InputController>>>,
+    /// When this server last moved the mouse or pressed a key.
+    last_input: Arc<std::sync::Mutex<Option<Instant>>>,
     /// The active recording, if any. Only one recording may run at a time —
     /// we hold the `RecordingSession` here so `stop_screen_recording` can
     /// reclaim it. `None` means no recording is active.
@@ -152,6 +178,7 @@ pub struct ComputerControlServer {
     discovered_displays: Arc<std::sync::Mutex<HashMap<u32, DisplayIdentity>>>,
     accessibility: Arc<std::sync::Mutex<accessibility::AccessibilityService>>,
     native_requests: Arc<std::sync::Mutex<()>>,
+    windows: Arc<std::sync::Mutex<window_control::WindowControl>>,
 }
 
 #[tool_router(router = tool_router)]
@@ -161,10 +188,12 @@ impl ComputerControlServer {
         Self {
             tool_router: Self::tool_router(),
             input: Arc::new(Mutex::new(None)),
+            last_input: Arc::new(std::sync::Mutex::new(None)),
             recording: Arc::new(Mutex::new(None)),
             discovered_displays: Arc::new(std::sync::Mutex::new(HashMap::new())),
             accessibility: Arc::new(std::sync::Mutex::new(accessibility::AccessibilityService::default())),
             native_requests: Arc::new(std::sync::Mutex::new(())),
+            windows: Arc::new(std::sync::Mutex::new(window_control::WindowControl::default())),
         }
     }
 
@@ -176,6 +205,18 @@ impl ComputerControlServer {
             Ok(result) => result,
             Err(e) => CallToolResult::error(vec![Content::text(format!("{e:#}"))]),
         }
+    }
+
+    /// Read one window as compact text.
+    #[tool(annotations(read_only_hint = true), description = "Read one window as short text, without bringing it to the front (macOS only). Prefer this to screenshots. Without window_id it lists the open windows. Each line that starts with a number is an element for computer_act; the number stays valid while the element exists. Use query to find something, element for one part or a full text, since for only what changed, wait to wait for a text or element, image for a picture of this window only. Needs Accessibility permission; image and window titles may need Screen Recording.")]
+    pub async fn computer_observe(&self, params: Parameters<window_control::ObserveArgs>) -> CallToolResult {
+        self.window_request(move |control, cancelled| window_control::observe_with_image(control, &params.0, "", cancelled)).await
+    }
+
+    /// Operate one window through its own elements.
+    #[tool(description = "Run 1-20 steps in one window, in the background (macOS only): press, set_value, type, key, select, select_text, focus, scroll, reveal, show_menu, menu, click, drag, wait, perform. Use element numbers from computer_observe. The first failure stops the rest. Each step reports its route, its effect (confirmed, changed, none_seen or unverified) or a refusal code and whether anything was sent; the result lists what changed in the window. After outcome_unknown observe before repeating. A step answered with needs_foreground works only with route foreground, which interrupts the person. Password fields are refused.")]
+    pub async fn computer_act(&self, params: Parameters<window_control::ActArgs>) -> CallToolResult {
+        self.window_request(move |control, cancelled| control.act(&params.0, "", cancelled).map(|result| (result, None))).await
     }
 
     /// Inspect visible desktop windows without initializing keyboard control.
@@ -238,10 +279,10 @@ impl ComputerControlServer {
     #[tool(annotations(read_only_hint = true),description = "Report native macOS OS grants, exact app identity and actual input/clipboard/system-audio backend support. Optional app_ref must belong to this host principal. This is capability/permission reporting, not an OpenAI risk/approval service; current host authorization is always required and no tool argument grants it.")]
     pub async fn computer_app_policy(&self,params:Parameters<advanced::PolicyArgs>)->CallToolResult {let mut a=serde_json::json!({"op":"app_policy"});if let Some(id)=params.0.app_ref{a["app_ref"]=serde_json::json!(id);}self.native_request_tool(a).await}
 
-    #[tool(description = "Send bounded native input to one exact single-use window snapshot. input.action is explicit focus, key, type, click, drag or scroll. Other actions require that same app/window already focused; events target its PID and never another app. Coordinates are window-relative logical points. Physical key chords are explicit macOS key names. Snapshot/process/window/state are revalidated; partial/uncertain input is not replayed.")]
+    #[tool(description = "Send bounded native input to one exact single-use window snapshot. input.action is explicit focus, key, type, click, drag or scroll. Everything except focus works while another app is in front; key and type need this window to hold its own app's keyboard focus. Events target its PID and never another app; a window may ignore them, so check the effect. Coordinates are window-relative logical points. Physical key chords are explicit macOS key names. Snapshot/process/window/state are revalidated; partial/uncertain input is not replayed.")]
     pub async fn computer_window_input(&self,params:Parameters<advanced::WindowInputArgs>)->CallToolResult {let a=params.0;self.native_mutation(a.snapshot_id,a.element_id.unwrap_or_else(||"element-0".into()),accessibility::Mutation::Input(a.input)).await}
 
-    #[tool(description = "Select text in one observed native non-secure field. Pass either UTF-16 start+length or one exact text match optionally disambiguated by adjacent prefix/suffix; mode text/before/after selects the match or caret. Surrogate-splitting, out-of-range and ambiguous matches fail. Requires exact app/window focus and a writable native selection range; no clipboard or coordinate fallback. Consumes snapshot.")]
+    #[tool(description = "Select text in one observed native non-secure field. Pass either UTF-16 start+length or one exact text match optionally disambiguated by adjacent prefix/suffix; mode text/before/after selects the match or caret. Surrogate-splitting, out-of-range and ambiguous matches fail. Works in the background; requires a writable native selection range; no clipboard or coordinate fallback. Consumes snapshot.")]
     pub async fn computer_select_text(&self,params:Parameters<advanced::SelectArgs>)->CallToolResult {let a=params.0;self.native_mutation(a.snapshot_id,a.element_id,accessibility::Mutation::Select(a.selection)).await}
 
     #[tool(description = "Perform exactly one native_action advertised on the observed element, including secondary actions such as AXRaise/AXIncrement/AXDecrement when available. Exact identity/state/ownership are revalidated and snapshot consumed. Never guess action names or repeat an uncertain mutation.")]
@@ -279,12 +320,29 @@ impl ServerHandler for ComputerControlServer {
                 env!("CARGO_PKG_VERSION"),
             ))
             .with_instructions(
-                "Cross-platform mouse/keyboard/screenshot MCP for desktop GUI control.",
+                "Cross-platform mouse/keyboard/screenshot MCP for desktop GUI control. For one window on macOS prefer computer_observe and computer_act: they read it as text and work in the background. The computer tool takes over the shared pointer and keyboard.",
             )
     }
 }
 
 impl ComputerControlServer {
+    async fn window_request<F>(&self, run: F) -> CallToolResult
+    where
+        F: FnOnce(&mut window_control::WindowControl, &std::sync::atomic::AtomicBool) -> Result<(serde_json::Value, Option<capture::WindowPicture>), crate::outcome::Refusal> + Send + 'static,
+    {
+        let windows = self.windows.clone();
+        let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let _guard = AccessibilityCancellationGuard(cancelled.clone());
+        let result = tokio::task::spawn_blocking(move || {
+            // A panic in an earlier request must not disable the tool for good.
+            let mut control = windows.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            run(&mut control, &cancelled)
+        }).await;
+        window_result(match result {
+            Ok(result) => result,
+            Err(_) => Err(crate::outcome::Refusal::unknown("The operation stopped unexpectedly. Observe the window before repeating it.")),
+        })
+    }
     async fn native_request_tool(&self,arguments:serde_json::Value)->CallToolResult {
         let serial=self.native_requests.clone();let cancelled=Arc::new(std::sync::atomic::AtomicBool::new(false));let _guard=AccessibilityCancellationGuard(cancelled.clone());
         let result=tokio::task::spawn_blocking(move||{let _serial=serial.lock().map_err(|_|anyhow!("native request lock poisoned"))?;advanced::request(arguments,cancelled,None)}).await;
@@ -346,17 +404,14 @@ impl ComputerControlServer {
     }
 
     fn capture_window(args: WindowArgs) -> Result<CallToolResult> {
-        let window = Self::windows()?.into_iter().find(|window|
-            window.id().ok() == Some(args.window_id) && window.pid().ok() == Some(args.pid))
-            .ok_or_else(|| anyhow!("window target is stale or unavailable; list windows again"))?;
-        let image = window.capture_image().context("capture selected window")?;
-        let (bytes, width, height) = capture::downsample_and_encode(image)?;
+        let picture = capture::window_picture(args.window_id, Some(args.pid))?;
         Ok(CallToolResult::success(vec![
             Content::text(serde_json::to_string(&serde_json::json!({
                 "window_id": args.window_id, "pid": args.pid,
-                "image_width": width, "image_height": height,
+                "image_width": picture.width, "image_height": picture.height,
+                "window_width": picture.points.0, "window_height": picture.points.1,
             }))?),
-            Content::image(base64_encode(&bytes), "image/png"),
+            Content::image(base64_encode(&picture.png), "image/png"),
         ]))
     }
 
@@ -377,18 +432,22 @@ impl ComputerControlServer {
         }
 
         // Scale coordinate from API space to logical screen space, if given.
-        let logical_coord: Option<(i32, i32)> = match args.coordinate {
-            None => None,
-            Some([ax, ay]) => {
-                let (lw, lh) = self.logical_display_size(args.display_id)?;
-                let (origin_x, origin_y) = self.display_origin(args.display_id)?;
-                Some(scaling::api_to_display_global(ax, ay, lw, lh, origin_x, origin_y)
-                    .map_err(|error| anyhow!(error))?)
-            }
+        let to_screen = |[ax, ay]: [i32; 2]| -> Result<(i32, i32)> {
+            let (lw, lh) = self.logical_display_size(args.display_id)?;
+            let (origin_x, origin_y) = self.display_origin(args.display_id)?;
+            scaling::api_to_display_global(ax, ay, lw, lh, origin_x, origin_y).map_err(|error| anyhow!(error))
         };
+        let logical_coord = args.coordinate.map(to_screen).transpose()?;
+        let drag_from = args.start_coordinate.map(to_screen).transpose()?;
         if args.display_id.is_some() && logical_coord.is_none() && matches!(args.action,
             Action::LeftClick | Action::RightClick | Action::MiddleClick | Action::DoubleClick) {
             return Err(anyhow!("A click on an explicit display requires a coordinate on that display"));
+        }
+
+        match args.action {
+            Action::GetCursorPosition => return self.cursor_result(args.display_id).await,
+            Action::GetScreenshot => return self.screenshot_result(args).await,
+            _ => {}
         }
 
         let mut input_guard = self.input.lock().await;
@@ -398,6 +457,8 @@ impl ComputerControlServer {
             *input_guard = Some(input::InputController::new().context("InputController init")?);
         }
         let input = input_guard.as_mut().unwrap();
+        // Also after a failure: part of the action may have reached the screen.
+        let _acted = MarkInput(&self.last_input);
         match args.action {
             Action::Key => {
                 let text = args.text.ok_or_else(|| anyhow!("Text required for key"))?;
@@ -422,7 +483,7 @@ impl ComputerControlServer {
             Action::LeftClickDrag => {
                 let to = logical_coord
                     .ok_or_else(|| anyhow!("Coordinate required for left_click_drag"))?;
-                input.left_click_drag(to)?;
+                input.left_click_drag(drag_from, to)?;
                 Ok(ok())
             }
             Action::RightClick => {
@@ -444,143 +505,83 @@ impl ComputerControlServer {
                     anyhow!("Text required for scroll (direction like \"up\", \"down:5\")")
                 })?;
                 let (dir, amt) = input::parse_scroll_text(&text)?;
-                input.scroll(at, dir, amt)?;
-                Ok(ok())
-            }
-            Action::GetCursorPosition => {
-                let (lx, ly) = input.cursor_position()?;
-                let (lw, lh) = self.logical_display_size(args.display_id)?;
-                let (origin_x, origin_y) = self.display_origin(args.display_id)?;
-                // Convert logical → API image space (inverse of the scaling we apply).
-                let scale = 1.0 / scaling::api_to_logical_scale(lw, lh);
-                let ax = ((lx - origin_x) as f64 * scale).round() as i32;
-                let ay = ((ly - origin_y) as f64 * scale).round() as i32;
-                Ok(CallToolResult::success(vec![Content::text(
-                    serde_json::to_string(&serde_json::json!({ "x": ax, "y": ay,
-                        "on_display": lx >= origin_x && ly >= origin_y &&
-                            lx < origin_x + lw as i32 && ly < origin_y + lh as i32 }))
-                        .context("serialize cursor position")?,
-                )]))
-            }
-            Action::GetScreenshot => {
-                // Release the lock while we sleep so other actions can run.
-                // `input` is a &mut ref into `input_guard`; dropping the guard releases the lock.
-                let _ = input;
-                drop(input_guard);
-                // Wait 1 s for animations / loading to settle (matches TS: setTimeout(1000)).
-                tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
-
-                // Re-acquire to read cursor position.
-                let mut input_guard2 = self.input.lock().await;
-                if input_guard2.is_none() {
-                    *input_guard2 = Some(
-                        input::InputController::new().context("InputController init")?,
-                    );
+                let scrolled = input.scroll(at, dir, amt)?;
+                let mut result = global_result();
+                result["pixels"] = serde_json::json!(scrolled.pixels);
+                if let Some(steps) = scrolled.wheel_steps {
+                    result["wheel_steps"] = serde_json::json!(steps);
                 }
-                let (cx_logical, cy_logical) = input_guard2.as_mut().unwrap().cursor_position()?;
-                drop(input_guard2);
-
-                // Resolve optional ROI to logical coords. We need the full
-                // display size first so scaling::api_region_to_logical can
-                // convert from API image space.
-                let (disp_w, disp_h) = self.logical_display_size(args.display_id)?;
-                let logical_region = match args.region {
-                    None => None,
-                    Some(r) => Some(
-                        scaling::api_region_to_logical(r, disp_w, disp_h)
-                            .map_err(|e| anyhow!(e))?,
-                    ),
-                };
-
-                let cap = match args.display_id {
-                    Some(display_id) => capture::capture_display_region(
-                        self.display(Some(display_id))?, logical_region)?,
-                    None => capture::capture_primary_display_region(logical_region)?,
-                };
-                let (origin_x, origin_y) = self.display_origin(args.display_id)?;
-                let cx_logical = cx_logical - origin_x;
-                let cy_logical = cy_logical - origin_y;
-
-                // Compute crosshair position in the (possibly cropped)
-                // output image. When an ROI was requested, we shift the
-                // cursor by the region origin and scale by the crop's
-                // downsample factor; if the cursor is outside the crop we
-                // simply skip drawing the crosshair rather than painting a
-                // misleading mark at the image edge.
-                let (cx, cy, draw_crosshair) = match logical_region {
-                    None => {
-                        let scale_logical_to_api = 1.0
-                            / scaling::api_to_logical_scale(
-                                cap.logical_width,
-                                cap.logical_height,
-                            );
-                        (
-                            (cx_logical as f64 * scale_logical_to_api).round() as i32,
-                            (cy_logical as f64 * scale_logical_to_api).round() as i32,
-                            true,
-                        )
-                    }
-                    Some(r) => {
-                        let inside = cx_logical >= 0 && cy_logical >= 0
-                            && (cx_logical as u32) >= r.x
-                            && (cx_logical as u32) < r.x + r.w
-                            && (cy_logical as u32) >= r.y
-                            && (cy_logical as u32) < r.y + r.h;
-                        if !inside {
-                            (0, 0, false)
-                        } else {
-                            // Scale from cropped-logical to cropped-output.
-                            let sx = cap.reported_width as f64 / r.w as f64;
-                            let sy = cap.reported_height as f64 / r.h as f64;
-                            (
-                                ((cx_logical as u32 - r.x) as f64 * sx).round() as i32,
-                                ((cy_logical as u32 - r.y) as f64 * sy).round() as i32,
-                                true,
-                            )
-                        }
-                    }
-                };
-
-                // Draw crosshair onto the captured (already downsampled) image.
-                let mut img =
-                    image::load_from_memory(&cap.png_bytes)
-                        .context("load captured PNG")?
-                        .to_rgba8();
-                if draw_crosshair {
-                    capture::draw_crosshair(&mut img, cx, cy);
-                }
-
-                // Re-encode to PNG.
-                let mut png_buf =
-                    std::io::Cursor::new(Vec::with_capacity(cap.png_bytes.len()));
-                use image::ImageEncoder;
-                image::codecs::png::PngEncoder::new(&mut png_buf)
-                    .write_image(
-                        img.as_raw(),
-                        img.width(),
-                        img.height(),
-                        image::ExtendedColorType::Rgba8,
-                    )
-                    .context("encode PNG with crosshair")?;
-
-                let b64 = base64_encode(&png_buf.into_inner());
-                let img_content = Content::image(b64, "image/png");
-                let meta = Content::text(
-                    serde_json::to_string(&serde_json::json!({
-                        "image_width": cap.reported_width,
-                        "image_height": cap.reported_height,
-                    }))
-                    .context("serialize display meta")?,
-                );
-                Ok(CallToolResult::success(vec![meta, img_content]))
+                Ok(CallToolResult::success(vec![Content::text(result.to_string())]))
             }
-            // Recording actions are routed before this match (they don't
-            // need the input controller). These arms are unreachable in
-            // practice but satisfy the exhaustiveness check.
-            Action::StartScreenRecording | Action::StopScreenRecording => {
-                unreachable!("recording actions are dispatched before input controller init");
+            // Read-only and recording actions are routed before this match.
+            Action::GetCursorPosition | Action::GetScreenshot | Action::StartScreenRecording | Action::StopScreenRecording => {
+                unreachable!("dispatched before input controller init");
             }
         }
+    }
+
+    /// Reading the pointer needs no input permission on macOS.
+    async fn pointer(&self) -> Result<(i32, i32)> {
+        #[cfg(target_os = "macos")]
+        return crate::native::cursor_position();
+        #[cfg(not(target_os = "macos"))]
+        {
+            let mut guard = self.input.lock().await;
+            if guard.is_none() {
+                *guard = Some(input::InputController::new().context("InputController init")?);
+            }
+            guard.as_ref().unwrap().cursor_position()
+        }
+    }
+
+    async fn cursor_result(&self, display_id: Option<u32>) -> Result<CallToolResult> {
+        let (lx, ly) = self.pointer().await?;
+        let (lw, lh) = self.logical_display_size(display_id)?;
+        let (origin_x, origin_y) = self.display_origin(display_id)?;
+        // Convert logical → API image space (inverse of the scaling we apply).
+        let scale = 1.0 / scaling::api_to_logical_scale(lw, lh);
+        let ax = ((lx - origin_x) as f64 * scale).round() as i32;
+        let ay = ((ly - origin_y) as f64 * scale).round() as i32;
+        Ok(CallToolResult::success(vec![Content::text(
+            serde_json::to_string(&serde_json::json!({ "x": ax, "y": ay,
+                "on_display": lx >= origin_x && ly >= origin_y &&
+                    lx < origin_x + lw as i32 && ly < origin_y + lh as i32 }))
+                .context("serialize cursor position")?,
+        )]))
+    }
+
+    async fn screenshot_result(&self, args: ComputerArgs) -> Result<CallToolResult> {
+        let since_input = self.last_input.lock().map_err(|_| anyhow!("input state lock poisoned"))?.map(|at| at.elapsed());
+        tokio::time::sleep(settle_delay(args.settle_ms, since_input)?).await;
+        // The pointer only adds a mark: without it the picture is still useful.
+        let pointer = self.pointer().await.ok();
+
+        // Resolve optional ROI to logical coords. We need the full
+        // display size first so scaling::api_region_to_logical can
+        // convert from API image space.
+        let (disp_w, disp_h) = self.logical_display_size(args.display_id)?;
+        let logical_region = match args.region {
+            None => None,
+            Some(r) => Some(
+                scaling::api_region_to_logical(r, disp_w, disp_h)
+                    .map_err(|e| anyhow!(e))?,
+            ),
+        };
+
+        let cap = match args.display_id {
+            Some(display_id) => capture::capture_display_region(
+                self.display(Some(display_id))?, logical_region)?,
+            None => capture::capture_primary_display_region(logical_region)?,
+        };
+        let (origin_x, origin_y) = self.display_origin(args.display_id)?;
+        let mut cap = cap;
+        let mark = pointer.and_then(|(x, y)| crosshair((x - origin_x, y - origin_y), logical_region, &cap));
+        if let Some((x, y)) = mark {
+            capture::draw_crosshair(&mut cap.image, x, y);
+        }
+        let img_content = Content::image(base64_encode(&cap.png()?), "image/png");
+        let meta = Content::text(screenshot_meta(&cap, args.region).to_string());
+        Ok(CallToolResult::success(vec![meta, img_content]))
     }
 
     /// Resolve the recording output path: use the caller-provided path if any,
@@ -673,11 +674,61 @@ impl ComputerControlServer {
     }
 }
 
-/// Returns a `{"ok": true}` success result.
+/// One JSON text, then the picture if there is one. A result that is not ok is an
+/// MCP error with the same structure.
+fn window_result(result: Result<(serde_json::Value, Option<capture::WindowPicture>), crate::outcome::Refusal>) -> CallToolResult {
+    let (value, picture) = result.unwrap_or_else(|refusal| (refusal.json(), None));
+    let mut content = vec![Content::text(value.to_string())];
+    if let Some(picture) = picture {
+        content.push(Content::image(base64_encode(&picture.png), "image/png"));
+    }
+    if value["ok"] == serde_json::json!(true) { CallToolResult::success(content) } else { CallToolResult::error(content) }
+}
+
+/// Global input is only known to have been sent: nothing here can tell which
+/// window received it or what it did.
+fn global_result() -> serde_json::Value {
+    serde_json::json!({ "ok": true, "route": Route::GlobalInput.as_str(), "effect": Effect::Unverified.as_str() })
+}
+
 fn ok() -> CallToolResult {
-    CallToolResult::success(vec![Content::text(
-        serde_json::json!({ "ok": true }).to_string(),
-    )])
+    CallToolResult::success(vec![Content::text(global_result().to_string())])
+}
+
+/// Remembers when input was last sent, also when the action failed half way.
+struct MarkInput<'a>(&'a std::sync::Mutex<Option<Instant>>);
+impl Drop for MarkInput<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut last) = self.0.lock() {
+            *last = Some(Instant::now());
+        }
+    }
+}
+
+/// Pointer position in the picture, or nothing when it is outside of it: a mark
+/// at the edge would mislead.
+/// A detail picture has its own scale: without the region the caller cannot turn
+/// a pixel in it into a coordinate.
+fn screenshot_meta(picture: &capture::CaptureResult, region: Option<[i32; 4]>) -> serde_json::Value {
+    let mut meta = serde_json::json!({"image_width": picture.reported_width, "image_height": picture.reported_height});
+    if let Some(region) = region {
+        meta["region"] = serde_json::json!(region);
+        meta["coordinates_per_pixel"] = serde_json::json!([
+            region[2] as f64 / picture.reported_width.max(1) as f64,
+            region[3] as f64 / picture.reported_height.max(1) as f64,
+        ]);
+    }
+    meta
+}
+
+fn crosshair(pointer: (i32, i32), region: Option<scaling::LogicalRegion>, picture: &capture::CaptureResult) -> Option<(i32, i32)> {
+    let area = region.unwrap_or(scaling::LogicalRegion { x: 0, y: 0, w: picture.logical_width, h: picture.logical_height });
+    let (x, y) = (pointer.0 - area.x as i32, pointer.1 - area.y as i32);
+    if x < 0 || y < 0 || x >= area.w as i32 || y >= area.h as i32 {
+        return None;
+    }
+    let scaled = |value: i32, shown: u32, real: u32| (value as f64 * shown as f64 / real as f64).round() as i32;
+    Some((scaled(x, picture.reported_width, area.w), scaled(y, picture.reported_height, area.h)))
 }
 
 fn base64_encode(bytes: &[u8]) -> String {
@@ -694,4 +745,65 @@ fn native_result(result:std::result::Result<anyhow::Result<serde_json::Value>,to
    CallToolResult::success(content)
   },Ok(Err(error))=>CallToolResult::error(vec![Content::text(format!("{error:#}"))]),Err(error)=>CallToolResult::error(vec![Content::text(format!("native_worker_failed:{error}"))])
  }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_screenshot_waits_only_for_input_that_was_just_sent() {
+        // It used to wait one second every time.
+        assert_eq!(settle_delay(None, None).unwrap(), Duration::ZERO);
+        assert_eq!(settle_delay(None, Some(Duration::from_millis(100))).unwrap(), Duration::from_millis(200));
+        assert_eq!(settle_delay(None, Some(Duration::from_secs(5))).unwrap(), Duration::ZERO);
+        assert_eq!(settle_delay(Some(0), Some(Duration::ZERO)).unwrap(), Duration::ZERO);
+        assert_eq!(settle_delay(Some(1000), None).unwrap(), Duration::from_secs(1));
+        assert!(settle_delay(Some(5001), None).is_err());
+    }
+
+    #[test]
+    fn an_input_action_is_remembered_even_when_it_fails() {
+        let last = std::sync::Mutex::new(None);
+        fn act(last: &std::sync::Mutex<Option<Instant>>) -> Result<()> {
+            let _acted = MarkInput(last);
+            Err(anyhow!("failed half way"))
+        }
+        assert!(act(&last).is_err());
+        assert!(last.lock().unwrap().is_some());
+    }
+
+    #[test]
+    fn a_refused_window_request_is_an_mcp_error_with_a_code() {
+        let refused = window_result(Err(crate::outcome::Refusal::new(crate::outcome::Code::NeedsForeground, "m")));
+        assert_eq!(refused.is_error, Some(true));
+        let text = serde_json::to_value(&refused.content[0]).unwrap()["text"].as_str().unwrap().to_string();
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&text).unwrap(), serde_json::json!({"ok": false, "code": "needs_foreground", "message": "m", "sent": "no"}));
+        assert_eq!(window_result(Ok((serde_json::json!({"ok": true}), None))).is_error, Some(false));
+    }
+
+    #[test]
+    fn a_region_picture_says_how_to_turn_its_pixels_into_coordinates() {
+        let picture = capture::CaptureResult { reported_width: 500, reported_height: 250, image: image::RgbaImage::new(500, 250), logical_width: 250, logical_height: 125 };
+        assert_eq!(screenshot_meta(&picture, None), serde_json::json!({"image_width": 500, "image_height": 250}));
+        let meta = screenshot_meta(&picture, Some([10, 20, 250, 125]));
+        assert_eq!((&meta["region"], &meta["coordinates_per_pixel"]), (&serde_json::json!([10, 20, 250, 125]), &serde_json::json!([0.5, 0.5])));
+    }
+
+    #[test]
+    fn global_input_never_claims_an_effect() {
+        let result = global_result();
+        assert_eq!((result["ok"].as_bool(), result["route"].as_str(), result["effect"].as_str()), (Some(true), Some("global_input"), Some("unverified")));
+    }
+
+    #[test]
+    fn the_crosshair_marks_the_pointer_only_inside_the_picture() {
+        let picture = capture::CaptureResult { image: image::RgbaImage::new(1, 1), reported_width: 500, reported_height: 250, logical_width: 1000, logical_height: 500 };
+        assert_eq!(crosshair((200, 100), None, &picture), Some((100, 50)));
+        assert_eq!(crosshair((-1, 100), None, &picture), None);
+        assert_eq!(crosshair((1000, 100), None, &picture), None);
+        let region = scaling::LogicalRegion { x: 100, y: 100, w: 250, h: 125 };
+        assert_eq!(crosshair((150, 110), Some(region), &picture), Some((100, 20)));
+        assert_eq!(crosshair((50, 110), Some(region), &picture), None);
+    }
 }

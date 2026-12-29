@@ -135,6 +135,8 @@ int oa_live_supported(void) { if(@available(macOS 12.3,*))return 1;return 0; }
 void oa_live_application_initialize(void) {
     @autoreleasepool { [NSApplication sharedApplication];[NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited]; }
 }
+// Sleeps in the run loop until there is work, one second, or a stop below.
 void oa_live_application_pump(void) {
-    @autoreleasepool { [NSRunLoop.currentRunLoop runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]]; }
+    @autoreleasepool { if (CFRunLoopRunInMode(kCFRunLoopDefaultMode, 1.0, false) == kCFRunLoopRunFinished) usleep(10000); }
 }
+void oa_live_application_stop(void) { CFRunLoopStop(CFRunLoopGetMain()); CFRunLoopWakeUp(CFRunLoopGetMain()); }
