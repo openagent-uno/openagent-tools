@@ -8,7 +8,11 @@ access. It defines no account, enrollment, UI or sharing policy.
 Native desktop requests use the versioned `openagent-desktop/1` adapter of the
 canonical computer-control sidecar (`--desktop-stdio`). File and shell execution
 and native/browser resource ownership are implemented here, never copied into
-hosts. `stop` retires only owned processes; uncertain mutations are not replayed. The host
+hosts. `stop` retires only owned processes; uncertain mutations are not replayed.
+On macOS the helper also reads and operates one window in the background
+(`observe` and `act`, announced in `hello.capabilities`); a cancelled native call
+ends only the helper, and `ComputerNativeError.outcome` tells whether it may have
+had an effect. See "Desktop stdio requests" in `docs/desktop-tools.md`. The host
 bridge allows a cold helper 60 s to initialize (`initializeTimeoutMs`, at most
 five minutes); later control requests keep 10 s.
 

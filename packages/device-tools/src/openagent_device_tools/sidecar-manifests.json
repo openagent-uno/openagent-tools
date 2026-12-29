@@ -34,7 +34,7 @@
       },
       {
         "classification": "mutating",
-        "description": "Open a new blank tab and return its tab ID.",
+        "description": "Open a new blank tab in the background and return its tab ID. Close it with tabs_close_mcp when done.",
         "input_schema": {
           "$schema": "http://json-schema.org/draft-07/schema#",
           "properties": {},
@@ -44,17 +44,45 @@
       },
       {
         "classification": "mutating",
-        "description": "Open URL in the exact tab, or navigate back/forward. Prefer observe:\"compact\" for controls at DOM readiness without waiting for media.",
+        "description": "Close one tab, or with scope:\"session\" every tab you opened. A page with unsaved input can ask first: answer it with browser_dialog.",
+        "input_schema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "properties": {
+            "scope": {
+              "description": "Close all tabs this session opened. Use instead of tabId.",
+              "enum": [
+                "session"
+              ],
+              "type": "string"
+            },
+            "tabId": {
+              "description": "Tab ID from tabs_context_mcp. List tabs again after a restart.",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991,
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        },
+        "name": "tabs_close_mcp"
+      },
+      {
+        "classification": "mutating",
+        "description": "Open URL in the exact tab, or navigate back/forward. Returns the loaded page as text with refs, or why it did not load. observe:\"compact\" does not wait for images.",
         "input_schema": {
           "$schema": "http://json-schema.org/draft-07/schema#",
           "properties": {
             "observe": {
-              "const": "compact",
-              "description": "Return current visible controls and refs in this call. Prefer this over a separate read or screenshot.",
+              "description": "Text returned: what changed (default), the whole viewport, or none.",
+              "enum": [
+                "changes",
+                "compact",
+                "none"
+              ],
               "type": "string"
             },
             "tabId": {
-              "description": "Opaque tab ID from the current tabs_context_mcp result. List tabs again after a controller restart.",
+              "description": "Tab ID from tabs_context_mcp. List tabs again after a restart.",
               "exclusiveMinimum": 0,
               "maximum": 9007199254740991,
               "type": "integer"
@@ -74,7 +102,7 @@
       },
       {
         "classification": "mutating",
-        "description": "Click via left_click, type, key or scroll in the exact tab. Prefer a ref with observe:\"compact\". Wait for specific changes with browser_locate. Use screenshots only for pixels.",
+        "description": "Click via left_click, type, key or scroll in the exact tab, without bringing it to the front. Prefer a ref. The result says what changed, so take a screenshot only for pixels. Wait for specific changes with browser_locate.",
         "input_schema": {
           "$schema": "http://json-schema.org/draft-07/schema#",
           "properties": {
@@ -117,12 +145,16 @@
               "type": "string"
             },
             "observe": {
-              "const": "compact",
-              "description": "Return current visible controls and refs in this call. Prefer this over a separate read or screenshot.",
+              "description": "Text returned: what changed (default), the whole viewport, or none.",
+              "enum": [
+                "changes",
+                "compact",
+                "none"
+              ],
               "type": "string"
             },
             "ref": {
-              "description": "Element ref from find/read_page (alternative to coordinate).",
+              "description": "Element ref from any page text (alternative to coordinate).",
               "type": "string"
             },
             "region": {
@@ -139,6 +171,10 @@
               "maximum": 100,
               "minimum": 1,
               "type": "integer"
+            },
+            "screenshot": {
+              "description": "Also return a screenshot taken after the action.",
+              "type": "boolean"
             },
             "scroll_amount": {
               "description": "Scroll ticks (default 3).",
@@ -166,13 +202,13 @@
               "type": "array"
             },
             "tabId": {
-              "description": "Opaque tab ID from the current tabs_context_mcp result. List tabs again after a controller restart.",
+              "description": "Tab ID from tabs_context_mcp. List tabs again after a restart.",
               "exclusiveMinimum": 0,
               "maximum": 9007199254740991,
               "type": "integer"
             },
             "text": {
-              "description": "Text to type, or space-separated keys for the key action (e.g. \"Enter\", \"cmd+a\").",
+              "description": "Text to type, or space-separated keys for the key action (e.g. \"Enter\", \"cmd+a\"; cmd means ctrl outside macOS).",
               "type": "string"
             }
           },
@@ -185,18 +221,67 @@
         "name": "computer"
       },
       {
+        "classification": "mutating",
+        "classification_by_argument": {
+          "action": {
+            "status": "read_only"
+          }
+        },
+        "description": "Answer a JavaScript dialog (alert, confirm, prompt, leave page) that a result reported. The page is paused until you do; nothing answers it for you.",
+        "input_schema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "properties": {
+            "action": {
+              "description": "accept is OK or Leave, dismiss is Cancel or Stay.",
+              "enum": [
+                "status",
+                "accept",
+                "dismiss"
+              ],
+              "type": "string"
+            },
+            "observe": {
+              "description": "Text returned: what changed (default), the whole viewport, or none.",
+              "enum": [
+                "changes",
+                "compact",
+                "none"
+              ],
+              "type": "string"
+            },
+            "tabId": {
+              "description": "Tab ID from tabs_context_mcp. List tabs again after a restart.",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991,
+              "type": "integer"
+            },
+            "text": {
+              "description": "Answer for a prompt.",
+              "maxLength": 10000,
+              "type": "string"
+            }
+          },
+          "required": [
+            "tabId",
+            "action"
+          ],
+          "type": "object"
+        },
+        "name": "browser_dialog"
+      },
+      {
         "classification": "read_only",
-        "description": "Find elements by natural-language description or visible text (e.g. \"search box\", \"log in button\", \"post title containing cats\"). Returns up to 20 matches with refs usable by computer/form_input. The cheapest way to locate something \u2014 prefer it over screenshots.",
+        "description": "Find elements by the words in their role, name, text or placeholder, e.g. \"search box\", \"log in button\". Literal word match, not meaning. Returns the best 20 with refs, frames included. Cheaper than a screenshot.",
         "input_schema": {
           "$schema": "http://json-schema.org/draft-07/schema#",
           "properties": {
             "query": {
-              "description": "What to find.",
+              "description": "Words on or in the element.",
               "minLength": 1,
               "type": "string"
             },
             "tabId": {
-              "description": "Opaque tab ID from the current tabs_context_mcp result. List tabs again after a controller restart.",
+              "description": "Tab ID from tabs_context_mcp. List tabs again after a restart.",
               "exclusiveMinimum": 0,
               "maximum": 9007199254740991,
               "type": "integer"
@@ -212,13 +297,17 @@
       },
       {
         "classification": "mutating",
-        "description": "Fill a field, select an option or toggle a checkbox by its ref. Prefer observe:\"compact\" to include the resulting controls.",
+        "description": "Fill a field, select an option or toggle a checkbox by its ref. Returns what changed.",
         "input_schema": {
           "$schema": "http://json-schema.org/draft-07/schema#",
           "properties": {
             "observe": {
-              "const": "compact",
-              "description": "Return current visible controls and refs in this call. Prefer this over a separate read or screenshot.",
+              "description": "Text returned: what changed (default), the whole viewport, or none.",
+              "enum": [
+                "changes",
+                "compact",
+                "none"
+              ],
               "type": "string"
             },
             "ref": {
@@ -226,7 +315,7 @@
               "type": "string"
             },
             "tabId": {
-              "description": "Opaque tab ID from the current tabs_context_mcp result. List tabs again after a controller restart.",
+              "description": "Tab ID from tabs_context_mcp. List tabs again after a restart.",
               "exclusiveMinimum": 0,
               "maximum": 9007199254740991,
               "type": "integer"
@@ -251,12 +340,24 @@
       },
       {
         "classification": "read_only",
-        "description": "Extract the main readable text of the page (article/body), stripped of markup. Ideal for reading posts, comments, and articles cheaply.",
+        "description": "Readable text of the page (main content, frames included), stripped of markup. Long pages come in parts; the last line says how to continue.",
         "input_schema": {
           "$schema": "http://json-schema.org/draft-07/schema#",
           "properties": {
+            "max_chars": {
+              "description": "Part size (default 20000).",
+              "maximum": 100000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "offset": {
+              "description": "First character, from the previous part.",
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
             "tabId": {
-              "description": "Opaque tab ID from the current tabs_context_mcp result. List tabs again after a controller restart.",
+              "description": "Tab ID from tabs_context_mcp. List tabs again after a restart.",
               "exclusiveMinimum": 0,
               "maximum": 9007199254740991,
               "type": "integer"
@@ -271,12 +372,12 @@
       },
       {
         "classification": "read_only",
-        "description": "Accessibility snapshot with refs. Prefer filter:\"compact\" for viewport controls, headings and status. Use interactive for all controls or all for the full tree. Narrow with depth or ref_id.",
+        "description": "Page as text with refs, frames included. Prefer filter:\"compact\": controls with values, headings, status and text in the viewport. Use interactive for all controls or all for the full tree. A cut result says what is missing and how to get it.",
         "input_schema": {
           "$schema": "http://json-schema.org/draft-07/schema#",
           "properties": {
             "depth": {
-              "description": "Max depth (compact 64, otherwise 15).",
+              "description": "Max element depth (default no limit).",
               "maximum": 100,
               "minimum": 0,
               "type": "integer"
@@ -291,9 +392,15 @@
               "type": "string"
             },
             "max_chars": {
-              "description": "Output cap (compact 4000, otherwise 50000).",
+              "description": "Output cap (compact 4000, otherwise 40000).",
               "maximum": 100000,
               "minimum": 1,
+              "type": "integer"
+            },
+            "offset": {
+              "description": "First row to return, from a truncated interactive or all result.",
+              "maximum": 9007199254740991,
+              "minimum": 0,
               "type": "integer"
             },
             "ref_id": {
@@ -301,7 +408,7 @@
               "type": "string"
             },
             "tabId": {
-              "description": "Opaque tab ID from the current tabs_context_mcp result. List tabs again after a controller restart.",
+              "description": "Tab ID from tabs_context_mcp. List tabs again after a restart.",
               "exclusiveMinimum": 0,
               "maximum": 9007199254740991,
               "type": "integer"
@@ -326,7 +433,7 @@
               "type": "string"
             },
             "tabId": {
-              "description": "Opaque tab ID from the current tabs_context_mcp result. List tabs again after a controller restart.",
+              "description": "Tab ID from tabs_context_mcp. List tabs again after a restart.",
               "exclusiveMinimum": 0,
               "maximum": 9007199254740991,
               "type": "integer"
@@ -370,7 +477,7 @@
               "type": "string"
             },
             "tabId": {
-              "description": "Opaque tab ID from the current tabs_context_mcp result. List tabs again after a controller restart.",
+              "description": "Tab ID from tabs_context_mcp. List tabs again after a restart.",
               "exclusiveMinimum": 0,
               "maximum": 9007199254740991,
               "type": "integer"
@@ -385,7 +492,7 @@
       },
       {
         "classification": "mutating",
-        "description": "Read HTTP requests captured for a tab (recorded from the first time this tool is called on that tab).",
+        "description": "Read HTTP requests of the current page (recorded from the first tool call on that tab).",
         "input_schema": {
           "$schema": "http://json-schema.org/draft-07/schema#",
           "properties": {
@@ -400,7 +507,7 @@
               "type": "integer"
             },
             "tabId": {
-              "description": "Opaque tab ID from the current tabs_context_mcp result. List tabs again after a controller restart.",
+              "description": "Tab ID from tabs_context_mcp. List tabs again after a restart.",
               "exclusiveMinimum": 0,
               "maximum": 9007199254740991,
               "type": "integer"
@@ -430,7 +537,7 @@
               "type": "integer"
             },
             "tabId": {
-              "description": "Opaque tab ID from the current tabs_context_mcp result. List tabs again after a controller restart.",
+              "description": "Tab ID from tabs_context_mcp. List tabs again after a restart.",
               "exclusiveMinimum": 0,
               "maximum": 9007199254740991,
               "type": "integer"
@@ -458,7 +565,7 @@
           "$schema": "http://json-schema.org/draft-07/schema#",
           "properties": {
             "filename": {
-              "description": "Filename (default \"image.png\").",
+              "description": "Plain file name (default \"screenshot.jpg\").",
               "type": "string"
             },
             "imageId": {
@@ -470,7 +577,7 @@
               "type": "string"
             },
             "tabId": {
-              "description": "Opaque tab ID from the current tabs_context_mcp result. List tabs again after a controller restart.",
+              "description": "Tab ID from tabs_context_mcp. List tabs again after a restart.",
               "exclusiveMinimum": 0,
               "maximum": 9007199254740991,
               "type": "integer"
@@ -496,12 +603,12 @@
       },
       {
         "classification": "mutating",
-        "description": "Install a Chromium extension into the agent's browser from its Chrome Web Store ID (the 32-char id in the store URL), or a path to an unpacked extension. It persists across restarts and loads on every launch. Use for capabilities like a VPN/proxy extension \u2014 after installing, open it and sign in / pick options once. Restarts the browser to apply.",
+        "description": "Install a Chromium extension into the agent's browser from its Chrome Web Store ID (the 32-char id in the store URL), or a path to an unpacked extension. It persists across restarts and loads on every launch. Use for capabilities like a VPN/proxy extension — after installing, open it and sign in / pick options once. Restarts the browser to apply.",
         "input_schema": {
           "$schema": "http://json-schema.org/draft-07/schema#",
           "properties": {
             "source": {
-              "description": "Chrome Web Store extension ID (32 chars a\u2013p) or a path to an unpacked extension directory.",
+              "description": "Chrome Web Store extension ID (32 chars a–p) or a path to an unpacked extension directory.",
               "type": "string"
             }
           },
@@ -684,7 +791,7 @@
       },
       {
         "classification": "mutating",
-        "description": "Click, fill, press, select or hover on one exact ref or locator with bounded waits. Pins the actual element and document; no mutation replay after cancellation or uncertain execution.",
+        "description": "Click, fill, press, select or hover on one exact ref or locator with bounded waits, and report what changed. Pins the actual element and document; no mutation replay after cancellation or uncertain execution.",
         "input_schema": {
           "$schema": "http://json-schema.org/draft-07/schema#",
           "properties": {
@@ -747,6 +854,15 @@
                 }
               },
               "type": "object"
+            },
+            "observe": {
+              "description": "Text returned: what changed (default), the whole viewport, or none.",
+              "enum": [
+                "changes",
+                "compact",
+                "none"
+              ],
+              "type": "string"
             },
             "tabId": {
               "maximum": 9007199254740991,
@@ -841,6 +957,15 @@
                 }
               },
               "type": "object"
+            },
+            "observe": {
+              "description": "Text returned: what changed (default), the whole viewport, or none.",
+              "enum": [
+                "changes",
+                "compact",
+                "none"
+              ],
+              "type": "string"
             },
             "tabId": {
               "maximum": 9007199254740991,
@@ -967,6 +1092,15 @@
               "maxItems": 10,
               "type": "array"
             },
+            "observe": {
+              "description": "Text returned: what changed (default), the whole viewport, or none.",
+              "enum": [
+                "changes",
+                "compact",
+                "none"
+              ],
+              "type": "string"
+            },
             "tabId": {
               "maximum": 9007199254740991,
               "minimum": 1,
@@ -1050,7 +1184,7 @@
   },
   "computer-control": {
     "id": "computer-control",
-    "instructions": "Cross-platform mouse/keyboard/screenshot MCP for desktop GUI control.",
+    "instructions": "Cross-platform mouse/keyboard/screenshot MCP for desktop GUI control. For one window on macOS prefer computer_observe and computer_act: they read it as text and work in the background. The computer tool takes over the shared pointer and keyboard.",
     "manifest_version": 1,
     "name": "computer-control",
     "os_requirements": [
@@ -1075,7 +1209,7 @@
             "get_screenshot": "read_only"
           }
         },
-        "description": "Use a mouse and keyboard to interact with a computer, take screenshots, and record the screen.\n* This is an interface to a desktop GUI. You do not have access to a terminal or applications menu. You must click on desktop icons to start applications.\n* Always prefer using keyboard shortcuts rather than clicking, where possible.\n* If you see boxes with two letters in them, typing these letters will click that element. Use this instead of other shortcuts or clicking, where possible.\n* Some applications may take time to start or process actions, so you may need to wait and take successive screenshots to see the results of your actions. E.g. if you click on Firefox and a window doesn't open, try taking another screenshot.\n* Whenever you intend to move the cursor to click on an element like an icon, you should consult a screenshot to determine the coordinates of the element before moving the cursor.\n* If you tried clicking on a program or link but it failed to load, even after waiting, try adjusting your cursor position so that the tip of the cursor visually falls on the element that you want to click.\n* Make sure to click any buttons, links, icons, etc with the cursor tip in the center of the element. Don't click boxes on their edges unless asked.\n\nUsing the crosshair:\n* Screenshots show a red crosshair at the current cursor position.\n* After clicking, check where the crosshair appears vs your target. If it missed, adjust coordinates proportionally to the distance - start with large adjustments and refine. Avoid small incremental changes when the crosshair is far from the target (distances are often further than you expect).\n* Consider display dimensions when estimating positions. E.g. if it's 90% to the bottom of the screen, the coordinates should reflect this.\n* For another display, call computer_list_displays and pass its exact display_id. Coordinates and screenshot regions are relative to that display. Keyboard focus and recording cannot be bound to a display.\n\nRegion-of-interest (ROI):\n* `get_screenshot` and `start_screen_recording` accept an optional `region: [x, y, width, height]` in API image space. When set, the captured image/video is cropped to that rectangle before being downsampled, letting you focus the model on one pane or an animating element without capturing the whole screen.\n\nScreen recording:\n* `start_screen_recording` begins capturing the primary display to an `.mp4` file and returns immediately with the output path. Optional params: `fps` (1-60, default 30), `region` (ROI), `path` (defaults to a timestamped file in the OS temp dir), `max_duration_seconds` (auto-stop after N seconds).\n* `stop_screen_recording` stops the active recording and returns the final file path, frame count, and duration. Only one recording can be active at a time; starting a second before stopping the first returns an error.\n* Use recording to review animations, transitions, video playback, or any behavior that a single screenshot can't capture. Prefer a small `region` when possible \u2014 it keeps file size down and focuses the recording on the element under test.",
+        "description": "Use a mouse and keyboard to interact with a computer, take screenshots, and record the screen.\n* This is an interface to a desktop GUI. You do not have access to a terminal or applications menu. You must click on desktop icons to start applications.\n* Always prefer using keyboard shortcuts rather than clicking, where possible.\n* If you see boxes with two letters in them, typing these letters will click that element. Use this instead of other shortcuts or clicking, where possible.\n* Some applications may take time to start or process actions, so you may need to wait and take successive screenshots to see the results of your actions. E.g. if you click on Firefox and a window doesn't open, try taking another screenshot.\n* Whenever you intend to move the cursor to click on an element like an icon, you should consult a screenshot to determine the coordinates of the element before moving the cursor.\n* If you tried clicking on a program or link but it failed to load, even after waiting, try adjusting your cursor position so that the tip of the cursor visually falls on the element that you want to click.\n* Make sure to click any buttons, links, icons, etc with the cursor tip in the center of the element. Don't click boxes on their edges unless asked.\n\nUsing the crosshair:\n* Screenshots show a red crosshair at the current cursor position.\n* After clicking, check where the crosshair appears vs your target. If it missed, adjust coordinates proportionally to the distance - start with large adjustments and refine. Avoid small incremental changes when the crosshair is far from the target (distances are often further than you expect).\n* Consider display dimensions when estimating positions. E.g. if it's 90% to the bottom of the screen, the coordinates should reflect this.\n* For another display, call computer_list_displays and pass its exact display_id. Coordinates and screenshot regions are relative to that display. Keyboard focus and recording cannot be bound to a display.\n\nRegion-of-interest (ROI):\n* `get_screenshot` and `start_screen_recording` accept an optional `region: [x, y, width, height]` in API image space. When set, the captured image/video is cropped to that rectangle before being downsampled, letting you focus the model on one pane or an animating element without capturing the whole screen.\n\nScreen recording:\n* `start_screen_recording` begins capturing the primary display to an `.mp4` file and returns immediately with the output path. Optional params: `fps` (1-60, default 30), `region` (ROI), `path` (defaults to a timestamped file in the OS temp dir), `max_duration_seconds` (auto-stop after N seconds).\n* `stop_screen_recording` stops the active recording and returns the final file path, frame count, and duration. Only one recording can be active at a time; starting a second before stopping the first returns an error.\n* Use recording to review animations, transitions, video playback, or any behavior that a single screenshot can't capture. Prefer a small `region` when possible — it keeps file size down and focuses the recording on the element under test.",
         "input_schema": {
           "$defs": {
             "Action": {
@@ -1154,7 +1288,7 @@
           "properties": {
             "action": {
               "$ref": "#/$defs/Action",
-              "description": "The action to perform. The available actions are:\n* key: Press a key or key-combination on the keyboard.\n* type: Type a string of text on the keyboard.\n* get_cursor_position: Get the current (x, y) pixel coordinate of the cursor on the screen.\n* mouse_move: Move the cursor to a specified (x, y) pixel coordinate on the screen.\n* left_click: Click the left mouse button. If coordinate is provided, moves to that position first.\n* left_click_drag: Click and drag the cursor to a specified (x, y) pixel coordinate on the screen.\n* right_click: Click the right mouse button. If coordinate is provided, moves to that position first.\n* middle_click: Click the middle mouse button. If coordinate is provided, moves to that position first.\n* double_click: Double-click the left mouse button. If coordinate is provided, moves to that position first.\n* scroll: Scroll the screen in a specified direction. Requires coordinate (moves there first) and text parameter with direction: \"up\", \"down\", \"left\", or \"right\". Optionally append \":N\" to scroll N pixels (default 300), e.g. \"down:500\".\n* get_screenshot: Take a screenshot of the screen."
+              "description": "The action to perform. The available actions are:\n* key: Press a key or key-combination on the keyboard.\n* type: Type a string of text on the keyboard.\n* get_cursor_position: Get the current (x, y) pixel coordinate of the cursor on the screen.\n* mouse_move: Move the cursor to a specified (x, y) pixel coordinate on the screen.\n* left_click: Click the left mouse button. If coordinate is provided, moves to that position first.\n* left_click_drag: Click and drag the cursor to a specified (x, y) pixel coordinate on the screen.\n* right_click: Click the right mouse button. If coordinate is provided, moves to that position first.\n* middle_click: Click the middle mouse button. If coordinate is provided, moves to that position first.\n* double_click: Double-click the left mouse button. If coordinate is provided, moves to that position first.\n* scroll: Scroll the screen in a specified direction. Requires coordinate (moves there first) and text with a direction: \"up\", \"down\", \"left\" or \"right\", optionally followed by \":N\" pixels (1-10000, default 300), e.g. \"down:500\". Systems that only accept whole wheel steps round to the nearest step and report wheel_steps.\n* get_screenshot: Take a screenshot of the screen."
             },
             "coordinate": {
               "default": null,
@@ -1182,7 +1316,7 @@
             },
             "fps": {
               "default": null,
-              "description": "Frames per second for `start_screen_recording`. 1\u201360, default 30.",
+              "description": "Frames per second for `start_screen_recording`. 1–60, default 30.",
               "format": "uint32",
               "minimum": 0,
               "type": [
@@ -1210,13 +1344,37 @@
             },
             "region": {
               "default": null,
-              "description": "Optional region-of-interest `[x, y, width, height]` in API image space.\nSupported by `get_screenshot` and `start_screen_recording` \u2014 the\ncaptured image / video is cropped to this rectangle before downsampling.\nUseful for focusing the model on a specific panel, a video player,\na toast, or isolating an animating element for frame-by-frame review.",
+              "description": "Optional region-of-interest `[x, y, width, height]` in API image space.\nSupported by `get_screenshot` and `start_screen_recording` — the\ncaptured image / video is cropped to this rectangle before downsampling.\nUseful for focusing the model on a specific panel, a video player,\na toast, or isolating an animating element for frame-by-frame review.",
               "items": {
                 "format": "int32",
                 "type": "integer"
               },
               "maxItems": 4,
               "minItems": 4,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "settle_ms": {
+              "default": null,
+              "description": "`get_screenshot` only: milliseconds to wait before the capture, 0-5000.\nBy default the server waits only what is left of 300 ms after its last\nmouse or keyboard action.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "start_coordinate": {
+              "default": null,
+              "description": "`left_click_drag` only: where the drag starts, in the same space as\ncoordinate. Without it the drag starts where the cursor is.",
+              "items": {
+                "format": "int32",
+                "type": "integer"
+              },
+              "maxItems": 2,
+              "minItems": 2,
               "type": [
                 "array",
                 "null"
@@ -1296,7 +1454,7 @@
           "additionalProperties": false,
           "properties": {
             "max_depth": {
-              "description": "Maximum tree depth (1\u201330, default 12).",
+              "description": "Maximum tree depth (1–30, default 12).",
               "format": "uint8",
               "maximum": 30,
               "minimum": 1,
@@ -1306,7 +1464,7 @@
               ]
             },
             "max_nodes": {
-              "description": "Maximum elements (1\u20131000, default 300). Responses identify truncation.",
+              "description": "Maximum elements (1–1000, default 300). Responses identify truncation.",
               "format": "uint16",
               "maximum": 1000,
               "minimum": 1,
@@ -1334,6 +1492,316 @@
           "type": "object"
         },
         "name": "computer_accessibility_snapshot"
+      },
+      {
+        "classification": "mutating",
+        "description": "Run 1-20 steps in one window, in the background (macOS only): press, set_value, type, key, select, select_text, focus, scroll, reveal, show_menu, menu, click, drag, wait, perform. Use element numbers from computer_observe. The first failure stops the rest. Each step reports its route, its effect (confirmed, changed, none_seen or unverified) or a refusal code and whether anything was sent; the result lists what changed in the window. After outcome_unknown observe before repeating. A step answered with needs_foreground works only with route foreground, which interrupts the person. Password fields are refused.",
+        "input_schema": {
+          "$defs": {
+            "After": {
+              "oneOf": [
+                {
+                  "enum": [
+                    "none"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "const": "changes",
+                  "description": "What changed since the caller's last observation.",
+                  "type": "string"
+                },
+                {
+                  "const": "full",
+                  "description": "The whole outline.",
+                  "type": "string"
+                }
+              ]
+            },
+            "RouteChoice": {
+              "oneOf": [
+                {
+                  "const": "background",
+                  "description": "Work in the background; refuse what needs the foreground.",
+                  "type": "string"
+                },
+                {
+                  "const": "foreground",
+                  "description": "Bring the window to the front first. This interrupts the person.",
+                  "type": "string"
+                }
+              ]
+            },
+            "Step": {
+              "additionalProperties": false,
+              "properties": {
+                "action": {
+                  "$ref": "#/$defs/StepAction"
+                },
+                "at": {
+                  "description": "click, drag: point in the window, in points from its top left corner.",
+                  "items": {
+                    "format": "double",
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                },
+                "button": {
+                  "description": "click, drag: left (default), right or middle.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "count": {
+                  "description": "click: 1-3, default 1.",
+                  "format": "uint8",
+                  "maximum": 255,
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "direction": {
+                  "description": "scroll: up, down, left or right.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "element": {
+                  "description": "Number shown by computer_observe.",
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "gone": {
+                  "description": "wait: true to wait until it is no longer there.",
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "key": {
+                  "description": "key: for example \"return\", \"cmd+s\" or \"shift+tab\".",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "path": {
+                  "description": "menu: titles from the menu bar down, for example [\"File\", \"Save\"].",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                },
+                "pixels": {
+                  "description": "scroll: distance, 1-10000, default 300.",
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "text": {
+                  "description": "type: the text. select_text: the exact text to select (all when absent).\nwait: text to look for in the window.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "timeout_ms": {
+                  "description": "wait: 100-15000, default 5000.",
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "to": {
+                  "description": "drag: end point.",
+                  "items": {
+                    "format": "double",
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                },
+                "value": {
+                  "description": "set_value: the new value. select: the entry of a list. wait: the value\nthe element must show. perform: the native action name.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "action"
+              ],
+              "type": "object"
+            },
+            "StepAction": {
+              "oneOf": [
+                {
+                  "const": "press",
+                  "description": "Activate a button, link, checkbox or menu entry.",
+                  "type": "string"
+                },
+                {
+                  "const": "set_value",
+                  "description": "Replace the whole value of a field, slider, checkbox or list.",
+                  "type": "string"
+                },
+                {
+                  "const": "type",
+                  "description": "Insert text at the cursor of a field.",
+                  "type": "string"
+                },
+                {
+                  "const": "key",
+                  "description": "Press one key or shortcut inside this window.",
+                  "type": "string"
+                },
+                {
+                  "const": "select",
+                  "description": "Choose a row, tab or list entry.",
+                  "type": "string"
+                },
+                {
+                  "const": "select_text",
+                  "description": "Select text inside a field.",
+                  "type": "string"
+                },
+                {
+                  "const": "focus",
+                  "description": "Give an element the keyboard focus inside its application.",
+                  "type": "string"
+                },
+                {
+                  "const": "scroll",
+                  "description": "Scroll the area around an element, or the main area.",
+                  "type": "string"
+                },
+                {
+                  "const": "reveal",
+                  "description": "Scroll until an element is in view.",
+                  "type": "string"
+                },
+                {
+                  "const": "show_menu",
+                  "description": "Open the context menu of an element.",
+                  "type": "string"
+                },
+                {
+                  "const": "menu",
+                  "description": "Run a command of the application's menu bar.",
+                  "type": "string"
+                },
+                {
+                  "const": "click",
+                  "description": "Click an element or a point of the window.",
+                  "type": "string"
+                },
+                {
+                  "const": "drag",
+                  "description": "Drag between two points of the window.",
+                  "type": "string"
+                },
+                {
+                  "const": "wait",
+                  "description": "Wait until a text, element or value appears or disappears.",
+                  "type": "string"
+                },
+                {
+                  "const": "perform",
+                  "description": "Run another action the element offers, by its native name.",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "properties": {
+            "after": {
+              "$ref": "#/$defs/After",
+              "description": "What to return about the window afterwards."
+            },
+            "max_chars": {
+              "default": null,
+              "description": "Size limit of that text, 200-20000, default 2000.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "pid": {
+              "default": null,
+              "description": "Process that must own the window.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "route": {
+              "$ref": "#/$defs/RouteChoice"
+            },
+            "steps": {
+              "description": "1-20 steps, run in order; the first failure stops the rest.",
+              "items": {
+                "$ref": "#/$defs/Step"
+              },
+              "maxItems": 20,
+              "minItems": 1,
+              "type": "array"
+            },
+            "timeout_ms": {
+              "default": null,
+              "description": "Limit for all steps, 500-15000, default 10000.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "window_id": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "window_id",
+            "steps"
+          ],
+          "title": "ActArgs",
+          "type": "object"
+        },
+        "name": "computer_act"
       },
       {
         "classification": "read_only",
@@ -1491,6 +1959,150 @@
         "name": "computer_list_windows"
       },
       {
+        "classification": "read_only",
+        "description": "Read one window as short text, without bringing it to the front (macOS only). Prefer this to screenshots. Without window_id it lists the open windows. Each line that starts with a number is an element for computer_act; the number stays valid while the element exists. Use query to find something, element for one part or a full text, since for only what changed, wait to wait for a text or element, image for a picture of this window only. Needs Accessibility permission; image and window titles may need Screen Recording.",
+        "input_schema": {
+          "$defs": {
+            "Condition": {
+              "additionalProperties": false,
+              "description": "What `wait` looks for.",
+              "properties": {
+                "element": {
+                  "default": null,
+                  "description": "Number of an element.",
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "gone": {
+                  "default": null,
+                  "description": "Wait until it is no longer there.",
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "text": {
+                  "default": null,
+                  "description": "Text in the visible part of the window, ignoring case.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "timeout_ms": {
+                  "default": null,
+                  "description": "100-15000, default 5000.",
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "value": {
+                  "default": null,
+                  "description": "Text the element must contain; needs element.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "type": "object"
+            }
+          },
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "properties": {
+            "element": {
+              "default": null,
+              "description": "Read only this element, with its complete text.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "image": {
+              "default": false,
+              "description": "Also return a picture of this window only, even when it is covered.",
+              "type": "boolean"
+            },
+            "include_offscreen": {
+              "default": false,
+              "description": "Include parts scrolled out of view.",
+              "type": "boolean"
+            },
+            "max_chars": {
+              "default": null,
+              "description": "Size limit of the text, 200-20000, default 2000.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "pid": {
+              "default": null,
+              "description": "Process that must own the window.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "query": {
+              "default": null,
+              "description": "Return only lines with all these words, also from parts out of view.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "since": {
+              "default": null,
+              "description": "Earlier observation id: return only what changed since then.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "wait": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Condition"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "First wait until this is true."
+            },
+            "window_id": {
+              "default": null,
+              "description": "Window to read. Without it the open windows are listed.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "title": "ObserveArgs",
+          "type": "object"
+        },
+        "name": "computer_observe"
+      },
+      {
         "classification": "mutating",
         "description": "Paste explicit rich clipboard representations into an exact observed focused field. items contains1..4 unique MIME/base64 representations: text/plain,text/html,text/rtf,image/png,8MiB total. Saves all existing clipboard items/types privately before mutation, sends Cmd+V to the selected PID, and restores previous content only if no external clipboard change intervened. Original clipboard data is never returned. Restoration/resource limits fail before writing. Crash/uncertain paste is never automatically replayed; inspect result/target.",
         "input_schema": {
@@ -1567,7 +2179,7 @@
       },
       {
         "classification": "mutating",
-        "description": "Select text in one observed native non-secure field. Pass either UTF-16 start+length or one exact text match optionally disambiguated by adjacent prefix/suffix; mode text/before/after selects the match or caret. Surrogate-splitting, out-of-range and ambiguous matches fail. Requires exact app/window focus and a writable native selection range; no clipboard or coordinate fallback. Consumes snapshot.",
+        "description": "Select text in one observed native non-secure field. Pass either UTF-16 start+length or one exact text match optionally disambiguated by adjacent prefix/suffix; mode text/before/after selects the match or caret. Surrogate-splitting, out-of-range and ambiguous matches fail. Works in the background; requires a writable native selection range; no clipboard or coordinate fallback. Consumes snapshot.",
         "input_schema": {
           "$defs": {
             "TextSelection": {
@@ -1640,7 +2252,7 @@
       },
       {
         "classification": "mutating",
-        "description": "Send bounded native input to one exact single-use window snapshot. input.action is explicit focus, key, type, click, drag or scroll. Other actions require that same app/window already focused; events target its PID and never another app. Coordinates are window-relative logical points. Physical key chords are explicit macOS key names. Snapshot/process/window/state are revalidated; partial/uncertain input is not replayed.",
+        "description": "Send bounded native input to one exact single-use window snapshot. input.action is explicit focus, key, type, click, drag or scroll. Everything except focus works while another app is in front; key and type need this window to hold its own app's keyboard focus. Events target its PID and never another app; a window may ignore them, so check the effect. Coordinates are window-relative logical points. Physical key chords are explicit macOS key names. Snapshot/process/window/state are revalidated; partial/uncertain input is not replayed.",
         "input_schema": {
           "$defs": {
             "InputAction": {

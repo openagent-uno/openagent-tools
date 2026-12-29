@@ -38,6 +38,31 @@ command and call `qualify()` before advertising it. `stream_options` and
 only a packaged artifact qualified for the current platform and verifies its
 SHA-256. It returns no command when that platform is absent.
 
+## Desktop stdio requests
+
+`hello` returns `protocol`, `version`, `platform` and `capabilities`. A host offers
+an addition only when it is listed; a helper without the field predates them all.
+
+| Capability | Meaning |
+| --- | --- |
+| `observe`, `act` | Actions with the arguments and results of `computer_observe` and `computer_act` ([contract](native-accessibility.md)), macOS only. Optional `scope` (at most 128 bytes) separates sessions. A picture arrives as `image: {mimeType, data, width, height}`. |
+| `scroll_pixels` | `scroll` accepts `pixels` (1–10000). `amount` keeps meaning wheel steps, default 3, at most 100. |
+| `drag_from` | `drag` accepts `fromX` and `fromY`; without them it starts at the pointer. |
+
+A failed `observe` or `act` adds `code` and `sent` beside `error`; an `act` that
+stopped at a step is a normal result with `ok: false`. The other input actions
+use the shared pointer and keyboard and answer `route: "global_input"`,
+`effect: "unverified"`.
+
+`ComputerExecutor` sends one request at a time and queues up to 64 for at most
+30 seconds. A cancelled or timed-out call ends only the helper: shells, files,
+scoped tools and queued requests continue, and the next request starts a new
+helper. `ComputerNativeError.outcome` is `unknown` when the action may have
+happened; it is never sent again. `ComputerHelperError` carries the `code` and
+`sent` of a refusal. The executor sets `scope` itself from the authenticated
+context, whatever the caller passed. After a missing Screen Recording permission
+the helper is replaced, because macOS shows a new grant only to a new process.
+
 ## Host helper startup
 
 `HostProcessBridge` waits up to 60 seconds for the helper's `initialize` reply.

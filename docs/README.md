@@ -22,7 +22,7 @@
 - [Using the kernel, clients, tools and runners](USAGE.md)
 
 
-- [Native accessibility snapshots and actions](native-accessibility.md) — device-tools `1.0.0b5` / computer-control `0.1.4` source candidate; actual owned AppKit acceptance, signed product adoption still separate.
+- [One window in the background, native accessibility snapshots and actions](native-accessibility.md) — `computer_observe` and `computer_act` are a source candidate checked on an owned window only; device-tools `1.0.0b5` / computer-control `0.1.4` source candidate; actual owned AppKit acceptance, signed product adoption still separate.
 
 - [Native X11 typing: published Linux x64 component0.1.3 and native regression](native-x11-typing.md)
 - [Gmail central technical qualification](central-gmail-qualification-2026-10-22.md) — seven-operation composite evidence, corrected attachment limits and Google review still pending; general availability remains disabled.

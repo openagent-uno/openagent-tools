@@ -95,6 +95,41 @@ COMPUTER_CONTROL_MANIFEST = ServerManifest(
             ToolClassification.READ_ONLY,
         ),
         ToolManifest(
+            "computer_observe",
+            "Read one window as short numbered text in the background, or list windows. macOS only.",
+            _object(
+                {
+                    "window_id": {"type": "integer", "minimum": 0},
+                    "pid": {"type": "integer", "minimum": 0},
+                    "query": {"type": "string"},
+                    "element": {"type": "integer", "minimum": 0},
+                    "since": {"type": "string"},
+                    "include_offscreen": {"type": "boolean"},
+                    "max_chars": {"type": "integer", "minimum": 200, "maximum": 20000},
+                    "image": {"type": "boolean"},
+                    "wait": {"type": "object"},
+                }
+            ),
+            ToolClassification.READ_ONLY,
+        ),
+        ToolManifest(
+            "computer_act",
+            "Run 1-20 steps in one window in the background, stopping at the first failure. macOS only.",
+            _object(
+                {
+                    "window_id": {"type": "integer", "minimum": 0},
+                    "pid": {"type": "integer", "minimum": 0},
+                    "steps": {"type": "array", "items": {"type": "object"}, "minItems": 1, "maxItems": 20},
+                    "route": {"type": "string", "enum": ["background", "foreground"]},
+                    "timeout_ms": {"type": "integer", "minimum": 500, "maximum": 15000},
+                    "after": {"type": "string", "enum": ["changes", "full", "none"]},
+                    "max_chars": {"type": "integer", "minimum": 200, "maximum": 20000},
+                },
+                ["window_id", "steps"],
+            ),
+            ToolClassification.MUTATING,
+        ),
+        ToolManifest(
             "computer_accessibility_snapshot",
             "Read a bounded native accessibility tree for an exact window_id/pid. macOS only; requires Accessibility and Screen Recording permission. Element handles expire after 120 seconds and are single-use for actions.",
             _object({"window_id": {"type": "integer", "minimum": 0},
@@ -158,6 +193,7 @@ def _chrome_tool(
 
 
 _TAB_ID = {"type": "number", "description": "Tab ID from tabs_context_mcp"}
+_OBSERVE = {"type": "string", "enum": ["changes", "compact", "none"]}
 AGENT_IN_CHROME_MANIFEST = ServerManifest(
     name="agent-in-chrome",
     version="3.1.0",
@@ -175,49 +211,74 @@ AGENT_IN_CHROME_MANIFEST = ServerManifest(
         ),
         _chrome_tool("tabs_create_mcp", "Open a blank tab.", {}, mutating=True),
         _chrome_tool(
+            "tabs_close_mcp",
+            "Close one tab, or with scope=session every tab opened here.",
+            {"tabId": _TAB_ID, "scope": {"type": "string", "enum": ["session"]}},
+            mutating=True,
+        ),
+        _chrome_tool(
             "navigate",
-            "Open URL or navigate history. Use observe=compact to include controls.",
-            {"url": {"type": "string"}, "tabId": _TAB_ID, "observe": {"const": "compact"}},
+            "Open URL or navigate history. Returns the page as text with refs, or why it did not load.",
+            {"url": {"type": "string"}, "tabId": _TAB_ID, "observe": _OBSERVE},
             ["url", "tabId"],
             mutating=True,
         ),
         _chrome_tool(
             "computer",
-            "Click via left_click, press keys or scroll without activating the tab. Use observe=compact for controls.",
+            "Click via left_click, press keys or scroll without activating the tab. The result says what changed.",
             {
-                "observe": {"const": "compact"},
+                "observe": _OBSERVE,
                 "action": {"type": "string"},
                 "tabId": _TAB_ID,
                 "coordinate": {"type": "array"},
                 "text": {"type": "string"},
                 "ref": {"type": "string"},
+                "screenshot": {"type": "boolean"},
             },
             ["action", "tabId"],
             mutating=True,
         ),
         _chrome_tool(
+            "browser_dialog",
+            "Answer a JavaScript dialog that a result reported as open.",
+            {
+                "tabId": _TAB_ID,
+                "action": {"type": "string", "enum": ["status", "accept", "dismiss"]},
+                "text": {"type": "string"},
+                "observe": _OBSERVE,
+            },
+            ["tabId", "action"],
+            mutating=True,
+        ),
+        _chrome_tool(
             "find",
-            "Find page elements and return stable refs.",
+            "Find page elements by the words on or in them and return refs.",
             {"query": {"type": "string"}, "tabId": _TAB_ID},
             ["query", "tabId"],
         ),
         _chrome_tool(
             "form_input",
-            "Fill a form field by ref. Use observe=compact for updated controls.",
-            {"ref": {"type": "string"}, "value": {}, "tabId": _TAB_ID, "observe": {"const": "compact"}},
+            "Fill a form field by ref. The result says what changed.",
+            {"ref": {"type": "string"}, "value": {}, "tabId": _TAB_ID, "observe": _OBSERVE},
             ["ref", "value", "tabId"],
             mutating=True,
         ),
-        _chrome_tool("get_page_text", "Extract readable page text.", {"tabId": _TAB_ID}, ["tabId"]),
+        _chrome_tool(
+            "get_page_text",
+            "Extract readable page text in parts.",
+            {"tabId": _TAB_ID, "offset": {"type": "number"}, "max_chars": {"type": "number"}},
+            ["tabId"],
+        ),
         _chrome_tool(
             "read_page",
-            "Accessibility snapshot with refs. Use filter=compact for visible controls.",
+            "Page as text with refs. Use filter=compact for the controls, values and text in the viewport.",
             {
                 "tabId": _TAB_ID,
                 "filter": {"type": "string"},
                 "depth": {"type": "number"},
                 "ref_id": {"type": "string"},
                 "max_chars": {"type": "number"},
+                "offset": {"type": "number"},
             },
             ["tabId"],
         ),

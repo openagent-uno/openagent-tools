@@ -91,6 +91,15 @@ def test_advanced_sidecar_catalog_preserves_argument_classification():
         assert lock["node_modules/" + name]["version"] == version
 
 
+def test_every_module_of_the_browser_sidecar_is_packaged():
+    """A module left out of the wheel stops the installed sidecar from starting."""
+    host = sidecar_source("agent-in-chrome") / "host"
+    root = Path(__file__).resolve().parents[1]
+    included = (root / "packages/device-tools/pyproject.toml").read_text()
+    for module in sorted(path for path in host.glob("*.js")):
+        assert f'agent-in-chrome/host/{module.name}" =' in included, module.name
+
+
 def test_advanced_native_catalog_is_explicit_and_ships_sources():
     tools = {tool.name: tool for tool in COMPUTER_CONTROL_MANIFEST.tools}
     assert {"computer_list_apps", "computer_launch_app", "computer_app_policy", "computer_window_input", "computer_select_text", "computer_perform_action", "computer_paste", "computer_audio_start", "computer_audio_stop"} <= tools.keys()
@@ -105,6 +114,28 @@ def test_advanced_native_catalog_is_explicit_and_ships_sources():
     assert (source / "build.rs").is_file()
     assert (source / "src" / "advanced.rs").is_file()
     assert (source / "src" / "native_advanced.m").is_file()
+
+
+def test_every_native_source_file_ships_in_the_wheel() -> None:
+    """The wheel lists files by name: a missing one breaks a build from it."""
+    root = Path(__file__).resolve().parents[1]
+    project = tomllib.loads((root / "packages/device-tools/pyproject.toml").read_text(encoding="utf-8"))
+    shipped = project["tool"]["hatch"]["build"]["targets"]["wheel"]["force-include"]
+    for source in (root / "sidecars/computer-control/src").iterdir():
+        assert f"../../sidecars/computer-control/src/{source.name}" in shipped, source.name
+
+
+def test_one_window_can_be_read_and_operated_through_declared_tools() -> None:
+    from openagent_device_tools.sidecars import FALLBACK_MANIFESTS
+
+    for manifest in (COMPUTER_CONTROL_MANIFEST, FALLBACK_MANIFESTS[0]):
+        observe, act = manifest.tool("computer_observe"), manifest.tool("computer_act")
+        assert observe.classification.value == "read_only"
+        assert act.classification.value == "mutating"
+        assert set(act.input_schema["required"]) == {"window_id", "steps"}
+        assert "required" not in observe.input_schema or not observe.input_schema["required"]
+        for tool in (observe, act):
+            assert "macOS only" in tool.description
 
 
 def test_recorded_catalog_matches_the_complete_materialized_contract():
