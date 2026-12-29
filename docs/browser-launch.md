@@ -24,7 +24,10 @@ Device-tools b10 also closes a pipe-backed browser by its owned child lifecycle,
 without probing an unrelated TCP port. An owned Chromium regression exercises
 launch, CDP version, target creation and shutdown on that transport.
 
-The Playwright semantic layer currently requires a WebSocket CDP endpoint. A
-pipe-backed browser advertises those operations as unavailable and returns an
-explicit unsupported-transport outcome, without switching browser or exposing a
-TCP debugger. Basic CDP tools remain supported on the pipe transport.
+The Playwright semantic layer uses the same connection as the basic tools, through
+a second browser session. All tools therefore work on the pipe transport, and no
+TCP debugger is opened for them. A failed attachment returns
+`semantic_attach_failed` and leaves the browser and the basic tools as they were.
+
+The launch flags keep background tabs, covered windows and their renderers at full
+speed, because the agent works without bringing them to the front.

@@ -155,26 +155,16 @@ async function browserFixture(t) {
   return { client, tab, evaluate, profile, port };
 }
 
-test('real Chromium refs cannot alias another tab, detached node, frame or new document', { skip: !binary }, async (t) => {
-  const { client, tab, evaluate } = await browserFixture(t);
+test('page helper ids cannot select a detached node or an element moved to another frame', { skip: !binary }, async (t) => {
+  const { tab, evaluate } = await browserFixture(t);
   const a = await tab('<button>target</button>');
-  const b = await tab('<button>target</button>');
-  const refA = await evaluate(a, 'window.__openagentChrome.findElements("target").find(e=>e.role==="button").ref');
-  const refB = await evaluate(b, 'window.__openagentChrome.findElements("target").find(e=>e.role==="button").ref');
-  assert.notEqual(refA, refB);
-  assert.equal(await evaluate(b, `window.__openagentChrome.getRefCoordinates(${JSON.stringify(refA)})`), null);
-  assert.equal(await evaluate(a, 'window.__openagentChrome.resolveRef("__proto__")'), null);
+  const id = await evaluate(a, 'window.__openagentChrome.findElements("target").matches[0].id');
+  assert.ok((await evaluate(a, `window.__openagentChrome.getPoint(${id})`)).x > 0);
+  assert.deepEqual(await evaluate(a, 'window.__openagentChrome.getPoint("__proto__")'), { error: 'gone' });
   await evaluate(a, `window.saved=document.querySelector('button');
     const frame=document.createElement('iframe');document.body.append(frame);
     frame.contentDocument.body.appendChild(frame.contentDocument.adoptNode(saved));`);
-  assert.equal(await evaluate(a, `window.__openagentChrome.getRefCoordinates(${JSON.stringify(refA)})`), null);
-  await client.send('Page.addScriptToEvaluateOnNewDocument', { source: PAGE_SCRIPT }, a);
-  const loaded = client.once('Page.loadEventFired', { sessionId: a });
-  await client.send('Page.navigate', { url: 'data:text/html,<button>target</button>' }, a);
-  assert.ok(await loaded);
-  const newRef = await evaluate(a, 'window.__openagentChrome.findElements("target").find(e=>e.role==="button").ref');
-  assert.notEqual(refA, newRef);
-  assert.equal(await evaluate(a, `window.__openagentChrome.getRefCoordinates(${JSON.stringify(refA)})`), null);
+  assert.deepEqual(await evaluate(a, `window.__openagentChrome.getPoint(${id})`), { error: 'gone' });
 });
 
 test('real Chromium form_input rejects ambiguity and invalid targets without false success', { skip: !binary }, async (t) => {
@@ -183,34 +173,29 @@ test('real Chromium form_input rejects ambiguity and invalid targets without fal
     '<input aria-label="locked" readonly value="original"><select aria-label="choice"><option value="a">Alpha</option></select>' +
     '<button>not a field</button><input type="checkbox" aria-label="toggle">');
   const check = (expression) => evaluate(session, expression);
-  const refs = await check(`({
-    form:window.__openagentChrome.findElements("pair").find(e=>e.role==="form").ref,
-    locked:window.__openagentChrome.findElements("locked").find(e=>e.role==="textbox").ref,
-    select:window.__openagentChrome.findElements("choice").find(e=>e.role==="combobox").ref,
-    button:window.__openagentChrome.findElements("not a field").find(e=>e.role==="button").ref,
-    toggle:window.__openagentChrome.findElements("toggle").find(e=>e.role==="checkbox").ref
-  })`);
+  const refs = await check(`Object.fromEntries(Object.entries({form:["pair","form"],locked:["locked","textbox"],select:["choice","combobox"],
+    button:["not a field","button"],toggle:["toggle","checkbox"]}).map(([key,[query,role]])=>
+    [key,window.__openagentChrome.findElements(query).matches.find(e=>e.role===role)?.id]))`);
   for (const [name, value] of [['form', 'changed'], ['locked', 'changed'], ['select', 'missing'], ['button', 'changed'], ['toggle', 'maybe']]) {
-    const result = await check(`window.__openagentChrome.setFormValue(${JSON.stringify(refs[name])},${JSON.stringify(value)})`);
-    assert.ok(result.error, name);
+    assert.ok(refs[name], name);
+    const result = await check(`window.__openagentChrome.setFormValue(${refs[name]},${JSON.stringify(value)})`);
+    assert.ok(result.error && result.error !== 'gone', name);
   }
+  assert.match((await check(`window.__openagentChrome.setFormValue(${refs.select},"missing")`)).error, /Alpha/, 'the error lists the valid options');
   assert.deepEqual(await check('Array.from(document.querySelectorAll("input")).map(e=>e.value)'), ['one', 'two', 'original', 'on']);
   assert.equal(await check('document.querySelector("select").value'), 'a');
-  const selected = await check(`window.__openagentChrome.setFormValue(${JSON.stringify(refs.select)},"Alpha")`);
-  assert.equal(selected.success, true);
-  const checked = await check(`window.__openagentChrome.setFormValue(${JSON.stringify(refs.toggle)},true)`);
-  assert.equal(checked.checked, true);
-  assert.deepEqual(await check('window.__openagentChrome.findElements("   ")'), []);
+  assert.ok((await check(`window.__openagentChrome.setFormValue(${refs.select},"Alpha")`)).success);
+  assert.ok((await check(`window.__openagentChrome.setFormValue(${refs.toggle},true)`)).success);
+  assert.equal(await check('document.querySelector("[type=checkbox]").checked'), true);
+  assert.deepEqual((await check('window.__openagentChrome.findElements("   ")')).matches, []);
 });
 
-
-test('real Chromium find prioritizes actionable matches beyond matching containers', { skip: !binary }, async (t) => {
+test('real Chromium find returns the control and not the containers around it', { skip: !binary }, async (t) => {
   const { tab, evaluate } = await browserFixture(t);
   const session = await tab('<div>'.repeat(35) + '<button>Find action</button>' + '</div>'.repeat(35));
-  const results = await evaluate(session, 'window.__openagentChrome.findElements("Find action")');
-  assert.equal(results.length, 20);
-  assert.equal(results[0].role, 'button');
-  assert.equal(results[0].name, 'Find action');
+  const { matches } = await evaluate(session, 'window.__openagentChrome.findElements("Find action")');
+  assert.equal(matches[0].role, 'button');
+  assert.equal(matches[0].name, 'Find action');
 });
 
 
@@ -243,6 +228,7 @@ test('real MCP tools propagate cancellation and stale-ref errors without replaci
   assert.ok(simultaneous.every((result) => !result.isError), JSON.stringify(simultaneous));
   const stale = await client.callTool({ name: 'computer', arguments: { tabId, action: 'left_click', ref: 'ref_from_another_document' } });
   assert.equal(stale.isError, true);
+  assert.equal(stale.structuredContent.error.code, 'stale_ref');
   const abort = new AbortController();
   const wait = client.callTool({ name: 'computer', arguments: { tabId, action: 'wait', duration: 20 } }, undefined, { signal: abort.signal });
   await delay(100);
@@ -387,38 +373,13 @@ test('supervised MCP waits for its exact profile without launching or closing a 
 test('real Chromium element coordinates reject an intercepted or disabled target', { skip: !binary }, async (t) => {
   const { tab, evaluate } = await browserFixture(t);
   const session = await tab('<button style="position:fixed;left:20px;top:20px;width:100px;height:40px">Original</button>');
-  const ref = await evaluate(session, 'window.__openagentChrome.findElements("Original")[0].ref');
-  assert.ok(await evaluate(session, `window.__openagentChrome.getRefCoordinates(${JSON.stringify(ref)})`));
-  await evaluate(session, 'const overlay=document.createElement("div");overlay.style="position:fixed;inset:0;z-index:9999;background:white";document.body.append(overlay)');
-  assert.equal(await evaluate(session, `window.__openagentChrome.getRefCoordinates(${JSON.stringify(ref)})`), null);
+  const id = await evaluate(session, 'window.__openagentChrome.findElements("Original").matches[0].id');
+  const point = () => evaluate(session, `window.__openagentChrome.getPoint(${id})`);
+  assert.equal((await point()).error, undefined);
+  await evaluate(session, 'const overlay=document.createElement("div");overlay.id="cover";overlay.style="position:fixed;inset:0;z-index:9999;background:white";document.body.append(overlay)');
+  assert.match((await point()).error, /covered by/);
   await evaluate(session, 'document.querySelector("div").remove();document.querySelector("button").disabled=true');
-  assert.equal(await evaluate(session, `window.__openagentChrome.getRefCoordinates(${JSON.stringify(ref)})`), null);
-});
-
-test('compact views bound work, retain full refs and never read field values', { skip: !binary }, async (t) => {
-  const { tab, evaluate } = await browserFixture(t);
-  const session = await tab('<h2>Catalog</h2><input aria-label="Account" type="password" value="sensitive">' +
-    '<input aria-label="Toggle" type="checkbox" checked><div id="nested"></div>' +
-    '<input aria-label="Contact" value="private"><a href="/detail?code=secret">Detail</a>' +
-    '<label>Text<textarea>private</textarea></label><div role="status"><span contenteditable="true">secret</span></div>' +
-    '<label>Pick<select><option>private</option></select></label><div aria-hidden="true"><button>Hidden</button></div>' +
-    '<button style="display:none">Hidden</button><button style="position:absolute;top:8000px">Far away</button>');
-  const run = text => evaluate(session, text);
-  await run("document.getElementById('nested').attachShadow({mode:'open'}).innerHTML='<button>Shadow action</button>'");
-  const compact = await run('window.__openagentChrome.generateAccessibilityTree({filter:"compact"})');
-  assert.match(compact, /heading "Catalog"/);
-  assert.match(compact, /Toggle" checked=true/);
-  assert.match(compact, /Shadow action/);
-  assert.doesNotMatch(compact, /private|sensitive|secret|Far away|Hidden/);
-  const normal = await run('window.__openagentChrome.generateAccessibilityTree()');
-  assert.doesNotMatch(normal, /sensitive/);
-  assert.match(normal, /Far away/);
-  const uncut = await run('window.__openagentChrome.generateAccessibilityTree({filter:"compact",max_chars:65})');
-  assert.match(uncut, /truncated/);
-  assert.doesNotMatch(uncut, /\[[^\]]*$/);
-  await run("document.body.innerHTML='<button>Many matches</button>'.repeat(2000)");
-  const result = await run('(() => {const a=window.__openagentChrome; const n=Object.keys(a.elementMap).length; return [a.findElements("Many matches").length, Object.keys(a.elementMap).length-n]})()');
-  assert.deepEqual(result, [20, 20], 'only returned matches retain element references');
+  assert.match((await point()).error, /disabled/);
 });
 
 test('one observation per action on a background tab preserves focus and never replays input', { skip: !binary }, async (t) => {
@@ -438,8 +399,8 @@ test('one observation per action on a background tab preserves focus and never r
   const read = async (filter) => (await call('read_page', { tabId, filter })).content[0].text;
   const before = await read('all');
   const controls = await read('compact');
-  const field = controls.match(/textbox "Input".*?\[(ref_\w+)\]/)[1];
-  const submit = controls.match(/button "Submit" \[(ref_\w+)\]/)[1];
+  const field = controls.match(/textbox "Input".*?\[([0-9a-z]+_\d+)\]/)[1];
+  const submit = controls.match(/button "Submit" \[([0-9a-z]+_\d+)\]/)[1];
   assert.ok(controls.length < before.length / 5);
   const action = async (name, args) => {
     const value = await call(name, { tabId, observe:'compact', ...args });
@@ -463,7 +424,7 @@ test('one observation per action on a background tab preserves focus and never r
   assert.equal(captured.content[1]?.type, 'image', captured.content[0].text);
   assert.equal(await script('document.visibilityState', primary), active);
   t.diagnostic('Viewport / full view bytes: ' + Buffer.byteLength(controls) + ' / ' + Buffer.byteLength(before));
-  await script('window.__openagentChrome.generateAccessibilityTree=()=>{throw new Error("read failed")};window.scrollTo(0,0)');
+  await script('window.__openagentChrome.snapshot=()=>{throw new Error("read failed")};window.scrollTo(0,0)');
   const failedRead = await action('computer', { action:'left_click', ref:submit });
   assert.match(failedRead, /Observation unavailable.*Do not repeat/);
   assert.match(await script('window.count'), /2/);
@@ -476,7 +437,7 @@ test('one observation per action on a background tab preserves focus and never r
     '<button onmousemove="this.replaceWith(this.cloneNode(true))" onclick="window.count++">Moving</button>'
   ), primary);
   const tree = await call('read_page', { tabId:primary, filter:'compact' });
-  const changing = tree.content[0].text.match(/Moving" \[(ref_\w+)\]/)[1];
+  const changing = tree.content[0].text.match(/Moving" \[([0-9a-z]+_\d+)\]/)[1];
   const hover = await call('computer', { tabId:primary, action:'left_click', ref:changing, observe:'compact' });
   assert.equal(hover.isError, true);
   assert.match(hover.content[0].text, /changed during hover/);

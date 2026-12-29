@@ -1,10 +1,12 @@
 import { chromium } from 'playwright-core';
-import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { constants } from 'node:fs';
 import { mkdtemp, mkdir, readFile, realpath, open, stat, unlink, rm } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
+import { BrowserOperationError, DialogInterrupt } from './page-view.js';
+export { BrowserOperationError };
 
 export const MAX_FILE_BYTES = 32 * 1024 * 1024;
 const TTL = 120_000;
@@ -12,9 +14,6 @@ const MAX_REFS = 512;
 const MAX_DOWNLOADS = 32;
 const PERMISSIONS = ['geolocation', 'notifications', 'camera', 'microphone', 'clipboard-read', 'clipboard-write'];
 
-export class BrowserOperationError extends Error {
-  constructor(code, message, details = {}) { super(message); this.code = code; this.details = details; }
-}
 const fail = (code, message, details) => { throw new BrowserOperationError(code, message, details); };
 export function canonicalJSON(value) {
   if (Array.isArray(value)) return '[' + value.map(canonicalJSON).join(',') + ']';
@@ -62,28 +61,28 @@ export function jsonToZod(schema, z) {
     if (schema.minLength !== undefined) result = result.min(schema.minLength);
     if (schema.maxLength !== undefined) result = result.max(schema.maxLength);
   }
-  return result;
+  return schema.description ? result.describe(schema.description) : result;
 }
 
 export class AdvancedBrowser {
-  constructor(controller, slot, { secret = process.env.OPENAGENT_BROWSER_CONTROL_SECRET, uploadRoots = process.env.OPENAGENT_BROWSER_UPLOAD_ROOTS } = {}) {
+  constructor(controller, slot, { secret = process.env.OPENAGENT_BROWSER_CONTROL_SECRET, uploadRoots = process.env.OPENAGENT_BROWSER_UPLOAD_ROOTS, profileDir = process.env.OPENAGENT_CHROME_PROFILE_DIR } = {}) {
     this.controller = controller; this.slot = slot; this.secret = secret;
     this.uploadRoots = JSON.parse(uploadRoots || '[]');
     if (!Array.isArray(this.uploadRoots) || this.uploadRoots.some((p) => typeof p !== 'string' || !path.isAbsolute(p))) throw new Error('invalid_upload_roots');
+    this.profileDir = profileDir ? path.resolve(profileDir) : null;
     this.browser = null; this.connecting = null; this.connection = null;
-    this.pages = new Map(); this.frames = new Map(); this.currentFrames = new WeakMap(); this.elements = new Map();
+    this.pages = new Map(); this.frames = new Map(); this.currentFrames = new WeakMap(); this.elements = new Map(); this.elementCount = 0;
     this.downloads = new Map(); this.choosers = new Map(); this.requests = new Map(); this.usedApprovals = new Map();
     this.artifacts = null; this.artifactDirs = new Set(); this.offProgress = []; this.downloadGuids = new Set(); this.downloadFrames = new Set();
   }
 
   support() {
-    const pipe = process.env.OPENAGENT_CHROME_TRANSPORT === 'pipe' || typeof this.controller.cdp?.wsUrl === 'object';
-    return { browser_id: this.slot.id, backend: this.slot.backend, availability: this.controller.cdp?.isOpen ? 'connected' : 'not_probed', semantic_locators: !pipe,
-      bounded_waits: !pipe, cross_origin_frames: !pipe, file_upload_payloads: !pipe,
-      file_upload_paths: !pipe && this.uploadRoots.length > 0, downloads: !pipe && this.slot.allow_downloads,
-      file_chooser: !pipe, takeover: true, signed_host_decisions: Boolean(this.secret),
+    return { browser_id: this.slot.id, backend: this.slot.backend, availability: this.controller.cdp?.isOpen ? 'connected' : 'not_probed', semantic_locators: true,
+      bounded_waits: true, cross_origin_frames: true, file_upload_payloads: true,
+      file_upload_paths: this.uploadRoots.length > 0, downloads: this.slot.allow_downloads,
+      file_chooser: true, takeover: true, dialogs: true, background_input: true, action_observations: true, tab_close: true, session_tabs: true, signed_host_decisions: Boolean(this.secret),
       permission_query: true, provider_credential_storage: false, openai_service_required: false,
-      unsupported_backends: ['safari', 'webkit', 'firefox'], unsupported_semantic_transports: ['pipe'], human_control: Boolean(this.controller.humanControl),
+      unsupported_backends: ['safari', 'webkit', 'firefox'], unsupported_semantic_transports: [], human_control: Boolean(this.controller.humanControl),
       limits: { timeout_ms: 30000, file_bytes: MAX_FILE_BYTES, files_per_upload: 10, download_count: MAX_DOWNLOADS, element_refs: MAX_REFS } };
   }
 
@@ -94,28 +93,36 @@ export class AdvancedBrowser {
   async ensure(signal) {
     signal?.throwIfAborted(); this.assertAutomated();
     await this.controller.ensure();
-    if (typeof this.controller.cdp?.wsUrl !== 'string')
-      fail('unsupported_browser_transport', 'Semantic browser operations require a WebSocket CDP endpoint; basic CDP tools remain available over pipes.');
     if (this.browser?.isConnected() && this.connection === this.controller.cdp) return;
     if (this.connecting) return this.connecting;
     this.connecting = (async () => {
       await this.disconnect();
-      this.artifacts = await mkdtemp(path.join(os.tmpdir(), 'openagent-browser-artifacts-'));
+      this.artifacts = await mkdtemp(path.join(this.controller.exchangeDirectory?.() ?? os.tmpdir(), 'openagent-browser-artifacts-'));
       this.artifactDirs.add(this.artifacts);
       const connection = this.controller.cdp;
-      const browser = await chromium.connectOverCDP(connection.wsUrl, { timeout: 15000, noDefaults: !this.slot.allow_downloads, artifactsDir: this.artifacts, isLocal: true });
+      const channel = await connection.channel({ hold: (targetId) => this.controller.sessions.get(targetId)?.view.dialog?.done });
+      let browser;
+      try { browser = await chromium.connectOverCDP(channel, { timeout: 15000, noDefaults: !this.slot.allow_downloads, artifactsDir: this.artifacts, isLocal: true }); }
+      catch (error) {
+        channel.close();
+        fail('semantic_attach_failed', 'The semantic tools could not attach. A page that does not respond, or that shows a dialog opened before this server used it, can cause this. Basic tools still work. ' + String(error.message).split('\n')[0]);
+      }
       if (this.controller.cdp !== connection) { await browser.close(); fail('browser_replaced', 'Browser connection changed during attachment.'); }
       this.browser = browser; this.connection = connection;
+      // Without a listener Playwright dismisses dialogs. Here only the agent
+      // or a person answers them, see browser_dialog.
+      const keepDialogs = (context) => context.on('dialog', () => {});
+      browser.contexts().forEach(keepDialogs); browser.on('context', keepDialogs);
       browser.on('disconnected', () => { if (this.browser === browser) { this.browser = null; this.invalidate(); } });
       this.offProgress.push(connection.on('Browser.downloadWillBegin', (event) => {
         if (this.downloadFrames.has(event.frameId)) this.downloadGuids.add(event.guid);
-      }));
+      }, channel.rootSession));
       this.offProgress.push(connection.on('Browser.downloadProgress', (event) => {
         if (this.downloadGuids.has(event.guid) && (event.receivedBytes > MAX_FILE_BYTES || event.totalBytes > MAX_FILE_BYTES)) {
           void connection.send('Browser.cancelDownload', { guid: event.guid }).catch(() => {});
         }
         if (event.state === 'completed' || event.state === 'canceled') this.downloadGuids.delete(event.guid);
-      }));
+      }, channel.rootSession));
     })();
     try { await this.connecting; } finally { this.connecting = null; }
     signal?.throwIfAborted();
@@ -142,31 +149,44 @@ export class AdvancedBrowser {
     this.artifacts = null;
   }
 
-  async abortable(operation, signal) {
+  /**
+   * Run one operation of a tab with a deadline. Cancelling it or letting it
+   * expire ends that operation only: the connection, the other tabs and every
+   * handle stay valid. `operation` gets the signal Playwright stops on, so no
+   * further input is sent; what was already sent may still take effect.
+   */
+  async bounded(record, operation, signal, timeout = 5000) {
     signal?.throwIfAborted();
-    let off;
-    const cancelled = new Promise((_, reject) => {
-      off = () => { void this.disconnect().finally(() => reject(signal?.reason || new DOMException('Browser action cancelled; dispatched outcome may be unknown', 'AbortError'))); };
-      signal?.addEventListener('abort', off, { once: true });
+    const { view } = record;
+    if (view.dialog) throw new DialogInterrupt(view.dialog, false);
+    const deadline = AbortSignal.timeout(timeout + 5000);
+    const stop = signal ? AbortSignal.any([signal, deadline]) : deadline;
+    let abort;
+    const stopped = new Promise((_, reject) => {
+      abort = () => reject(signal?.aborted ? signal.reason : new BrowserOperationError('browser_timeout', `Browser operation did not finish within ${timeout + 5000} ms; dispatched outcome may be unknown.`));
+      stop.addEventListener('abort', abort, { once: true });
     });
-    let timer;
-    const timed = new Promise((_, reject) => { timer = setTimeout(() => { void this.disconnect().finally(() => reject(new BrowserOperationError('browser_timeout', 'Browser operation exceeded its 30 second deadline; dispatched outcome may be unknown.'))); }, 30000); });
-    try { return await Promise.race([operation(), cancelled, timed]); }
-    finally { clearTimeout(timer); signal?.removeEventListener('abort', off); }
+    const work = operation(stop);
+    try { return await view.untilDialog(Promise.race([work, stopped])); }
+    finally { stop.removeEventListener('abort', abort); work.catch(() => {}); }
   }
 
   async page(tabId, signal) {
     await this.ensure(signal);
     const target = this.controller.targetForTab(tabId);
     if (!target) fail('tab_not_found', 'Exact tab is unavailable; list tabs again.');
+    // The basic controller watches this tab for dialogs and settling.
+    const { view } = await this.controller.ensureAttached(tabId);
     let record = this.pages.get(target);
+    if (record) record.view = view;
+    else if (view.dialog) throw new DialogInterrupt(view.dialog, false);
     const deadline = Date.now() + 5000;
     while (!record && Date.now() < deadline) {
       for (const context of this.browser.contexts()) for (const page of context.pages()) {
         const session = await context.newCDPSession(page);
         let info; try { info = await session.send('Target.getTargetInfo'); } finally { await session.detach(); }
         if (info.targetInfo.targetId !== target) continue;
-        record = { page, tabId, target, contextId: info.targetInfo.browserContextId };
+        record = { page, tabId, target, view, contextId: info.targetInfo.browserContextId };
         this.pages.set(target, record);
         page.on('framenavigated', (frame) => { this.currentFrames.delete(frame); if (frame === page.mainFrame()) for (const [id, request] of this.requests) if (request.tab_id === tabId && request.action !== 'resume') this.requests.delete(id); });
         page.on('framedetached', (frame) => { this.currentFrames.delete(frame); });
@@ -187,7 +207,7 @@ export class AdvancedBrowser {
   frameRecord(frame, pageRecord) {
     let record = this.currentFrames.get(frame);
     if (!record) {
-      record = { frame, pageRecord, frame_ref: 'frame_' + randomUUID(), document_id: 'document_' + randomUUID(), created: Date.now() };
+      record = { frame, pageRecord, frame_ref: 'f_' + randomBytes(5).toString('hex'), document_id: 'd_' + randomBytes(5).toString('hex'), created: Date.now() };
       this.currentFrames.set(frame, record); this.frames.set(record.frame_ref, record);
       while (this.frames.size > MAX_REFS) this.frames.delete(this.frames.keys().next().value);
     }
@@ -225,22 +245,26 @@ export class AdvancedBrowser {
     const locator = this.locator(frame.frame, args.locator);
     const state = args.wait_for || 'visible';
     // waitFor is strict; fail on ambiguity rather than silently selecting nth(0).
-    await this.abortable(() => locator.waitFor({ state, timeout: args.timeout_ms ?? 5000 }), signal);
-    this.validFrame(frame);
-    if (state === 'hidden' || state === 'detached') return { frame_ref: frame.frame_ref, document_id: frame.document_id, matches: [] };
-    const count = await locator.count();
-    if (count > 50) fail('too_many_matches', 'Narrow the locator before creating element references.', { count });
-    const handles = await locator.elementHandles();
-    this.validFrame(frame);
-    const matches = [];
-    for (const handle of handles) {
-      const ref = 'element_' + randomUUID();
-      const info = await handle.evaluate((el) => ({ tag: el.tagName.toLowerCase(), text: (el.innerText || el.textContent || '').slice(0, 300), enabled: !el.matches(':disabled'), visible: Boolean(el.getClientRects().length) }));
-      this.elements.set(ref, { handle, frame, expires: Date.now() + TTL });
-      matches.push({ element_ref: ref, ...info });
-    }
-    this.prune();
-    return { frame_ref: frame.frame_ref, document_id: frame.document_id, matches };
+    const timeout = args.timeout_ms ?? 5000;
+    return this.bounded(frame.pageRecord, async (stop) => {
+      await locator.waitFor({ state, timeout, signal: stop });
+      this.validFrame(frame);
+      if (state === 'hidden' || state === 'detached') return { frame_ref: frame.frame_ref, document_id: frame.document_id, matches: [] };
+      const count = await locator.count();
+      if (count > 50) fail('too_many_matches', 'Narrow the locator before creating element references.', { count });
+      const handles = await locator.elementHandles();
+      this.validFrame(frame);
+      const matches = [];
+      for (const handle of handles) {
+        const info = await handle.evaluate((el) => ({ tag: el.tagName.toLowerCase(), text: (el.innerText || el.textContent || '').slice(0, 300), enabled: !el.matches(':disabled'), visible: Boolean(el.getClientRects().length) }));
+        stop.throwIfAborted();
+        const ref = 'e' + (++this.elementCount).toString(36) + '_' + randomBytes(3).toString('hex');
+        this.elements.set(ref, { handle, frame, expires: Date.now() + TTL });
+        matches.push({ element_ref: ref, ...info });
+      }
+      this.prune();
+      return { frame_ref: frame.frame_ref, document_id: frame.document_id, matches };
+    }, signal, timeout);
   }
 
   prune() {
@@ -263,43 +287,59 @@ export class AdvancedBrowser {
     }
     if (!record || record.frame !== frame) fail('wrong_element_target', 'Element reference is stale or belongs to another frame/tab/browser.');
     this.validFrame(frame);
-    if (!(await record.handle.evaluate((el) => el.isConnected))) fail('detached_element', 'Element was detached; locate it again.');
+    if (!await this.bounded(frame.pageRecord, () => record.handle.evaluate((el) => el.isConnected), signal)) fail('detached_element', 'Element was detached; locate it again.');
     return record;
   }
 
   async action(args, signal) {
     this.assertAutomated(); const record = await this.element(args, signal);
     const timeout = args.timeout_ms ?? 5000;
-    const operation = async () => {
-      this.validFrame(record.frame); signal?.throwIfAborted();
+    const { handle } = record;
+    const operation = async (stop) => {
+      const options = { timeout, signal: stop };
       switch (args.action) {
-        case 'click': await record.handle.click({ timeout }); break;
-        case 'fill': if (args.value === undefined) fail('invalid_value', 'fill requires value.'); await record.handle.fill(args.value, { timeout }); break;
-        case 'check': await record.handle.check({ timeout }); break;
-        case 'uncheck': await record.handle.uncheck({ timeout }); break;
-        case 'select': if (args.value === undefined) fail('invalid_value', 'select requires value.'); await record.handle.selectOption({ value: args.value }, { timeout }); break;
-        case 'press': if (!args.key) fail('invalid_key', 'press requires key.'); await record.handle.press(args.key, { timeout }); break;
-        case 'hover': await record.handle.hover({ timeout }); break;
-        case 'focus': await record.handle.focus(); break;
-        case 'scroll': await record.handle.scrollIntoViewIfNeeded({ timeout }); break;
+        case 'click': await handle.click(options); break;
+        case 'fill': if (args.value === undefined) fail('invalid_value', 'fill requires value.'); await handle.fill(args.value, options); break;
+        case 'check': await handle.check(options); break;
+        case 'uncheck': await handle.uncheck(options); break;
+        case 'select': if (args.value === undefined) fail('invalid_value', 'select requires value.'); await handle.selectOption({ value: args.value }, options); break;
+        case 'press': if (!args.key) fail('invalid_key', 'press requires key.'); await handle.press(args.key, options); break;
+        case 'hover': await handle.hover(options); break;
+        case 'focus': await handle.focus(); break;
+        case 'scroll': await handle.scrollIntoViewIfNeeded(options); break;
         default: fail('unknown_browser_action', 'Unknown browser action.');
       }
     };
-    await this.abortable(operation, signal);
-    return { ok: true, action: args.action, frame_ref: record.frame.frame_ref, document_id: record.frame.document_id, requires_fresh_observation: true };
+    return this.observed(record, args, { action: args.action, frame_ref: record.frame.frame_ref, document_id: record.frame.document_id }, async () => {
+      this.validFrame(record.frame);
+      await this.bounded(record.frame.pageRecord, operation, signal, timeout);
+    });
+  }
+
+  /** Run a mutation and add what it changed to its receipt. */
+  async observed(record, args, receipt, run) {
+    const { view } = record.frame.pageRecord;
+    const report = await view.act(async () => { await run(); return ''; }, { observe: args.observe, session: this.controller.session?.() });
+    return { ok: true, ...receipt, ...(report.text ? { observation: report.text } : {}), ...report.state,
+      requires_fresh_observation: report.state.settled !== true };
   }
 
   async files(specs) {
     if (!Array.isArray(specs) || specs.length > 10) fail('invalid_files', 'files must contain at most 10 items.');
     let total = 0; const files = [];
     const roots = await Promise.all(this.uploadRoots.map((root) => realpath(root)));
+    // A root may contain the browser's own profile: its cookies and passwords
+    // never leave through a page.
+    const profile = this.profileDir && await realpath(this.profileDir).catch(() => this.profileDir);
+    const within = (file, root) => file === root || file.startsWith(root + path.sep);
     for (const spec of specs) {
       if (!spec || Boolean(spec.path) === (spec.data_base64 !== undefined)) fail('invalid_file', 'Each file requires exactly one path or data_base64.');
       let buffer; let name = spec.name;
       if (spec.path) {
         if (!path.isAbsolute(spec.path)) fail('upload_path_not_allowed', 'Upload path must be absolute.');
         const resolved = await realpath(spec.path);
-        if (!roots.some((root) => resolved === root || resolved.startsWith(root + path.sep))) fail('upload_path_not_allowed', 'Upload path is outside host-configured roots.');
+        if (!roots.some((root) => within(resolved, root))) fail('upload_path_not_allowed', 'Upload path is outside host-configured roots.');
+        if (profile && within(resolved, profile)) fail('upload_path_not_allowed', 'Files of the browser profile cannot be uploaded.');
         const handle = await open(resolved, 'r');
         try {
           const info = await handle.stat(); if (!info.isFile() || info.size > MAX_FILE_BYTES) fail('invalid_file', 'Upload requires a bounded regular file.');
@@ -323,8 +363,9 @@ export class AdvancedBrowser {
   }
   async upload(args, signal) {
     const files = await this.files(args.files); const record = await this.element(args, signal);
-    await this.abortable(() => record.handle.setInputFiles(files, { timeout: args.timeout_ms ?? 5000 }), signal);
-    return { ok: true, files: files.map((f) => ({ name: f.name, bytes: f.buffer.length })) };
+    const timeout = args.timeout_ms ?? 5000;
+    return this.observed(record, args, { files: files.map((f) => ({ name: f.name, bytes: f.buffer.length })) },
+      () => this.bounded(record.frame.pageRecord, (stop) => record.handle.setInputFiles(files, { timeout, signal: stop }), signal, timeout));
   }
 
   async recordChooser(page, chooser) {
@@ -351,8 +392,9 @@ export class AdvancedBrowser {
     this.validFrame(record.frame); this.choosers.delete(record.chooser_id);
     const files = args.action === 'cancel' ? [] : await this.files(args.files);
     if (!record.multiple && files.length > 1) fail('invalid_files', 'This chooser accepts one file.');
-    await this.abortable(() => record.chooser.setFiles(files, { timeout: args.timeout_ms ?? 5000 }), signal);
-    return { ok: true, chooser_id: record.chooser_id, action: args.action, files: files.map((f) => ({ name: f.name, bytes: f.buffer.length })) };
+    const timeout = args.timeout_ms ?? 5000;
+    return this.observed(record, args, { chooser_id: record.chooser_id, action: args.action, files: files.map((f) => ({ name: f.name, bytes: f.buffer.length })) },
+      () => this.bounded(record.page, (stop) => record.chooser.setFiles(files, { timeout, signal: stop }), signal, timeout));
   }
 
   async recordDownload(page, download) {
@@ -475,11 +517,11 @@ export class AdvancedBrowser {
     if (!/^https?:\/\//.test(origin) || new URL(origin).origin !== origin || origin !== current) fail('permission_origin_mismatch', 'Permissions apply only to the exact current page origin.');
     args = { ...args, origin };
     const permissions = args.permissions || PERMISSIONS;
-    if (args.action === 'query') return { origin, permissions: await page.page.evaluate(async (names) => {
+    if (args.action === 'query') return { origin, permissions: await this.bounded(page, () => page.page.evaluate(async (names) => {
       const entries = [];
       for (const name of names) { try { entries.push({ name, state: (await navigator.permissions.query({ name })).state }); } catch { entries.push({ name, state: 'unsupported' }); } }
       return entries;
-    }, permissions), host_approval_required_for_changes: true };
+    }, permissions), signal), host_approval_required_for_changes: true };
     if (args.action === 'request') { const request = this.pending('permission', { ...args, permissions }); return { requires_user_action: true, ...request, expires_at_ms: request.expires }; }
     this.approval(args.action, { ...args, permissions }, meta);
     if (args.action === 'grant') {

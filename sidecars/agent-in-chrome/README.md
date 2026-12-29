@@ -2,8 +2,8 @@
 
 The built-in browser capability. Drives a **dedicated** Chrome/Chromium/Brave/Edge
 purely over the **Chrome DevTools Protocol (CDP)** — no browser extension, no
-native-messaging host, no HTTP bridge. One WebSocket to the browser, one
-flattened CDP session per tab.
+native-messaging host, no HTTP bridge. One connection to the browser (WebSocket
+or inherited pipes), one flattened CDP session per tab.
 
 ## Why CDP instead of an extension
 
@@ -67,13 +67,19 @@ installs policy or authorizes a host; the host must review the declared resource
 | `mcp-server.js`  | MCP stdio server; tab/session management + all tool handlers.        |
 | `browser.js`     | binary resolution, lazy launch, owned-CDP discovery, signed CRX3 verification. |
 | `cdp.js`         | minimal CDP-over-`ws` client (flattened sessions, id/event routing). |
-| `page-script.js` | in-page helpers (a11y tree, find, form_input, page text, ref map).   |
+| `page-script.js` | in-page helpers (rows of a view, find, form_input, page text, element ids). |
+| `page-view.js`   | one tab as the agent sees it: frames, refs, dialogs, settling, what changed. |
+| `keys.js`        | key names → complete CDP key events (code, key code, text, editing command). |
+| `session-tabs.js` | which agent session each tab belongs to.                            |
+| `browser-advanced.js` | semantic tools (Playwright over the same connection).           |
 | `navigation.js`  | `navigate` URL gate: http(s) and browser pages only, never local files. |
 
 ## Config (env)
 
 - `OPENAGENT_CHROME_BINARY` — explicit browser executable path.
 - `OPENAGENT_CHROME_CDP_PORT` — CDP remote-debugging port (default `18800`).
+- `OPENAGENT_BROWSER_SESSION_IDLE_MS` (default 1800000) — after this long without
+  a call, an agent session no longer holds its tabs (see "Tabs and sessions").
 - `OPENAGENT_BROWSER_LOCATION=server` — describe this sidecar as a server-host
   browser when a product explicitly registers it as a durable host capability.
   Omitted for the normal App/CLI device capability. The flag changes only MCP
@@ -210,11 +216,16 @@ staging directory.
 
 ## Tools
 
-`tabs_context_mcp`, `tabs_create_mcp`, `navigate`, `computer` (click/type/key/
-scroll/screenshot/drag/hover/zoom), `find`, `read_page`, `get_page_text`,
-`form_input`, `javascript_tool`, `read_console_messages`,
-`read_network_requests`, `resize_window`, `upload_image`,
-`install_extension`, `remove_extension`, `list_extensions`.
+`tabs_context_mcp`, `tabs_create_mcp`, `tabs_close_mcp`, `navigate`, `computer`
+(click/type/key/scroll/screenshot/drag/hover/zoom), `browser_dialog`, `find`,
+`read_page`, `get_page_text`, `form_input`, `javascript_tool`,
+`read_console_messages`, `read_network_requests`, `resize_window`,
+`upload_image`, `install_extension`, `remove_extension`, `list_extensions`, and
+the [semantic tools](../../docs/browser-advanced.md).
+
+`computer` `key` takes one or more combinations separated by spaces: `Enter`,
+`shift+Tab`, `cmd+a`. `cmd` is the platform shortcut key (Control outside macOS).
+An unknown key fails before anything is sent.
 
 `navigate` accepts http(s) URLs (a bare host gets `https://`) and the browser's
 own `about:`/`chrome:` pages. It refuses `file:`, `filesystem:`, `view-source:`,
@@ -227,26 +238,112 @@ backstop can also set the Chromium `URLBlocklist` policy to `["file://*"]`.
 
 ## Compact observations
 
-Start with `tabs_context_mcp` and use the exact `tabId`. In sidecar 3.1.0,
-`read_page(filter="compact")` returns the current viewport, controls with
-document-bound refs, headings and status in up to 4,000 characters by default.
-Use `find` for offscreen controls, `get_page_text` for prose and a screenshot
-for visual details. Use `browser_locate` with a specific `wait_for` and short
-`timeout_ms` when a page changes asynchronously.
+Text is the normal result. Pixels come only from `screenshot`, `zoom`, or
+`screenshot: true` on another `computer` action.
 
-When advertised by the schema, use `observe="compact"` with `navigate`,
-`form_input` or `computer` to get fresh state with the action. For example,
-use `computer(action="left_click", ref=..., tabId=..., observe="compact")`.
-Choose one of `ref` and `coordinate`. Keep `browser_locate` refs paired with
-`browser_action`. A compact scroll returns text instead of image bytes.
-Explicit screenshots and zoom still return pixels.
+`read_page(filter="compact")` returns the current viewport: controls with their
+value and state, headings, status messages and text, in up to 4,000 characters.
 
-New tabs open in the background. Input does not switch the active tab.
-Hidden tabs use DOM scrolling on the targeted scroll container to avoid
-waiting for a compositor. Modified scrolling requires a visible tab.
-An observation is a snapshot, not confirmation of the site's final result.
-If the observation fails after dispatch, inspect the same tab before deciding
-what to do. Never repeat an action just to refresh its result.
+```text
+Viewport 1280x800 y=0/3497
+heading "Orders"
+textbox "Search orders" = "chairs" [br4_8]
+combobox "Status" = "Open" of "All|Open|Closed" [br4_9]
+"Placed by Customer 0 on 12 March, 2 items, 0 EUR"
+button "Archive" [br4_30]
+```
+
+- A ref such as `br4_30` names one element of one document. It fails with
+  `stale_ref` after the element or the document is gone, and with
+  `wrong_tab_ref` in another tab. Numbers are never reused for other elements.
+- Frames (also from other sites) and shadow roots, open or closed, appear in
+  place. Their refs work in `computer`, `form_input` and `read_page(ref_id=...)`.
+- Passwords, one-time codes and card data are shown only as filled or empty.
+  Other field values are shown.
+- Nothing is cut silently. The last lines say how many controls and text lines
+  were left out and which `max_chars`, `offset` or tool returns them. Long text
+  ends with the number of missing characters.
+- `find` matches the words in the role, name, text or placeholder. It does not
+  understand meaning. It reports the total, and says when a match is partial.
+- `get_page_text` returns the main content in parts (`offset`, `max_chars`).
+
+### What an action returns
+
+`navigate`, `computer`, `form_input`, `browser_dialog`, `browser_action`,
+`browser_upload` and `browser_file_chooser` take `observe`:
+
+| Value | Text after the receipt |
+| --- | --- |
+| `changes` (default) | What changed in the viewport, or that nothing did. The whole view after a new document or a full scroll. |
+| `compact` | The whole view. For `navigate`: as soon as the DOM is ready. |
+| `none` | Only the receipt. |
+
+The result is read when the page has settled: the requests started by the action
+have ended, and since then the view has not changed for 150 ms. This is bounded to 2 s (10 s
+while a new document loads). If the page is still changing then, the result says
+so. It also reports tabs opened by the action, downloads and dialogs. If the page
+cannot be read after an action was sent, the result says that the action must
+not be repeated. The semantic tools give this text as a second content block, after
+the JSON receipt.
+
+`navigate` is an error when the address cannot be loaded, the server does not
+answer or sends no page, or there is no history. An HTTP error status and an
+unfinished load are part of the text. Addresses in compact results leave out
+query values.
+
+## Dialogs
+
+`alert`, `confirm`, `prompt` and leave-page dialogs pause the page. The action
+that opened one returns at once and describes it (`structuredContent.dialog`).
+Until it is answered, other calls on that tab fail with `dialog_open`; other tabs
+work. Answer with `browser_dialog(action="accept"|"dismiss", text=...)`. The
+sidecar never answers a dialog itself. If a person or the browser did, the next
+result says so.
+
+## Background tabs
+
+New tabs open in the background, and no tool activates a tab or a window. Each
+tab in use is emulated as focused and visible (`Emulation.setFocusEmulationEnabled`),
+so timers, animations, hover, drag, drag and drop, and modified scrolling work at
+full speed there. A native drag and drop is delivered inside the page and never
+reaches the desktop.
+
+## Tabs and sessions
+
+`tabs_close_mcp` closes one tab, or with `scope: "session"` every tab the session
+opened. A page with unsaved input can object with a dialog. The browser always
+keeps one tab.
+
+A host that serves several agent sessions with one sidecar can put an opaque
+session key in the call metadata:
+
+```json
+{"_meta": {"openagent/session": "opaque-session-key"}}
+```
+
+A tab then belongs to the session that opened it, including popups, or that first
+changed it. Other sessions do not see it (`otherSessionTabs` gives the number) and
+get `tab_in_use`. Actions that restart the browser or close its semantic layer
+(`install_extension`, `remove_extension`, `browser_control` `detach`) get
+`browser_in_use` while other sessions hold tabs. Calls without a key are the
+host's own and are not restricted. The key separates cooperating sessions of one
+principal. It is not an authorization boundary: cookies and logins are shared, so
+different principals still need different profiles.
+
+## Tests
+
+From `host/`, after `npm ci --ignore-scripts`:
+
+```sh
+node --test --test-concurrency=1
+```
+
+The behaviour tests (`browser-keys`, `browser-dialogs`, `browser-actions`,
+`browser-view`, `browser-tabs`, `browser-semantic`) start a headless Chromium with
+a temporary profile and a port chosen by the browser, or pipes, on local pages.
+They are skipped without a browser; `OPENAGENT_TEST_CHROME_BINARY` selects one.
+They do not cover a headed window, because that would open one on the desktop.
+`catalog.test.mjs` compares the recorded catalog with what the server lists.
 
 ## Site verification
 

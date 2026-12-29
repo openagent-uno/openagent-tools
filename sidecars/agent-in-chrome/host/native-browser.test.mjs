@@ -72,12 +72,15 @@ test('owned Chromium pipe launch and close never probe an unrelated HTTP port', 
 });
 
 
-test('semantic tools report an explicit pipe limitation without replacing the browser', async () => {
+test('semantic tools use the pipe connection itself and a failed attach leaves it alone', async () => {
   const {AdvancedBrowser}=await import('./browser-advanced.js');
-  const endpoint={wsUrl:{child:{}},closed:false};
+  const calls=[];
+  const endpoint={wsUrl:{child:{}},closed:false,channel:async()=>{calls.push('channel');throw new Error('attach refused');}};
   const controller={cdp:endpoint,ensure:async()=>{}};
   const advanced=new AdvancedBrowser(controller,{id:'owned',backend:'chrome',allow_downloads:true});
-  assert.equal(advanced.support().semantic_locators,false);
-  await assert.rejects(advanced.ensure(),error=>error.code==='unsupported_browser_transport');
+  assert.equal(advanced.support().semantic_locators,true);
+  await assert.rejects(advanced.ensure(),/attach refused/);
+  assert.deepEqual(calls,['channel']);
   assert.equal(controller.cdp,endpoint);
+  await advanced.close();
 });

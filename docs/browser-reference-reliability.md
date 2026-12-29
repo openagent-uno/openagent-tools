@@ -1,5 +1,42 @@
 # Browser reference and transport reliability
 
+## Agent view rewrite, 29 December 2026 (source, not published)
+
+The [sidecar guide](../sidecars/agent-in-chrome/README.md#compact-observations)
+owns the current contract. The sections below describe earlier versions. What
+they say about field values, hidden tabs, `observe` and frames is superseded.
+
+| Area | Before | Now |
+| --- | --- | --- |
+| Keys | Named keys had no key code or text and no native effect | Complete events; Enter submits, Backspace deletes, arrows move |
+| Dialogs | A `confirm` blocked every call until a 30 s timeout, unreported | Reported by the action that opened it, answered only by `browser_dialog` |
+| Background tabs | Hover took about 5 s, wheel input timed out, timers ran at 2 per second | Same speed as a visible tab, without activation |
+| After an action | One look after about 50 ms | Bounded settle check, then only what changed |
+| Refs | 40 characters each | 5 to 8 characters, bound to one document of one tab |
+| Frames | Invisible to the basic tools | Read and used in place, other sites and closed shadow roots included |
+| Limits | Depth 15 and character caps, partly silent | Every cut is counted and says how to continue |
+
+One local page (60 orders, 27 links, viewport 1280x800), same fixture for both versions:
+
+| Result | Before | Now |
+| --- | --- | --- |
+| Compact view | 3,955 characters, cut, 60 refs (2,331 characters), no page text | 3,184 characters, complete, 75 refs (441 characters), page text included |
+| Click | 24-character receipt, or 3,989 with a view | 104 characters: receipt and what changed |
+| Scroll by 500 px | 109 KB JPEG (base64) | 3,055 characters |
+
+An action now takes about 0.2 to 0.4 s on that page because it waits for the page
+to settle; it took under 0.1 s before.
+
+Every new behaviour test was also run against the previous source and failed
+there, with one difference to note: stale and other-tab refs were already
+refused, and only the error codes are new.
+
+Result on macOS ARM64 with headless Chromium 150: **79 host tests passed, 0 failed,
+0 skipped** (two runs of `node --test --test-concurrency=2` over all 16 files). The
+23 behaviour tests also passed with the standalone `chrome-headless-shell`. The
+settle test was repeated 48 times, eight at a time on a loaded machine, without a
+failure. Linux, Windows, headed windows and installed products were not run.
+
 ## Compact observations in device-tools `1.0.0b26`
 
 The [sidecar guide](../sidecars/agent-in-chrome/README.md#compact-observations)

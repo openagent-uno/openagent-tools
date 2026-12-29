@@ -6,7 +6,8 @@ authenticated capability host. They do not require an OpenAI account or remote
 OpenAI service. The machine-readable catalog is
 `sidecars/agent-in-chrome/host/browser-advanced-tools.json`.
 
-The runtime uses the exact installed Chrome/Chromium CDP endpoint and the official
+The runtime uses the connection the sidecar already has to the installed
+Chrome/Chromium, WebSocket or pipes alike, and the official
 `playwright-core` 1.62.1 library. It never installs or downloads a browser. CDP
 attachment supports Chromium-family browsers; Safari/WebKit and Firefox are
 reported as unsupported rather than silently substituted. See the official
@@ -34,9 +35,16 @@ Every advanced tab operation accepts an explicit `browser_id` (default:
 short-lived `element_ref` handles bound to that exact browser, tab, frame and
 document. Mutations pin one actual element; they never choose the first
 ambiguous match or re-resolve a mutation into a new document. Waits are bounded
-at 30 seconds, element references at 512 and two minutes. Cancellation
-disconnects only the automation transport to stop pending waits/actions;
-already dispatched external effects cannot be undone or automatically replayed.
+at 30 seconds, element references at 512 and two minutes. Cancellation or a
+timeout ends only that operation: no further input is sent, and the connection,
+the other tabs and all handles stay valid. Already dispatched external effects
+cannot be undone and are never replayed automatically.
+
+`browser_action`, `browser_upload` and `browser_file_chooser` also return
+`observation`, `settled`, `navigated` and, if one is open, `dialog`, as described in the
+[sidecar guide](../sidecars/agent-in-chrome/README.md#what-an-action-returns).
+`requires_fresh_observation` is true only when the page had not settled or
+`observe: "none"` was used. A dialog is never answered by the semantic layer.
 
 `browser_control` with `action: attach` and no tab ID lists tabs after connecting
 the selected backend. Legacy tools remain bound to the dedicated profile; an
@@ -55,8 +63,8 @@ settings. Sidecar shutdown never closes a configured external browser.
 
 Uploads accept at most ten files and 32 MiB total. Inline payloads use
 `{name,mime_type?,data_base64}`; paths require explicit absolute roots in
-`OPENAGENT_BROWSER_UPLOAD_ROOTS`. Canonical paths outside those roots, non-regular
-files, growth during reads, invalid names/base64 and oversized content fail.
+`OPENAGENT_BROWSER_UPLOAD_ROOTS`. Canonical paths outside those roots or inside
+the browser's own profile (`OPENAGENT_CHROME_PROFILE_DIR`), non-regular files, growth during reads, invalid names/base64 and oversized content fail.
 File chooser handles are document-bound, expire after two minutes and are used
 once. See the official [file chooser API](https://playwright.dev/docs/api/class-filechooser).
 
@@ -118,6 +126,21 @@ context, or the connection or page origin changes during verification, the
 controller refuses revocation before dispatching a permission change.
 [Chromium CDP context inventory](https://chromedevtools.github.io/devtools-protocol/tot/Target/#method-getBrowserContexts)
 and [permission command](https://chromedevtools.github.io/devtools-protocol/tot/Browser/#method-setPermission).
+
+## Capabilities added in source after sidecar 3.1.0
+
+`browser_capabilities` reports `dialogs`, `background_input`,
+`action_observations`, `tab_close` and `session_tabs` as true when the sidecar
+has them. `unsupported_semantic_transports` is now empty: Playwright runs over a
+second browser session of the same connection (`Target.attachToBrowserTarget`), so
+the semantic tools work over pipes too. With pipes, artifacts and uploads are kept
+in the profile directory, the only place a confined browser can read and write.
+
+Checked on 29 December 2026 on macOS ARM64 with headless Chromium 150 and local
+pages: `browser-semantic.test.mjs` runs locators, frames, upload, download and
+actions over pipes, cancellation without loss of handles, and dialogs. This is
+source work: nothing was published, and Linux, Windows and headed windows were
+not run.
 
 ## Verification and dependency qualification
 

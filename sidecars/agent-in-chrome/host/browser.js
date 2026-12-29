@@ -314,6 +314,11 @@ function launchArgs(binary, profile, port) {
     "--no-service-autorun",
     "--password-store=basic",
     "--disable-popup-blocking",
+    // The agent works in background tabs and covered windows. Focus emulation
+    // keeps an attached page active; these keep the pages around it running.
+    "--disable-background-timer-throttling",
+    "--disable-backgrounding-occluded-windows",
+    "--disable-renderer-backgrounding",
     `--window-size=${VIEWPORT.width},${VIEWPORT.height + 120}`,
     "--window-position=40,40",
   ];

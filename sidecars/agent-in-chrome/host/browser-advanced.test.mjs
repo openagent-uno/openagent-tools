@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { once } from 'node:events';
 import { spawn } from 'node:child_process';
-import { mkdtemp, readFile, rm, access, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, access, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -209,6 +209,17 @@ test('actual MCP semantic locators, bounded waits, cross-origin frames and docum
   assert.equal(missing.matches.length, 0);
 });
 
+
+test('a file is uploaded by path only from a declared folder, and never from the browser profile', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'upload-roots-')); t.after(() => rm(root, { recursive: true, force: true }));
+  const profileDir = path.join(root, '.browser', 'profile'); await mkdir(profileDir, { recursive: true });
+  for (const name of ['report.pdf', '.browser/profile/Cookies']) await writeFile(path.join(root, name), 'data');
+  await symlink(path.join(profileDir, 'Cookies'), path.join(root, 'innocent.txt'));
+  const browser = new AdvancedBrowser({}, { id: 'test' }, { uploadRoots: JSON.stringify([root]), profileDir });
+  const upload = (name) => browser.files([{ path: path.join(root, name) }]);
+  assert.equal((await upload('report.pdf'))[0].name, 'report.pdf');
+  for (const name of ['.browser/profile/Cookies', 'innocent.txt']) await assert.rejects(upload(name), (e) => e.code === 'upload_path_not_allowed');
+});
 
 test('actual MCP uploads, file chooser, bounded download lifecycle and wrong target refusal', { skip: !chrome }, async (t) => {
   const f = await fixture(t);

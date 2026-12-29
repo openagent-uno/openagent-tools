@@ -29,9 +29,11 @@ import {
   profileDir,
   installExtension, removeManagedExtension, listManagedExtensions, getBrowserVersion,
 } from "./browser.js";
-import { PAGE_SCRIPT } from "./page-script.js";
+import { BrowserOperationError, DialogInterrupt, PageView, dialogState, dialogText, renderCompact, renderDocument, shortUrl } from "./page-view.js";
 import { navigationTarget } from "./navigation.js";
-import { AdvancedBrowser, BrowserOperationError, configuredBrowserSlots, jsonToZod } from "./browser-advanced.js";
+import { SessionTabs } from "./session-tabs.js";
+import { keyEvents, parseKeys, parseModifiers } from "./keys.js";
+import { AdvancedBrowser, configuredBrowserSlots, jsonToZod } from "./browser-advanced.js";
 
 const MAX_BUFFER = 1000;
 const invocation = new AsyncLocalStorage();
@@ -64,8 +66,13 @@ class BrowserController {
     this.nextTabId = randomInt(2 ** 40, 2 ** 48);
     this.intByTarget = new Map(); // targetId -> int
     this.targetById = new Map(); // int -> targetId
-    this.sessions = new Map(); // targetId -> { sessionId, injected, netEnabled }
+    this.sessions = new Map(); // targetId -> { sessionId, view, ... }
     this.attaching = new Map();
+    this.documents = new Map(); // ref prefix -> document, see page-view.js
+    this.viewports = new Map(); // targetId -> size set by resize_window
+    this.queues = new Map(); // targetId -> last queued action
+    this.uploads = new Map(); // targetId -> directories of attached files
+    this.owners = new SessionTabs();
     this.console = new Map(); // targetId -> [msg]
     this.network = new Map(); // targetId -> [req]
     this.screenshots = new Map(); // imageId -> base64
@@ -93,6 +100,7 @@ class BrowserController {
           if (this.cdp !== cdp) return;
           log("browser CDP connection closed");
           this.cdp = null;
+          for (const sess of this.sessions.values()) sess.dispose();
           this.sessions.clear();
         });
         this.cdp = cdp;
@@ -141,7 +149,14 @@ class BrowserController {
   }
 
   _onTargetCreated(info) {
-    if (this._isPage(info)) this._intForTarget(info.targetId);
+    if (!this._isPage(info)) return;
+    const tabId = this._intForTarget(info.targetId);
+    this.owners.inherit(info.openerId, info.targetId);
+    // Tell the agent whose action opened this tab, in the result of that action.
+    this.sessions.get(info.openerId)?.view.notices.push(async () => {
+      const { targetInfo } = await this.cdp.send("Target.getTargetInfo", { targetId: info.targetId });
+      return `Opened tab ${tabId}: ${shortUrl(targetInfo.url) || "about:blank"}${targetInfo.title ? " " + JSON.stringify(targetInfo.title.slice(0, 120)) : ""}. This tab is unchanged; use the new tabId to continue there.`;
+    });
   }
 
   _onTargetDestroyed(targetId) {
@@ -154,6 +169,9 @@ class BrowserController {
     this.sessions.delete(targetId);
     this.console.delete(targetId);
     this.network.delete(targetId);
+    this.viewports.delete(targetId);
+    this.owners.release(targetId);
+    this.releaseUploads(targetId);
   }
 
   async syncTargets() {
@@ -174,13 +192,8 @@ class BrowserController {
       }
     }
     // Prune ints whose targets are gone.
-    for (const [tid, n] of [...this.intByTarget]) {
-      if (!alivePages.has(tid)) {
-        this.targetById.delete(n);
-        this.intByTarget.delete(tid);
-        this.sessions.get(tid)?.dispose?.();
-        this.sessions.delete(tid);
-      }
+    for (const tid of [...this.intByTarget.keys()]) {
+      if (!alivePages.has(tid)) this._onTargetDestroyed(tid);
     }
     return targetInfos;
   }
@@ -191,6 +204,7 @@ class BrowserController {
     const tabs = [];
     for (const [tid, n] of this.intByTarget) {
       const info = byId.get(tid);
+      if (this.owners.foreign(tid, this.session())) continue;
       if (info) tabs.push({ tabId: n, title: info.title || "Untitled", url: info.url || "" });
     }
     tabs.sort((a, b) => a.tabId - b.tabId);
@@ -224,58 +238,66 @@ class BrowserController {
     const { sessionId } = await connection.send("Target.attachToTarget", { targetId: tid, flatten: true });
     if (this.cdp !== connection || !this.intByTarget.has(tid)) throw new Error("Browser target changed while attaching");
     const listeners = [];
-    const sess = { sessionId, targetId: tid, connection, injected: false, netEnabled: false,
-      dispose: () => { for (const off of listeners.splice(0)) off(); } };
+    const sess = { sessionId, targetId: tid, connection, document: null,
+      dispose: () => { for (const off of listeners.splice(0)) off(); sess.view.dispose(); } };
+    const view = sess.view = new PageView(this, sess);
     this.sessions.set(tid, sess);
+    const on = (method, handler) => listeners.push(connection.on(method, handler, sessionId));
     try {
-      await connection.send("Page.enable", {}, sessionId);
-      await connection.send("Runtime.enable", {}, sessionId);
-      await connection.send("Log.enable", {}, sessionId).catch(() => {});
-      await connection.send("Emulation.setDeviceMetricsOverride", {
-        width: VIEWPORT.width, height: VIEWPORT.height, deviceScaleFactor: 1, mobile: false,
-      }, sessionId).catch(() => {});
-      await connection.send("Page.addScriptToEvaluateOnNewDocument", { source: PAGE_SCRIPT }, sessionId).catch(() => {});
-
-      // Console capture (survives across navigations, capped).
-      const pushConsole = (level, text, url) => {
-        const arr = this.console.get(tid) || [];
-        arr.push({ level, text, url: url || "", timestamp: Date.now() });
-        if (arr.length > MAX_BUFFER) arr.splice(0, arr.length - MAX_BUFFER);
-        this.console.set(tid, arr);
+      // Console and requests survive across navigations, capped.
+      const push = (store, entry) => {
+        const entries = store.get(tid) || [];
+        entries.push(entry);
+        if (entries.length > MAX_BUFFER) entries.splice(0, entries.length - MAX_BUFFER);
+        store.set(tid, entries);
       };
-      listeners.push(connection.on("Runtime.consoleAPICalled", (p) => {
+      on("Runtime.consoleAPICalled", (p) => {
         const text = (p.args || []).map((a) => (a.value !== undefined ? a.value : a.description) ?? "").join(" ");
-        pushConsole(p.type || "log", text, p.stackTrace?.callFrames?.[0]?.url);
-      }, sessionId));
-      listeners.push(connection.on("Log.entryAdded", (p) => {
-        if (p.entry) pushConsole(p.entry.level || "info", p.entry.text || "", p.entry.url);
-      }, sessionId));
-
+        push(this.console, { level: p.type || "log", text, url: p.stackTrace?.callFrames?.[0]?.url || "", timestamp: Date.now() });
+      });
+      on("Log.entryAdded", ({ entry }) => {
+        if (entry) push(this.console, { level: entry.level || "info", text: entry.text || "", url: entry.url || "", timestamp: Date.now() });
+      });
+      on("Network.requestWillBeSent", (p) => {
+        if (p.request) push(this.network, { url: p.request.url, method: p.request.method, status: 0, type: p.type || "Other", loaderId: p.loaderId, timestamp: Date.now() });
+      });
+      on("Network.responseReceived", (p) => {
+        if (!p.response) return;
+        if (p.type === "Document" && p.frameId === sess.mainFrame) sess.document = { loaderId: p.loaderId, status: p.response.status };
+        push(this.network, { url: p.response.url, method: "", status: p.response.status, statusText: p.response.statusText, type: p.type || "Other", mimeType: p.response.mimeType, loaderId: p.loaderId, timestamp: Date.now() });
+      });
       // Do not observe a previous document while a main-frame navigation is
       // still waiting for its response. A child frame never changes this flag.
+      on("Page.frameStartedLoading", ({ frameId }) => { if (frameId === sess.mainFrame) view.pending = true; });
+      on("Page.frameStoppedLoading", ({ frameId }) => { if (frameId === sess.mainFrame) view.pending = false; });
+      on("Page.navigatedWithinDocument", ({ frameId }) => {
+        if (frameId === sess.mainFrame) { view.pending = false; view.moves++; }
+      });
+      on("Page.frameNavigated", ({ frame }) => {
+        if (!frame || frame.parentId) return;
+        sess.mainFrame = frame.id;
+        sess.loaderId = frame.loaderId;
+        sess.unreachable = frame.unreachableUrl;
+        view.pending = false;
+        view.commits++;
+        // Keep only the requests that produced the new document.
+        this.network.set(tid, (this.network.get(tid) || []).filter((entry) => entry.loaderId === frame.loaderId));
+      });
+      listeners.push(view.listen(sessionId));
+
       const { frameTree } = await connection.send("Page.getFrameTree", {}, sessionId);
       sess.mainFrame = frameTree.frame.id;
       sess.loaderId = frameTree.frame.loaderId;
-      listeners.push(connection.on("Page.frameStartedLoading", ({ frameId }) => {
-        if (frameId === sess.mainFrame) sess.pending = true;
-      }, sessionId));
-      for (const event of ["Page.frameStoppedLoading", "Page.navigatedWithinDocument"]) {
-        listeners.push(connection.on(event, ({ frameId }) => {
-          if (frameId === sess.mainFrame) sess.pending = false;
-        }, sessionId));
-      }
-      // Reset the ref map / clear network on a real (main-frame) navigation.
-      listeners.push(connection.on("Page.frameNavigated", (p) => {
-        if (p.frame && !p.frame.parentId) {
-          sess.mainFrame = p.frame.id;
-          sess.loaderId = p.frame.loaderId;
-          sess.pending = false;
-          this.network.set(tid, []);
-          sess.injected = false;
-        }
-      }, sessionId));
-
-      await invocation.run({}, () => this.injectPageScript(sess));
+      const viewport = this.viewports.get(tid) || VIEWPORT;
+      await Promise.all([
+        view.enable(sessionId),
+        connection.send("Log.enable", {}, sessionId).catch(() => {}),
+        connection.send("Emulation.setDeviceMetricsOverride", { width: viewport.width, height: viewport.height, deviceScaleFactor: 1, mobile: false }, sessionId).catch(() => {}),
+        // The page behaves as the focused, visible page: frames and timers run
+        // at full rate and pointer input is not held. The tab and its window
+        // stay where they are, so nothing on the person's screen changes.
+        connection.send("Emulation.setFocusEmulationEnabled", { enabled: true }, sessionId).catch(() => {}),
+      ]);
       if (this.cdp !== connection || this.sessions.get(tid) !== sess) throw new Error("Browser target detached while attaching");
       return sess;
     } catch (error) {
@@ -285,77 +307,70 @@ class BrowserController {
     }
   }
 
-  async send(method, params, sess, { signal = invocation.getStore()?.signal } = {}) {
+  /**
+   * Send one command to a tab, or to a frame session of it (`sid`). A page
+   * paused by a dialog answers nothing, so this never waits for one.
+   */
+  async send(method, params, sess, { signal = invocation.getStore()?.signal, sid } = {}) {
     signal?.throwIfAborted();
-    if (this.humanControl && !(method === "Input.dispatchKeyEvent" && params.type === "keyUp") && !(method === "Input.dispatchMouseEvent" && params.type === "mouseReleased")) throw new Error("human_control_active: automation is paused for human control");
+    const release = (method === "Input.dispatchKeyEvent" && params.type === "keyUp") || (method === "Input.dispatchMouseEvent" && params.type === "mouseReleased");
+    if (this.humanControl && !release) throw new Error("human_control_active: automation is paused for human control");
     if (!this.cdp || (sess && (sess.connection !== this.cdp || this.sessions.get(sess.targetId) !== sess))) {
       throw new Error("Browser target session is no longer attached");
     }
-    return this.cdp.send(method, params, sess?.sessionId, { signal });
+    const view = sess?.view;
+    if (view?.dialog && !release) throw new DialogInterrupt(view.dialog, false);
+    const pending = this.cdp.send(method, params, sid ?? sess?.sessionId, { signal });
+    if (!view) return pending;
+    if (view.dialog) { pending.catch(() => {}); return undefined; }
+    return view.untilDialog(pending);
+  }
+
+  /** Where files can be handed to this browser: a confined one sees only its profile. */
+  exchangeDirectory() { return typeof this.cdp?.wsUrl === "object" ? profileDir() : os.tmpdir(); }
+  keepUntilClosed(sess, directory) {
+    const files = this.uploads.get(sess.targetId) || [];
+    this.uploads.set(sess.targetId, [...files, directory]);
+  }
+  releaseUploads(targetId) {
+    for (const directory of this.uploads.get(targetId) || []) fs.rmSync(directory, { recursive: true, force: true });
+    this.uploads.delete(targetId);
+  }
+
+  session() { return invocation.getStore()?.session ?? ""; }
+  pause(ms) { return sleep(ms); }
+  cancelled() { return Boolean(invocation.getStore()?.signal?.aborted); }
+  /** Run with a deadline in addition to the caller's own cancellation. */
+  within(ms, operation) {
+    const store = invocation.getStore() || {};
+    const deadline = AbortSignal.timeout(ms);
+    return invocation.run({ ...store, signal: store.signal ? AbortSignal.any([store.signal, deadline]) : deadline }, operation);
+  }
+
+  /** One action at a time per tab: parallel calls must not interleave input. */
+  async exclusive(tid, operation) {
+    const previous = this.queues.get(tid) ?? Promise.resolve();
+    let done;
+    const turn = new Promise((resolve) => { done = resolve; });
+    const last = previous.then(() => turn);
+    this.queues.set(tid, last);
+    void last.then(() => { if (this.queues.get(tid) === last) this.queues.delete(tid); });
+    const signal = invocation.getStore()?.signal;
+    let cancel;
+    try {
+      await Promise.race([previous, new Promise((resolve, reject) => {
+        cancel = () => reject(signal.reason);
+        signal?.addEventListener("abort", cancel, { once: true });
+      })]);
+      return await operation();
+    } finally {
+      signal?.removeEventListener("abort", cancel);
+      done();
+    }
   }
 
   async evaluate(sess, expression, { returnByValue = true, awaitPromise = true, userGesture = false } = {}) {
-    const res = await this.send("Runtime.evaluate", {
-      expression, returnByValue, awaitPromise, userGesture,
-    }, sess);
-    return res;
-  }
-
-  async injectPageScript(sess) {
-    // addScriptToEvaluateOnNewDocument covers future documents; make sure the
-    // CURRENT document has the helper too.
-    try {
-      const check = await this.evaluate(sess, "window.__openagentChrome?.version === 2");
-      if (!(check.result && check.result.value)) {
-        const installed = await this.evaluate(sess, PAGE_SCRIPT, { returnByValue: false });
-        if (installed.exceptionDetails) return;
-      }
-      sess.injected = true;
-    } catch {
-      /* page may be mid-navigation; next call retries */
-    }
-  }
-
-  // Call a window.__openagentChrome.<fn>(...) safely, re-injecting if needed.
-  async callPageFn(sess, jsExpr) {
-    if (!sess.injected) await this.injectPageScript(sess);
-    const res = await this.evaluate(sess, jsExpr, { returnByValue: true });
-    if (res.exceptionDetails) {
-      throw new Error(res.exceptionDetails.text || "page function error");
-    }
-    return res.result ? res.result.value : undefined;
-  }
-
-  async pageTree(sess, opts, requireReady = false) {
-    // Capture viewport and tree in the same renderer task. Never mix documents.
-    return this.callPageFn(sess, `(() => {
-      if (${requireReady} && (document.readyState === "loading" || !document.body)) return null;
-      const options = ${JSON.stringify(opts)};
-      const tree = window.__openagentChrome.generateAccessibilityTree(options);
-      if (typeof tree !== "string" || options.filter === "compact" || tree.startsWith("Error:")) return tree;
-      return tree + "\\n\\nViewport: " + window.innerWidth + "x" + window.innerHeight;
-    })()`);
-  }
-
-  async enableNetwork(sess, tid) {
-    if (sess.netEnabled) return;
-    sess.netEnabled = true;
-    try { await this.send("Network.enable", {}, sess); }
-    catch (error) { sess.netEnabled = false; throw error; }
-    const push = (entry) => {
-      const arr = this.network.get(tid) || [];
-      arr.push(entry);
-      if (arr.length > MAX_BUFFER) arr.splice(0, arr.length - MAX_BUFFER);
-      this.network.set(tid, arr);
-    };
-    const offRequest = this.cdp.on("Network.requestWillBeSent", (p) => {
-      if (p.request) push({ url: p.request.url, method: p.request.method, status: 0, type: p.type || "Other", timestamp: Date.now() });
-    }, sess.sessionId);
-    const offResponse = this.cdp.on("Network.responseReceived", (p) => {
-      if (p.response) push({ url: p.response.url, method: "", status: p.response.status, statusText: p.response.statusText, type: p.type || "Other", mimeType: p.response.mimeType, timestamp: Date.now() });
-    }, sess.sessionId);
-    const dispose = sess.dispose;
-    sess.dispose = () => { offRequest(); offResponse(); dispose(); };
+    return this.send("Runtime.evaluate", { expression, returnByValue, awaitPromise, userGesture }, sess);
   }
 
   async screenshot(sess) {
@@ -365,8 +380,9 @@ class BrowserController {
     let { data } = await shoot(55);
     if (data.length > 500000) ({ data } = await shoot(30));
     const imageId = `screenshot_${randomUUID()}`;
-    this.screenshots.set(imageId, data);
-    const keys = [...this.screenshots.keys()];
+    this.screenshots.set(imageId, { data, session: this.session() });
+    // The oldest go first, but one session cannot push out another's.
+    const keys = [...this.screenshots].filter(([, image]) => image.session === this.session()).map(([id]) => id);
     while (keys.length > 10) this.screenshots.delete(keys.shift());
     return { base64: data, imageId };
   }
@@ -391,6 +407,7 @@ class BrowserController {
   }
 
   async shutdown() {
+    for (const targetId of [...this.uploads.keys()]) this.releaseUploads(targetId);
     await this.advanced?.close();
     if (this.supervised) { this.cdp?.close(); this.cdp = null; return; }
     await closeDedicatedBrowser(this.cdp, {
@@ -435,7 +452,7 @@ async function callAdvanced(name, args, extra) {
         const current = browser.frameRecord(frame, record);
         const parent = frame.parentFrame();
         return { frame_ref: current.frame_ref, document_id: current.document_id,
-          parent_ref: parent ? browser.frameRecord(parent, record).frame_ref : null, url: frame.url() || await browser.abortable(() => frame.evaluate(() => location.href), extra.signal), name: frame.name() };
+          parent_ref: parent ? browser.frameRecord(parent, record).frame_ref : null, url: frame.url() || await browser.bounded(record, () => frame.evaluate(() => location.href), extra.signal), name: frame.name() };
       }));
       return { browser_id: browser.slot.id, tabId: args.tabId, frames };
     }
@@ -450,42 +467,6 @@ async function callAdvanced(name, args, extra) {
 
 // ── CDP input helpers ──────────────────────────────────────────────────────
 function sleep(ms) { return delay(ms, undefined, { signal: invocation.getStore()?.signal }); }
-
-const KEY_MAP = {
-  enter: "Enter", return: "Enter", tab: "Tab", escape: "Escape", esc: "Escape",
-  backspace: "Backspace", delete: "Delete", space: " ", " ": " ",
-  arrowup: "ArrowUp", arrowdown: "ArrowDown", arrowleft: "ArrowLeft", arrowright: "ArrowRight",
-  up: "ArrowUp", down: "ArrowDown", left: "ArrowLeft", right: "ArrowRight",
-  home: "Home", end: "End", pageup: "PageUp", pagedown: "PageDown",
-  f1: "F1", f2: "F2", f3: "F3", f4: "F4", f5: "F5", f6: "F6",
-  f7: "F7", f8: "F8", f9: "F9", f10: "F10", f11: "F11", f12: "F12",
-};
-
-function parseKeyCombo(keyStr) {
-  const parts = keyStr.split("+").map((p) => p.trim().toLowerCase());
-  let modifiers = 0;
-  let key = "";
-  for (const part of parts) {
-    if (part === "ctrl" || part === "control") modifiers |= 2;
-    else if (part === "alt") modifiers |= 1;
-    else if (part === "shift") modifiers |= 8;
-    else if (["meta", "cmd", "command", "win", "windows"].includes(part)) modifiers |= 4;
-    else key = KEY_MAP[part] || part;
-  }
-  return { key, modifiers };
-}
-
-function parseModifierString(modStr) {
-  if (!modStr) return 0;
-  let modifiers = 0;
-  for (const part of modStr.split("+").map((p) => p.trim().toLowerCase())) {
-    if (part === "ctrl" || part === "control") modifiers |= 2;
-    else if (part === "alt") modifiers |= 1;
-    else if (part === "shift") modifiers |= 8;
-    else if (["meta", "cmd", "command", "win", "windows"].includes(part)) modifiers |= 4;
-  }
-  return modifiers;
-}
 
 async function dispatchMouse(sess, type, x, y, opts = {}, requestOptions) {
   await controller.send("Input.dispatchMouseEvent", {
@@ -502,16 +483,19 @@ async function mouseClick(sess, x, y, opts = {}) {
   const clickCount = opts.clickCount || 1;
   const modifiers = opts.modifiers || 0;
   const buttons = button === "right" ? 2 : 1;
-  // A hidden compositor can hold a mouse move for seconds. A real CDP
-  // press and release carry their own coordinates and do not need that move.
+  // Attaching makes the page behave as visible. A browser without that support
+  // can hold a mouse move for seconds in a hidden tab; a real CDP press and
+  // release carry their own coordinates and do not need the move.
   const hidden = opts.hidden ?? (await controller.evaluate(sess, "document.hidden")).result?.value;
   if (!hidden) {
     await dispatchMouse(sess, "mouseMoved", x, y, { modifiers });
     await sleep(30);
     if (opts.ref) {
-      // A hover may have moved or replaced the original target.
-      const current = await controller.callPageFn(sess, "window.__openagentChrome.getRefCoordinates(" + JSON.stringify(opts.ref) + ")");
-      if (!current || current.x !== x || current.y !== y) return false;
+      // A hover may have moved or replaced the original target. A small lift
+      // effect is still the same target; press where it is now.
+      const current = await sess.view.point(opts.ref).catch((error) => { if (error instanceof DialogInterrupt) throw error; return null; });
+      if (!current || Math.abs(current.x - x) > 8 || Math.abs(current.y - y) > 8) return null;
+      ({ x, y } = current);
     }
   }
   try {
@@ -521,84 +505,117 @@ async function mouseClick(sess, x, y, opts = {}) {
   finally {
     await dispatchMouse(sess, "mouseReleased", x, y, { button, clickCount, modifiers, buttons: 0 }, { signal: null });
   }
-  return true;
+  return [x, y];
 }
 
-// A history traversal can be a same-document navigation with no load event.
-function navigationReady(sess, signal, compact) {
-  const options = { sessionId: sess.sessionId, timeout: compact ? 3000 : 15000, signal };
-  return Promise.race([
-    sess.connection.once(compact ? "Page.domContentEventFired" : "Page.loadEventFired", options),
-    sess.connection.once("Page.navigatedWithinDocument", {
-      ...options, predicate: ({ frameId }) => frameId === sess.mainFrame,
-    }),
-  ]).catch(() => null);
-}
-
-// The action has already been dispatched. A failed, slow or interrupted read
-// must never turn it into a retryable mutation. Only retry observation.
-async function observeAfter(sess, result, loaderId) {
-  if (result.isError) return result;
-  const parent = invocation.getStore()?.signal;
-  const deadline = AbortSignal.timeout(2000);
-  const signal = parent ? AbortSignal.any([parent, deadline]) : deadline;
-  const unavailable = () => text(result.content[0].text +
-    "\nObservation unavailable. Inspect the same tab before any further action. Do not repeat this action.");
+// Drag with mouse events. When the page starts a native drag and drop,
+// Chromium hands it over here instead of starting one on the person's desktop.
+async function mouseDrag(sess, [sx, sy], [ex, ey], modifiers) {
+  let data;
+  const off = sess.connection.on("Input.dragIntercepted", (event) => { data = event.data; }, sess.sessionId);
+  const intercept = (enabled, options) => controller.send("Input.setInterceptDrags", { enabled }, sess, options).catch(() => {});
+  const drag = (type, x, y) => controller.send("Input.dispatchDragEvent", { type, x, y, data, modifiers }, sess);
+  await intercept(true);
+  let entered = false;
   try {
-    return await invocation.run({ signal }, async () => {
-      // Allow immediate click handlers and new-document commits to run.
-      await sleep(50);
-      for (;;) {
-        signal.throwIfAborted();
-        if (controller.humanControl || controller.sessions.get(sess.targetId) !== sess) return unavailable();
-        if (!sess.pending && (!loaderId || sess.loaderId === loaderId)) {
-          const before = sess.loaderId;
-          try {
-            const tree = await controller.pageTree(sess, { filter: "compact" }, true);
-            if (controller.humanControl || controller.sessions.get(sess.targetId) !== sess) return unavailable();
-            if (typeof tree === "string" && !sess.pending && sess.loaderId === before) {
-              return text(result.content[0].text + "\n" + tree);
-            }
-          } catch (error) {
-            if (!/context was destroyed|cannot find context/i.test(error.message)) return unavailable();
-          }
-        }
-        await sleep(50);
+    await dispatchMouse(sess, "mouseMoved", sx, sy, { modifiers });
+    await sleep(30);
+    try {
+      await dispatchMouse(sess, "mousePressed", sx, sy, { button: "left", modifiers, buttons: 1, clickCount: 1 });
+      for (let i = 1; i <= 10; i++) {
+        const x = sx + ((ex - sx) * i) / 10, y = sy + ((ey - sy) * i) / 10;
+        if (data) {
+          if (!entered) await drag("dragEnter", x, y);
+          entered = true;
+          await drag("dragOver", x, y);
+        } else await dispatchMouse(sess, "mouseMoved", x, y, { modifiers, buttons: 1 });
+        await sleep(16);
       }
-    });
-  } catch {
-    return unavailable();
+      if (data) {
+        if (!entered) await drag("dragEnter", ex, ey);
+        await drag("dragOver", ex, ey);
+        await drag("drop", ex, ey);
+      }
+    } finally {
+      await dispatchMouse(sess, "mouseReleased", ex, ey, { button: "left", modifiers, buttons: 0, clickCount: 1 }, { signal: null });
+    }
+  } finally {
+    off();
+    await intercept(false, { signal: null });
   }
 }
 
 // ── Result helpers ──────────────────────────────────────────────────────────
+const MAX_RESULT_CHARS = 40000;
 function text(t) { return { content: [{ type: "text", text: t }] }; }
-function toolError(t) { return { content: [{ type: "text", text: t }], isError: true }; }
+function toolError(t, code) { return { content: [{ type: "text", text: t }], isError: true, ...(code ? { structuredContent: { error: { code, message: t } } } : {}) }; }
 function textImage(t, base64) {
   return { content: [{ type: "text", text: t }, { type: "image", data: base64, mimeType: "image/jpeg" }] };
 }
+function capped(value, advice) {
+  return value.length <= MAX_RESULT_CHARS ? value : `${value.slice(0, MAX_RESULT_CHARS)}\n… truncated: ${MAX_RESULT_CHARS} of ${value.length} characters. ${advice}`;
+}
+
+/** Run an action once and return its receipt with what it changed. */
+async function perform(sess, args, action, options = {}) {
+  let refused;
+  const report = await sess.view.act(async () => {
+    const value = await action();
+    if (typeof value === "string") return value;
+    refused = value;
+    // Nothing was dispatched, so there is nothing to observe.
+    throw new NotDispatched();
+  }, { observe: args.observe, session: controller.session(), ...options }).catch((error) => {
+    if (refused && error instanceof NotDispatched) return null;
+    throw error;
+  });
+  if (!report) return refused;
+  const result = text([report.receipt, report.text].filter(Boolean).join("\n"));
+  if (report.state.dialog) result.structuredContent = { dialog: report.state.dialog };
+  if (args.screenshot && !report.state.dialog) {
+    const { base64, imageId } = await controller.screenshot(sess);
+    result.content[0].text += `\nScreenshot ID: ${imageId}`;
+    result.content.push({ type: "image", data: base64, mimeType: "image/jpeg" });
+  }
+  return result;
+}
+class NotDispatched extends Error {}
 
 // ───────────────────────────────────────────────────────────────────────────
 // Tool implementations
 // ───────────────────────────────────────────────────────────────────────────
+const PASSIVE_ACTIONS = new Set(["screenshot", "zoom"]);
+
+async function capture(sess, args) {
+  const viewport = controller.viewports.get(sess.targetId) || VIEWPORT;
+  if (args.action === "screenshot") {
+    const { base64, imageId } = await controller.screenshot(sess);
+    return textImage(`Captured screenshot (${viewport.width}x${viewport.height}, jpeg) - ID: ${imageId}`, base64);
+  }
+  if (!args.region || args.region.length !== 4) return toolError("region [x0,y0,x1,y1] is required for zoom");
+  const x0 = Math.max(0, args.region[0]), y0 = Math.max(0, args.region[1]);
+  const width = Math.min(viewport.width, args.region[2]) - x0, height = Math.min(viewport.height, args.region[3]) - y0;
+  if (width < 1 || height < 1) return toolError(`The zoom region is outside the ${viewport.width}x${viewport.height} viewport.`);
+  // Never return more pixels than one full screenshot.
+  const scale = Math.min(2, Math.sqrt((VIEWPORT.width * VIEWPORT.height) / (width * height)));
+  const { data } = await controller.send("Page.captureScreenshot", { format: "jpeg", quality: 80, clip: { x: x0, y: y0, width, height, scale } }, sess);
+  return textImage(`Zoom region [${[x0, y0, x0 + width, y0 + height].join(", ")}]`, data);
+}
+
 async function computerAction(sess, args) {
   const { action } = args;
+  const { view } = sess;
   let coordinate = args.coordinate;
   let hidden;
   if (args.ref && coordinate) return toolError("Use either ref or coordinate, not both.");
-  if (args.ref) {
-    const c = await controller.callPageFn(sess, `window.__openagentChrome.getRefCoordinates(${JSON.stringify(args.ref)})`);
-    if (!c) return toolError(`Could not resolve ref "${args.ref}" to a current visible target. Refresh find/read_page in this tab.`);
-    coordinate = [c.x, c.y];
-    hidden = c.hidden;
+  if (args.ref && action !== "scroll_to") {
+    const point = await view.point(args.ref);
+    coordinate = [point.x, point.y];
+    hidden = point.hidden;
   }
-  const modifiers = parseModifierString(args.modifiers);
+  const modifiers = parseModifiers(args.modifiers);
 
   switch (action) {
-    case "screenshot": {
-      const { base64, imageId } = await controller.screenshot(sess);
-      return textImage(`Captured screenshot (${VIEWPORT.width}x${VIEWPORT.height}, jpeg) - ID: ${imageId}`, base64);
-    }
     case "left_click":
     case "right_click":
     case "double_click":
@@ -606,100 +623,109 @@ async function computerAction(sess, args) {
       if (!coordinate) return toolError(`coordinate (or ref) is required for ${action}`);
       const map = { left_click: {}, right_click: { button: "right" }, double_click: { clickCount: 2 }, triple_click: { clickCount: 3 } };
       const clicked = await mouseClick(sess, coordinate[0], coordinate[1], { ...map[action], modifiers, hidden, ref: args.ref });
-      if (!clicked) return toolError("Target changed during hover. Refresh find/read_page in this tab.");
-      return text(`${action.replace("_", " ")} at (${coordinate[0]}, ${coordinate[1]})`);
+      if (!clicked) return toolError("Target changed during hover. Refresh find/read_page in this tab.", "target_changed");
+      return `${action.replace("_", " ")} at (${clicked[0]}, ${clicked[1]})`;
     }
     case "hover": {
       if (!coordinate) return toolError("coordinate is required for hover");
       await dispatchMouse(sess, "mouseMoved", coordinate[0], coordinate[1], { modifiers });
-      await sleep(150);
-      return text(`Hovered at (${coordinate[0]}, ${coordinate[1]})`);
+      return `Hovered at (${coordinate[0]}, ${coordinate[1]})`;
     }
     case "type": {
       if (!args.text) return toolError("text is required for type");
+      const focus = await view.focused();
       await controller.send("Input.insertText", { text: args.text }, sess);
-      return text("Text inserted.");
+      return focus === "none" ? "Text sent, but no editable element has focus. Click a field first or use form_input." : "Text inserted.";
     }
     case "key": {
       if (!args.text) return toolError("text is required for key");
       const repeat = Math.min(args.repeat || 1, 100);
-      const keys = args.text.split(" ").filter(Boolean);
+      const keys = parseKeys(args.text);
       for (let r = 0; r < repeat; r++) {
-        for (const keyStr of keys) {
-          const { key, modifiers: keyMod } = parseKeyCombo(keyStr);
-          const isChar = key.length === 1;
-          const common = {
-            key, modifiers: keyMod,
-            code: isChar ? (/[a-z]/i.test(key) ? `Key${key.toUpperCase()}` : key) : key,
-            windowsVirtualKeyCode: isChar ? key.toUpperCase().charCodeAt(0) : undefined,
-          };
+        for (const key of keys) {
+          const { press, release } = keyEvents(key);
           try {
-            await controller.send("Input.dispatchKeyEvent", { type: "keyDown", text: isChar && !keyMod ? key : undefined, ...common }, sess);
+            for (const event of press) await controller.send("Input.dispatchKeyEvent", event, sess);
           } finally {
-            await controller.send("Input.dispatchKeyEvent", { type: "keyUp", ...common }, sess, { signal: null });
+            for (const event of release) await controller.send("Input.dispatchKeyEvent", event, sess, { signal: null });
           }
           await sleep(20);
         }
       }
-      return text("Key input dispatched.");
+      return "Key input dispatched.";
     }
     case "scroll": {
-      if (!coordinate) return toolError("coordinate is required for scroll");
+      const viewport = controller.viewports.get(sess.targetId) || VIEWPORT;
+      coordinate ??= [viewport.width / 2, viewport.height / 2];
       const dir = args.scroll_direction || "down";
       const amount = Math.min(args.scroll_amount || 3, 10);
       const deltaX = dir === "left" ? -amount * 100 : dir === "right" ? amount * 100 : 0;
       const deltaY = dir === "up" ? -amount * 100 : dir === "down" ? amount * 100 : 0;
-      const params = JSON.stringify([...coordinate, deltaX, deltaY, modifiers]);
-      const route = await controller.callPageFn(sess, "window.__openagentChrome.scrollBackground(..." + params + ")");
+      const route = await view.call(view.main(), "scrollBackground", ...coordinate, deltaX, deltaY, modifiers);
       if (route === "wheel") {
         await controller.send("Input.dispatchMouseEvent", { type: "mouseWheel", x: coordinate[0], y: coordinate[1], deltaX, deltaY, modifiers }, sess);
-        await sleep(args.observe ? 50 : 300);
       } else if (route !== "scrolled") {
-        return toolError(route === "modifiers" ? "Modified scrolling requires a visible tab." : "Scroll target unavailable.");
+        return toolError(route === "modifiers" ? "This browser cannot scroll with modifiers in a hidden tab." : "Scroll target unavailable.");
       }
-      if (args.observe) return text("Scroll dispatched.");
-      const { base64 } = await controller.screenshot(sess);
-      return textImage(`Scrolled ${dir} by ${amount} at (${coordinate[0]}, ${coordinate[1]})`, base64);
+      return `Scrolled ${dir} by ${amount} at (${coordinate[0]}, ${coordinate[1]})`;
     }
     case "scroll_to": {
-      if (args.ref) await controller.callPageFn(sess, `window.__openagentChrome.scrollToRef(${JSON.stringify(args.ref)})`);
-      else if (coordinate) await controller.evaluate(sess, `window.scrollTo(${coordinate[0]}, ${coordinate[1]})`);
+      if (args.ref) {
+        const { doc, id } = view.resolveRef(args.ref);
+        if (!await view.call(doc, "scrollToElement", id)) throw view.gone(args.ref);
+      } else if (coordinate) await controller.evaluate(sess, `window.scrollTo(${coordinate[0]}, ${coordinate[1]})`);
       else return toolError("coordinate or ref is required for scroll_to");
-      if (!args.observe) await sleep(250);
-      return text("Scrolled to target.");
+      return "Scrolled to target.";
     }
     case "wait": {
       const d = Math.min(args.duration ?? 1, 30);
       await sleep(d * 1000);
-      return text(`Waited ${d}s`);
+      return `Waited ${d}s`;
     }
     case "left_click_drag": {
       if (!args.start_coordinate || !coordinate) return toolError("start_coordinate and coordinate are required for left_click_drag");
-      const [sx, sy] = args.start_coordinate;
-      const [ex, ey] = coordinate;
-      await dispatchMouse(sess, "mouseMoved", sx, sy, { modifiers });
-      await sleep(30);
-      try {
-        await dispatchMouse(sess, "mousePressed", sx, sy, { button: "left", modifiers, buttons: 1, clickCount: 1 });
-        for (let i = 1; i <= 10; i++) {
-          await dispatchMouse(sess, "mouseMoved", sx + ((ex - sx) * i) / 10, sy + ((ey - sy) * i) / 10, { modifiers, buttons: 1 });
-          await sleep(16);
-        }
-      } finally {
-        await dispatchMouse(sess, "mouseReleased", ex, ey, { button: "left", modifiers, buttons: 0, clickCount: 1 }, { signal: null });
-      }
-      return text(`Dragged from (${sx}, ${sy}) to (${ex}, ${ey})`);
-    }
-    case "zoom": {
-      if (!args.region || args.region.length !== 4) return toolError("region [x0,y0,x1,y1] is required for zoom");
-      const [x0, y0, x1, y1] = args.region;
-      const clip = { x: x0, y: y0, width: Math.max(1, x1 - x0), height: Math.max(1, y1 - y0), scale: 2 };
-      const { data } = await controller.send("Page.captureScreenshot", { format: "jpeg", quality: 80, clip }, sess);
-      return textImage(`Zoom region [${args.region.join(", ")}]`, data);
+      await mouseDrag(sess, args.start_coordinate, coordinate, modifiers);
+      return `Dragged from (${args.start_coordinate.join(", ")}) to (${coordinate.join(", ")})`;
     }
     default:
       return toolError(`Unknown computer action: ${action}`);
   }
+}
+
+/** Close a tab the way a person does: a page with unsaved input may object. */
+async function closeTab(targetId, tabId) {
+  const gone = async (ms) => {
+    for (const deadline = Date.now() + ms; controller.intByTarget.has(targetId) && Date.now() < deadline;) await sleep(20);
+    return !controller.intByTarget.has(targetId);
+  };
+  const sess = await controller.within(5000, () => controller.ensureAttached(tabId)).catch(() => null);
+  if (sess && !sess.view.dialog) {
+    try {
+      await controller.send("Page.close", {}, sess);
+      for (let i = 0; i < 100 && !sess.view.dialog; i++) if (await gone(20)) return {};
+    } catch (error) { if (await gone(200)) return {}; }
+    if (sess.view.dialog) return { problem: `Tab ${tabId} is still open. ${dialogText(sess.view.dialog)}` };
+  }
+  const blocked = sess?.view.dialog;
+  // It does not respond, or a dialog already blocks it.
+  await controller.cdp.send("Target.closeTarget", { targetId });
+  if (!await gone(3000)) return { problem: `Tab ${tabId} did not close.` };
+  return blocked ? { note: ` (its open ${blocked.type} dialog was dismissed)` } : {};
+}
+
+/** Let a document that is still arriving become readable, without failing. */
+async function readable(tabId) {
+  const sess = await controller.ensureAttached(tabId);
+  await sess.view.ready(3000);
+  return sess;
+}
+
+async function navigateHistory(sess, direction) {
+  const hist = await controller.send("Page.getNavigationHistory", {}, sess);
+  const entry = hist.entries[hist.currentIndex + (direction === "back" ? -1 : 1)];
+  if (!entry) return toolError(`Cannot go ${direction}: no ${direction} history. The tab stays at ${hist.entries[hist.currentIndex]?.url}.`, "no_history");
+  await controller.send("Page.navigateToHistoryEntry", { entryId: entry.id }, sess);
+  return { historyId: entry.id };
 }
 
 const tools = {
@@ -715,125 +741,183 @@ const tools = {
       } while (Date.now() < deadline);
       if (!tabs.some(tab => controller.targetForTab(tab.tabId) === targetId))
         throw new Error("Browser page target did not become ready before the deadline");
+      controller.owners.claim(targetId, controller.session(), true);
     }
-    if (tabs.length === 0) return text("No tabs open. Call again with createIfEmpty: true to open one.");
-    let out = "Tab Context:\n- Available tabs:\n";
-    for (const t of tabs) out += `  • tabId ${t.tabId}: "${t.title}" (${t.url})\n`;
-    return { content: [{ type: "text", text: JSON.stringify({ availableTabs: tabs }) + "\n\n" + out }] };
+    const hidden = controller.intByTarget.size - tabs.length;
+    const others = hidden > 0 ? { otherSessionTabs: hidden } : {};
+    if (tabs.length === 0) return text(`No tabs open${hidden > 0 ? ` for you (${hidden} belong to other sessions)` : ""}. Call again with createIfEmpty: true to open one.`);
+    return text(JSON.stringify({ availableTabs: tabs, ...others }));
   },
 
   async tabs_create_mcp() {
     const { targetId } = await controller.cdp.send("Target.createTarget", { url: "about:blank", background: true });
-    const tabId = controller._intForTarget(targetId);
-    const tabs = await controller.listTabs();
-    let out = `Created new tab. Tab ID: ${tabId}\n\nTab Context:\n- Available tabs:\n`;
-    for (const t of tabs) out += `  • tabId ${t.tabId}: "${t.title}" (${t.url})\n`;
-    return text(out);
+    controller.owners.claim(targetId, controller.session(), true);
+    return text(`Created new tab. Tab ID: ${controller._intForTarget(targetId)}`);
+  },
+
+  async tabs_close_mcp(args) {
+    if ((args.tabId === undefined) === (args.scope === undefined)) return toolError('Give either tabId or scope:"session".');
+    const infos = await controller.syncTargets();
+    const wanted = args.tabId !== undefined ? [controller.targetForTab(args.tabId)] : controller.owners.opened(controller.session());
+    if (wanted[0] === null) return toolError("Exact tab is unavailable; call tabs_context_mcp again.", "tab_not_found");
+    const closed = [], open = [];
+    // A browser without tabs quits: leave a blank one behind.
+    const pages = infos.filter((info) => controller._isPage(info)).map((info) => info.targetId);
+    if (pages.every((targetId) => wanted.includes(targetId))) {
+      const { targetId } = await controller.cdp.send("Target.createTarget", { url: "about:blank", background: true });
+      controller._intForTarget(targetId);
+    }
+    for (const targetId of wanted) {
+      const tabId = controller.intByTarget.get(targetId);
+      if (tabId === undefined) continue;
+      const { problem, note = "" } = await closeTab(targetId, tabId);
+      if (problem) open.push(problem); else closed.push(tabId + note);
+    }
+    const lines = [closed.length ? `Closed ${closed.length === 1 ? "tab" : "tabs"} ${closed.join(", ")}.` : open.length ? "" : "No tabs to close.", ...open].filter(Boolean);
+    return open.length ? toolError(lines.join("\n"), "dialog_open") : text(lines.join("\n"));
   },
 
   async navigate(args) {
     const { url, tabId } = args;
     const sess = await controller.ensureAttached(tabId);
-
-    const compact = args.observe === "compact";
+    const { view } = sess;
     const history = url === "back" || url === "forward";
-    let entryId, target;
-    if (history) {
-      const hist = await controller.send("Page.getNavigationHistory", {}, sess);
-      const idx = hist.currentIndex + (url === "back" ? -1 : 1);
-      if (idx < 0 || idx >= hist.entries.length) return text(`Cannot go ${url}: no ${url} history.`);
-      entryId = hist.entries[idx].id;
-    } else {
+    let target;
+    if (!history) {
       const resolved = navigationTarget(url);
       if (resolved.error) return toolError(resolved.error);
       target = resolved.url;
     }
-    const waiting = new AbortController();
-    const parent = invocation.getStore()?.signal;
-    const signal = parent ? AbortSignal.any([parent, waiting.signal]) : waiting.signal;
-    const ready = navigationReady(sess, signal, compact);
-    let nav;
-    try {
-      nav = history
-        ? await controller.send("Page.navigateToHistoryEntry", { entryId }, sess)
-        : await controller.send("Page.navigate", { url: target }, sess);
+    const mode = args.observe || "changes";
+    const place = async () => (await controller.cdp.send("Target.getTargetInfo", { targetId: sess.targetId })).targetInfo.url;
+    let failure = null;
+    const notes = [];
+    const result = await perform(sess, { ...args, observe: mode === "none" ? "none" : "compact" }, async () => {
+      const { commits, moves } = view;
+      const started = Date.now();
+      const reported = view.notices.length;
+      sess.unreachable = undefined;
+      let nav = {};
+      if (history) {
+        const moved = await navigateHistory(sess, url);
+        if (moved.isError) return moved;
+      } else {
+        try { nav = await controller.send("Page.navigate", { url: target }, sess); }
+        catch (error) {
+          if (!/timed out/.test(error.message)) throw error;
+          return toolError(`Navigation not finished: the server has not answered for ${Math.round((Date.now() - started) / 1000)} s. The tab stays at ${await place()}. Read the tab before you try again.`, "navigation_timeout");
+        }
+      }
+      // A download or an empty answer leaves the old document in place.
       if (nav.isDownload || nav.errorText === "net::ERR_ABORTED") {
-        return text("Navigation dispatched. Check downloads and tab state before another action.");
+        await sleep(100);
+        const download = nav.isDownload || view.notices.slice(reported).some((notice) => String(notice).startsWith("Download started"));
+        return download ? `Navigation dispatched: the address is a download, not a page. The tab stays at ${await place()}.`
+          : toolError(`Navigation dispatched, but no page was loaded (the server sent no content or the page cancelled it). The tab stays at ${await place()}. Check downloads and tab state before another action.`, "navigation_aborted");
       }
-      if (nav.errorText) return toolError("Navigation failed: " + nav.errorText);
-      const loaded = history || nav.loaderId ? await ready : true;
-      if (compact) {
-        const sent = text("Navigation dispatched.");
-        if (!loaded && history) return text("History navigation dispatched. Inspect the same tab without repeating it.");
-        return observeAfter(sess, sent, nav.loaderId);
+      if (nav.errorText) return toolError("Navigation failed: " + nav.errorText, "navigation_failed");
+      // A history step or a fragment can finish without a new document.
+      if (history || nav.loaderId) {
+        const deadline = Date.now() + (history ? 5000 : 3000);
+        while (view.commits === commits && !(history && view.moves !== moves) && Date.now() < deadline) {
+          if (view.dialog) throw new DialogInterrupt(view.dialog, true);
+          await sleep(25);
+        }
       }
-    } finally {
-      waiting.abort();
-    }
-    await sleep(200);
-    const tabs = await controller.listTabs();
-    const me = tabs.find((t) => t.tabId === Number(tabId));
-    if (!me) return text("Navigation dispatched. The original tab is no longer available.");
-    const pages = tabs.map((t, i) => `${i + 1}: ${t.url}${t.tabId === Number(tabId) ? " [selected]" : ""}`).join("\n");
-    return text(`Navigated to ${me.url}.\n## Pages\n${pages}`);
+      let state = await view.ready(15000);
+      // Without observe the caller expects a finished page, images included.
+      if (state !== "loading" && mode !== "compact") state = await view.ready(5000, "complete");
+      const seconds = ((Date.now() - started) / 1000).toFixed(1);
+      if (state !== "complete") notes.push(state === "loading" ? `Page load not finished after ${seconds} s.` : `The document is ready; images or frames were still loading after ${seconds} s.`);
+      const status = sess.document?.loaderId === sess.loaderId ? sess.document.status : 0;
+      if (status >= 400) notes.push(`The server answered HTTP ${status}.`);
+      if (sess.unreachable) failure = `Navigation failed: ${shortUrl(sess.unreachable)} could not be loaded.`;
+      if (mode === "compact") return ["Navigation dispatched.", ...notes].join(" ");
+      return [`Navigated to ${await place()}.`, ...notes].join(" ");
+    });
+    return failure ? toolError(failure, "navigation_failed") : result;
   },
 
   async computer(args) {
     const sess = await controller.ensureAttached(args.tabId);
     // CDP input and captures already target this session. Activating a tab
     // steals focus and adds a round trip, including for stale refs and waits.
-    const result = await computerAction(sess, args);
-    if (!args.observe || result.content.length > 1) return result;
-    return observeAfter(sess, result);
+    if (PASSIVE_ACTIONS.has(args.action)) return capture(sess, args);
+    return perform(sess, args, () => computerAction(sess, args), args.action === "wait" ? { limit: 500 } : {});
+  },
+
+  async browser_dialog(args) {
+    const sess = await controller.ensureAttached(args.tabId);
+    const { view } = sess;
+    const { dialog } = view;
+    if (args.action === "status") return { ...text(dialog ? dialogText(dialog) : "No dialog is open in this tab."), structuredContent: { dialog: dialog ? dialogState(dialog) : null } };
+    if (!dialog) return toolError("No dialog is open in this tab.", "no_dialog");
+    const accept = args.action === "accept";
+    if (accept && dialog.type === "prompt" && args.text === undefined) return toolError(`The prompt needs text. Default: ${JSON.stringify(dialog.defaultPrompt || "")}.`, "text_required");
+    dialog.answered = true;
+    const answer = { accept, ...(accept && dialog.type === "prompt" ? { promptText: args.text } : {}) };
+    try { await controller.cdp.send("Page.handleJavaScriptDialog", answer, dialog.sid); }
+    catch (error) { dialog.answered = false; throw error; }
+    for (let i = 0; view.dialog === dialog && i < 40; i++) await sleep(25);
+    if (view.dialog === dialog) { view.dialog = null; dialog.closed(); }
+    const receipt = `${dialog.type} ${accept ? "accepted" : "dismissed"}.`;
+    return perform(sess, args, async () => receipt, { resume: true });
   },
 
   async read_page(args) {
-    const sess = await controller.ensureAttached(args.tabId);
-    const opts = { filter: args.filter, depth: args.depth, max_chars: args.max_chars, ref_id: args.ref_id };
-    const tree = await controller.pageTree(sess, opts);
-    if (typeof tree !== "string") return toolError("Could not generate accessibility tree");
-    if (tree.startsWith("Error:")) return toolError(tree);
-    return text(tree);
+    const sess = await readable(args.tabId);
+    const compact = args.filter === "compact";
+    const view = await sess.view.collect({ filter: args.filter || "all", depth: args.depth, ref: args.ref_id });
+    if (!compact) return text(renderDocument(view, { maxChars: args.max_chars, offset: args.offset }));
+    if (!args.ref_id) sess.view.seen.set(controller.session(), { commits: sess.view.commits, rows: view.rows });
+    return text(renderCompact(view, args.max_chars));
   },
 
   async get_page_text(args) {
-    const sess = await controller.ensureAttached(args.tabId);
-    const raw = await controller.callPageFn(sess, "window.__openagentChrome.getPageText()");
-    try {
-      const d = JSON.parse(raw);
-      return text(`Title: ${d.title}\nURL: ${d.url}\nSource: <${d.sourceTag}>\n\n${d.text}`);
-    } catch {
-      return toolError(String(raw || "Could not extract page text"));
-    }
+    const sess = await readable(args.tabId);
+    const page = await sess.view.pageText();
+    const offset = args.offset ?? 0;
+    const end = Math.min(page.text.length, offset + (args.max_chars ?? 20000));
+    const part = page.text.slice(offset, end);
+    const note = offset || end < page.text.length
+      ? `\n… characters ${offset}-${end} of ${page.text.length}.` + (end < page.text.length ? ` Continue with offset:${end}.` : "") : "";
+    return text(`Title: ${page.title}\nURL: ${page.url}\nSource: <${page.sourceTag}>\n\n${part}${note}`);
   },
 
   async find(args) {
-    const sess = await controller.ensureAttached(args.tabId);
-    const results = (await controller.callPageFn(sess, `window.__openagentChrome.findElements(${JSON.stringify(args.query)})`)) || [];
-    if (results.length === 0) return text(`No elements found matching "${args.query}"`);
-    let out = `Found ${results.length} element(s) matching "${args.query}":\n\n`;
-    for (const r of results) out += `[${r.ref}] ${r.role} "${r.name}" at (${r.coordinates[0]}, ${r.coordinates[1]})\n`;
+    const sess = await readable(args.tabId);
+    const { total, matches } = await sess.view.find(args.query);
+    if (matches.length === 0) return text(`No elements found matching "${args.query}". Words are matched literally, so try other words or read_page filter:"compact".`);
+    let out = total ? `Found ${total} element(s) matching "${args.query}"${total > matches.length ? `, best ${matches.length} shown` : ""}:\n`
+      : `No element has all the words of "${args.query}". Closest:\n`;
+    for (const r of matches) out += `[${r.ref}] ${r.role} "${r.name}" at (${r.x}, ${r.y})${r.where ? " in a frame, use the ref" : ""}\n`;
     return text(out);
   },
 
   async form_input(args) {
     const sess = await controller.ensureAttached(args.tabId);
-    const result = await controller.callPageFn(
-      sess,
-      `window.__openagentChrome.setFormValue(${JSON.stringify(args.ref)}, ${JSON.stringify(args.value)})`,
-    );
-    if (result && result.error) return toolError(`Error: ${result.error}`);
-    const receipt = text("Form input dispatched.");
-    return args.observe ? observeAfter(sess, receipt) : receipt;
+    return perform(sess, args, async () => {
+      const { doc, id } = sess.view.resolveRef(args.ref);
+      const result = await sess.view.call(doc, "setFormValue", id, args.value);
+      if (result?.error === "gone") throw sess.view.gone(args.ref);
+      return result?.error ? toolError(`Error: ${result.error}`) : "Form input dispatched.";
+    });
   },
 
   async javascript_tool(args) {
     const sess = await controller.ensureAttached(args.tabId);
-    const res = await controller.evaluate(sess, args.text, { returnByValue: true, awaitPromise: true, userGesture: true });
-    if (res.exceptionDetails) return toolError(`Error: ${res.exceptionDetails.text || JSON.stringify(res.exceptionDetails)}`);
-    const val = res.result;
-    if (!val || val.type === "undefined") return text("undefined");
-    return text(val.value !== undefined ? JSON.stringify(val.value) : val.description || String(val));
+    let value;
+    try {
+      const res = await controller.evaluate(sess, args.text, { returnByValue: true, awaitPromise: true, userGesture: true });
+      if (res.exceptionDetails) return toolError(`Error: ${res.exceptionDetails.exception?.description?.split("\n")[0] || res.exceptionDetails.text || JSON.stringify(res.exceptionDetails)}`);
+      const val = res.result;
+      value = !val || val.type === "undefined" ? "undefined" : val.value !== undefined ? JSON.stringify(val.value) : val.description || String(val);
+    } catch (error) {
+      if (!(error instanceof DialogInterrupt) || !error.dispatched) throw error;
+      return { ...text(`The script is paused and its result is lost.\n${error.message}`), structuredContent: { dialog: error.details.dialog } };
+    }
+    const notices = await sess.view.takeNotices().catch(() => []);
+    return text([capped(value, "Return a smaller value."), ...notices].join("\n"));
   },
 
   async read_console_messages(args) {
@@ -848,50 +932,61 @@ const tools = {
     msgs = msgs.slice(-(args.limit || 100));
     if (args.clear) controller.console.set(tid, []);
     if (msgs.length === 0) return text("No console messages matching the criteria.");
-    return text(`Console messages (${msgs.length}):\n` + msgs.map((m) => `[${m.level}] ${m.text}${m.url ? ` (${m.url})` : ""}`).join("\n"));
+    return text(capped(`Console messages (${msgs.length}):\n` + msgs.map((m) => `[${m.level}] ${m.text}${m.url ? ` (${m.url})` : ""}`).join("\n"), "Use pattern or a smaller limit."));
   },
 
   async read_network_requests(args) {
+    await controller.ensureAttached(args.tabId);
     const tid = controller.targetForTab(args.tabId);
-    const sess = await controller.ensureAttached(args.tabId);
-    await controller.enableNetwork(sess, tid);
     let reqs = (controller.network.get(tid) || []).slice();
     if (args.urlPattern) reqs = reqs.filter((r) => r.url.includes(args.urlPattern));
     reqs = reqs.slice(-(args.limit || 100));
     if (args.clear) controller.network.set(tid, []);
-    if (reqs.length === 0) return text("No network requests captured yet (they are recorded from the moment this tool is first called on a tab).");
-    return text(`Network requests (${reqs.length}):\n` + reqs.map((r) => `${r.method || ""} ${r.url} ${r.status ? `→ ${r.status}` : "(pending)"}${r.mimeType ? ` [${r.mimeType}]` : ""}`.trim()).join("\n"));
+    if (reqs.length === 0) return text("No network requests captured yet (they are recorded from the first tool call on a tab and reset by navigation).");
+    return text(capped(`Network requests (${reqs.length}):\n` + reqs.map((r) => `${r.method || ""} ${r.url} ${r.status ? `→ ${r.status}` : "(pending)"}${r.mimeType ? ` [${r.mimeType}]` : ""}`.trim()).join("\n"), "Use urlPattern or a smaller limit."));
   },
 
   async resize_window(args) {
     const sess = await controller.ensureAttached(args.tabId);
-    const { windowId } = await controller.send("Browser.getWindowForTarget", { targetId: controller.targetForTab(args.tabId) }, sess).catch(() => ({}));
-    if (windowId !== undefined) {
-      await controller.cdp.send("Browser.setWindowBounds", { windowId, bounds: { width: args.width, height: args.height } });
+    const { width, height } = args;
+    const { windowId } = await controller.send("Browser.getWindowForTarget", { targetId: sess.targetId }, sess).catch(() => ({}));
+    // The window is shared: never resize it under another session's tabs.
+    if (windowId !== undefined && !controller.owners.others(controller.session())) {
+      // A maximized or minimized window refuses this. The page size below is
+      // what tools use, so the window is only a convenience for a viewer.
+      await controller.cdp.send("Browser.setWindowBounds", { windowId, bounds: { width, height } }).catch(() => {});
     }
-    await controller.send("Emulation.setDeviceMetricsOverride", { width: args.width, height: args.height, deviceScaleFactor: 1, mobile: false }, sess);
-    return text(`Resized window to ${args.width}x${args.height}`);
+    await controller.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false }, sess);
+    controller.viewports.set(sess.targetId, { width, height });
+    return text(`Resized window to ${width}x${height}`);
   },
 
   async upload_image(args) {
-    const base64 = controller.screenshots.get(args.imageId);
-    if (!base64) return toolError(`Image ${args.imageId} not found. Take a screenshot first.`);
+    const image = controller.screenshots.get(args.imageId);
+    if (!image || image.session !== controller.session()) return toolError(`Image ${args.imageId} not found. Take a screenshot first.`);
     if (!args.ref) return toolError("A file-input `ref` is required. Use read_page/find to get the file input's ref, then call upload_image with it.");
-    const sess = await controller.ensureAttached(args.tabId);
-
-    const tmp = path.join(os.tmpdir(), `openagent-upload-${Date.now()}-${args.filename || "image.png"}`);
-    fs.writeFileSync(tmp, Buffer.from(base64, "base64"));
-    try {
-      const objRes = await controller.evaluate(sess, `window.__openagentChrome.resolveRef(${JSON.stringify(args.ref)})`, { returnByValue: false });
-      const objectId = objRes.result && objRes.result.objectId;
-      if (!objectId) return toolError(`Could not resolve ref "${args.ref}" to an element.`);
-      await controller.send("DOM.setFileInputFiles", { files: [tmp], objectId }, sess);
-      return text(`Uploaded ${args.filename || "image.png"} to ${args.ref}.`);
-    } catch (e) {
-      return toolError(`Upload failed: ${e.message}. The ref must point to an <input type="file"> element.`);
-    } finally {
-      try { fs.rmSync(tmp, { force: true }); } catch {}
+    const filename = args.filename ?? "screenshot.jpg";
+    // The name becomes a path on this host: accept a plain name only.
+    if (!/^[^\\/\0-\x1f:*?"<>|]{1,200}$/.test(filename) || /^\.+$/.test(filename)) {
+      return toolError("filename must be a plain file name without a path.", "invalid_filename");
     }
+    await controller.ensure();
+    const sess = await controller.ensureAttached(args.tabId);
+    const { doc, id } = sess.view.resolveRef(args.ref);
+    const target = `window.__openagentChrome.resolve(${id})`;
+    if (!await sess.view.run(doc, `${target}?.matches?.('input[type="file"]') ?? null`)) {
+      return toolError(`Ref "${args.ref}" must point to an <input type="file"> element that is still on the page.`);
+    }
+    const { objectId } = await sess.view.run(doc, target, { returnByValue: false });
+    const directory = fs.mkdtempSync(path.join(controller.exchangeDirectory(), "openagent-upload-"));
+    // The page reads the file when it is submitted, which can be much later.
+    controller.keepUntilClosed(sess, directory);
+    const file = path.join(directory, filename);
+    fs.writeFileSync(file, Buffer.from(image.data, "base64"), { mode: 0o600 });
+    return perform(sess, args, async () => {
+      await controller.send("DOM.setFileInputFiles", { files: [file], objectId }, sess, { sid: doc.sid });
+      return `Uploaded ${filename} to ${args.ref}.`;
+    });
   },
 
   async list_extensions() {
@@ -926,12 +1021,36 @@ const tools = {
 // ───────────────────────────────────────────────────────────────────────────
 // MCP wiring
 // ───────────────────────────────────────────────────────────────────────────
+const SERIAL_TOOLS = new Set(["navigate", "computer", "form_input", "upload_image"]);
+
+const SESSION_META = "openagent/session";
+const RESTARTS = new Set(["install_extension", "remove_extension"]);
+const CHANGES = new Set(["navigate", "computer", "form_input", "upload_image", "javascript_tool", "resize_window", "browser_dialog", "browser_action", "browser_upload", "browser_file_chooser"]);
+
+/** Refuse a tab of another session, and give a free tab to the session that changes it. */
+function authorizeTab(name, args, session) {
+  const target = advancedToolNames.has(name) && args.browser_id ? advancedFor(args.browser_id).controller : controller;
+  target.owners.touch(session);
+  if (RESTARTS.has(name) || (name === "browser_control" && args.action === "detach")) target.owners.checkAlone(session);
+  const targetId = args.tabId === undefined ? null : target.targetForTab(args.tabId);
+  if (!targetId) return;
+  target.owners.check(targetId, session);
+  const reads = (name === "computer" && (args.action === "wait" || PASSIVE_ACTIONS.has(args.action))) || (name === "browser_dialog" && args.action === "status");
+  if (CHANGES.has(name) && !reads) target.owners.claim(targetId, session);
+}
+
 async function callTool(name, args, extra = {}) {
-  return invocation.run({ signal: extra.signal }, async () => {
+  const key = extra._meta?.[SESSION_META];
+  const session = typeof key === "string" ? key.slice(0, 200) : "";
+  return invocation.run({ signal: extra.signal, session }, async () => {
     try {
       extra.signal?.throwIfAborted();
+      authorizeTab(name, args || {}, session);
       if (advancedToolNames.has(name)) {
-        const result = await callAdvanced(name, args || {}, extra);
+        const run = () => callAdvanced(name, args || {}, extra);
+        const { controller: owner } = advancedFor(args?.browser_id);
+        const target = ["browser_action", "browser_upload", "browser_file_chooser"].includes(name) && args.action !== "wait" ? owner.targetForTab(args.tabId) : null;
+        const result = await (target ? owner.exclusive(target, run) : run());
         if (name === "browser_downloads" && args?.action === "attach") {
           const { blob, download_id, bytes, filename } = result;
           const metadata = { download_id, bytes, filename };
@@ -945,7 +1064,9 @@ async function callTool(name, args, extra = {}) {
             structuredContent: metadata,
           };
         }
-        return { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result };
+        // The first block stays plain JSON. Page text follows with real line breaks.
+        const { observation, ...receipt } = result;
+        return { content: [{ type: "text", text: JSON.stringify(receipt) }, ...(observation ? [{ type: "text", text: observation }] : [])], structuredContent: result };
       }
       if (controller.humanControl && name !== "list_extensions") throw new Error("human_control_active: automation is paused for human control");
       const handler = tools[name];
@@ -957,7 +1078,10 @@ async function callTool(name, args, extra = {}) {
         await controller.ensure();
       }
       extra.signal?.throwIfAborted();
-      return await handler(args || {});
+      const input = args || {};
+      const target = controller.targetForTab(input.tabId);
+      const parallel = !SERIAL_TOOLS.has(name) || (name === "computer" && (input.action === "wait" || PASSIVE_ACTIONS.has(input.action)));
+      return await (target && !parallel ? controller.exclusive(target, () => handler(input)) : handler(input));
     } catch (err) {
       return { ...toolError(`Error: ${err.message}`), structuredContent: { error: { code: err.code || (err.name === "TimeoutError" ? "browser_timeout" : err.name === "AbortError" ? "cancelled" : /strict mode violation/i.test(err.message) ? "multiple_matches" : "browser_operation_failed"), message: err.message, ...(err.details || {}) } } };
     }
@@ -993,8 +1117,8 @@ const server = new McpServer(
 }
 
 const n = z.number().finite();
-const observe = z.literal("compact").optional().describe("Return current visible controls and refs in this call. Prefer this over a separate read or screenshot.");
-const tabIdParam = z.number().int().positive().describe("Opaque tab ID from the current tabs_context_mcp result. List tabs again after a controller restart.");
+const observe = z.enum(["changes", "compact", "none"]).optional().describe("Text returned: what changed (default), the whole viewport, or none.");
+const tabIdParam = z.number().int().positive().describe("Tab ID from tabs_context_mcp. List tabs again after a restart.");
 
 server.tool(
   "tabs_context_mcp",
@@ -1005,21 +1129,29 @@ server.tool(
 
 server.tool(
   "tabs_create_mcp",
-  "Open a new blank tab and return its tab ID.",
+  "Open a new blank tab in the background and return its tab ID. Close it with tabs_close_mcp when done.",
   {},
   (a, extra) => callTool("tabs_create_mcp", a, extra),
 );
 
 server.tool(
+  "tabs_close_mcp",
+  'Close one tab, or with scope:"session" every tab you opened. A page with unsaved input can ask first: answer it with browser_dialog.',
+  { tabId: tabIdParam.optional(), scope: z.enum(["session"]).optional().describe("Close all tabs this session opened. Use instead of tabId.") },
+  { destructiveHint: true },
+  (a, extra) => callTool("tabs_close_mcp", a, extra),
+);
+
+server.tool(
   "navigate",
-  'Open URL in the exact tab, or navigate back/forward. Prefer observe:"compact" for controls at DOM readiness without waiting for media.',
+  'Open URL in the exact tab, or navigate back/forward. Returns the loaded page as text with refs, or why it did not load. observe:"compact" does not wait for images.',
   { url: z.string().describe('URL, or "back"/"forward".'), tabId: tabIdParam, observe },
   (a, extra) => callTool("navigate", a, extra),
 );
 
 server.tool(
   "computer",
-  'Click via left_click, type, key or scroll in the exact tab. Prefer a ref with observe:"compact". Wait for specific changes with browser_locate. Use screenshots only for pixels.',
+  "Click via left_click, type, key or scroll in the exact tab, without bringing it to the front. Prefer a ref. The result says what changed, so take a screenshot only for pixels. Wait for specific changes with browser_locate.",
   {
     observe,
     action: z.enum(["left_click", "right_click", "double_click", "triple_click", "type", "screenshot", "wait", "scroll", "key", "left_click_drag", "zoom", "scroll_to", "hover"]).describe("The action to perform."),
@@ -1027,49 +1159,67 @@ server.tool(
     coordinate: z.array(n).min(2).max(2).optional().describe("(x, y) target. For left_click_drag this is the end point."),
     duration: n.min(0).max(30).optional().describe("Seconds to wait (wait action)."),
     modifiers: z.string().optional().describe('Modifier keys, e.g. "ctrl", "cmd+shift".'),
-    ref: z.string().optional().describe("Element ref from find/read_page (alternative to coordinate)."),
+    ref: z.string().optional().describe("Element ref from any page text (alternative to coordinate)."),
     region: z.array(n).min(4).max(4).optional().describe("(x0,y0,x1,y1) region for zoom."),
     repeat: n.int().min(1).max(100).optional().describe("Repeat count for key."),
+    screenshot: z.boolean().optional().describe("Also return a screenshot taken after the action."),
     scroll_direction: z.enum(["up", "down", "left", "right"]).optional().describe("Direction for scroll."),
     scroll_amount: n.min(1).max(10).optional().describe("Scroll ticks (default 3)."),
     start_coordinate: z.array(n).min(2).max(2).optional().describe("(x, y) start for left_click_drag."),
-    text: z.string().optional().describe('Text to type, or space-separated keys for the key action (e.g. "Enter", "cmd+a").'),
+    text: z.string().optional().describe('Text to type, or space-separated keys for the key action (e.g. "Enter", "cmd+a"; cmd means ctrl outside macOS).'),
   },
   (a, extra) => callTool("computer", a, extra),
 );
 
 server.tool(
+  "browser_dialog",
+  "Answer a JavaScript dialog (alert, confirm, prompt, leave page) that a result reported. The page is paused until you do; nothing answers it for you.",
+  {
+    tabId: tabIdParam,
+    action: z.enum(["status", "accept", "dismiss"]).describe("accept is OK or Leave, dismiss is Cancel or Stay."),
+    text: z.string().max(10000).optional().describe("Answer for a prompt."),
+    observe,
+  },
+  (a, extra) => callTool("browser_dialog", a, extra),
+);
+
+server.tool(
   "find",
-  'Find elements by natural-language description or visible text (e.g. "search box", "log in button", "post title containing cats"). Returns up to 20 matches with refs usable by computer/form_input. The cheapest way to locate something — prefer it over screenshots.',
-  { query: z.string().trim().min(1).describe("What to find."), tabId: tabIdParam },
+  'Find elements by the words in their role, name, text or placeholder, e.g. "search box", "log in button". Literal word match, not meaning. Returns the best 20 with refs, frames included. Cheaper than a screenshot.',
+  { query: z.string().trim().min(1).describe("Words on or in the element."), tabId: tabIdParam },
   { readOnlyHint: true, idempotentHint: true, destructiveHint: false },
   (a, extra) => callTool("find", a, extra),
 );
 
 server.tool(
   "form_input",
-  'Fill a field, select an option or toggle a checkbox by its ref. Prefer observe:"compact" to include the resulting controls.',
+  "Fill a field, select an option or toggle a checkbox by its ref. Returns what changed.",
   { observe, ref: z.string().describe("Element ref."), value: z.union([z.string(), z.boolean(), z.number()]).describe("Value to set."), tabId: tabIdParam },
   (a, extra) => callTool("form_input", a, extra),
 );
 
 server.tool(
   "get_page_text",
-  "Extract the main readable text of the page (article/body), stripped of markup. Ideal for reading posts, comments, and articles cheaply.",
-  { tabId: tabIdParam },
+  "Readable text of the page (main content, frames included), stripped of markup. Long pages come in parts; the last line says how to continue.",
+  {
+    tabId: tabIdParam,
+    offset: n.int().min(0).optional().describe("First character, from the previous part."),
+    max_chars: n.int().min(1).max(100000).optional().describe("Part size (default 20000)."),
+  },
   { readOnlyHint: true, idempotentHint: true, destructiveHint: false },
   (a, extra) => callTool("get_page_text", a, extra),
 );
 
 server.tool(
   "read_page",
-  'Accessibility snapshot with refs. Prefer filter:"compact" for viewport controls, headings and status. Use interactive for all controls or all for the full tree. Narrow with depth or ref_id.',
+  'Page as text with refs, frames included. Prefer filter:"compact": controls with values, headings, status and text in the viewport. Use interactive for all controls or all for the full tree. A cut result says what is missing and how to get it.',
   {
     tabId: tabIdParam,
     filter: z.enum(["interactive", "all", "compact"]).optional().describe('Defaults to "all".'),
-    depth: n.int().min(0).max(100).optional().describe("Max depth (compact 64, otherwise 15)."),
+    depth: n.int().min(0).max(100).optional().describe("Max element depth (default no limit)."),
     ref_id: z.string().optional().describe("Read only this element's subtree."),
-    max_chars: n.int().min(1).max(100000).optional().describe("Output cap (compact 4000, otherwise 50000)."),
+    max_chars: n.int().min(1).max(100000).optional().describe("Output cap (compact 4000, otherwise 40000)."),
+    offset: n.int().min(0).optional().describe("First row to return, from a truncated interactive or all result."),
   },
   { readOnlyHint: true, idempotentHint: true, destructiveHint: false },
   (a, extra) => callTool("read_page", a, extra),
@@ -1097,7 +1247,7 @@ server.tool(
 
 server.tool(
   "read_network_requests",
-  "Read HTTP requests captured for a tab (recorded from the first time this tool is called on that tab).",
+  "Read HTTP requests of the current page (recorded from the first tool call on that tab).",
   {
     tabId: tabIdParam,
     urlPattern: z.string().optional().describe("Substring URL filter."),
@@ -1121,7 +1271,7 @@ server.tool(
     imageId: z.string().describe("Screenshot ID from computer's screenshot action."),
     tabId: tabIdParam,
     ref: z.string().optional().describe("Ref of the <input type=file> element."),
-    filename: z.string().optional().describe('Filename (default "image.png").'),
+    filename: z.string().optional().describe('Plain file name (default "screenshot.jpg").'),
   },
   (a, extra) => callTool("upload_image", a, extra),
 );

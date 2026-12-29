@@ -27,6 +27,7 @@ export class CDPConnection {
     this.requestTimeoutMs = requestTimeoutMs;
     this._didClose = false;
     this._closeHandlers = [];
+    this.channels = new Map(); // sessionId -> channel that owns it
   }
 
   get isOpen() {
@@ -75,7 +76,7 @@ export class CDPConnection {
       if ((msg.sessionId || undefined) !== sessionId) {
         reject(new Error("CDP response session does not match the requested target"));
       } else if (msg.error) {
-        reject(new Error(msg.error.message || JSON.stringify(msg.error)));
+        reject(Object.assign(new Error(msg.error.message || JSON.stringify(msg.error)), { protocolError: msg.error }));
       } else {
         resolve(msg.result);
       }
@@ -87,6 +88,12 @@ export class CDPConnection {
         this._rejectSession(msg.params.sessionId);
       }
       const sid = msg.sessionId || "";
+      const channel = this.channels.get(sid);
+      if (channel) {
+        if (msg.method === "Target.attachedToTarget") this.channels.set(msg.params.sessionId, channel);
+        if (msg.method === "Target.detachedFromTarget") this.channels.delete(msg.params.sessionId);
+        channel.deliver({ ...msg, sessionId: sid });
+      }
       this._emit(`${sid}:${msg.method}`, msg.params, sid);
       this._emit(`*:${msg.method}`, msg.params, sid);
     }
@@ -142,13 +149,6 @@ export class CDPConnection {
    */
   send(method, params = {}, sessionId = undefined, { signal } = {}) {
     if (signal?.aborted) return Promise.reject(signal.reason || new DOMException("CDP command cancelled", "AbortError"));
-    if (!this.isOpen) {
-      return Promise.reject(new Error("CDP connection is not open"));
-    }
-    const id = ++this.nextId;
-    const payload = { id, method, params };
-    if (sessionId) payload.sessionId = sessionId;
-
     return new Promise((resolve, reject) => {
       const cleanup = () => { clearTimeout(timer); signal?.removeEventListener("abort", cancel); };
       const cancel = () => {
@@ -163,16 +163,88 @@ export class CDPConnection {
         cleanup();
         reject(new Error(`CDP command '${method}' timed out after ${this.requestTimeoutMs}ms`));
       }, this.requestTimeoutMs);
-      this.pending.set(id, { resolve, reject, cleanup, sessionId });
       signal?.addEventListener("abort", cancel, { once: true });
-      try {
-        this.ws.send(JSON.stringify(payload));
-      } catch (err) {
-        cleanup();
-        this.pending.delete(id);
-        reject(err);
-      }
+      const id = this._dispatch(method, params, sessionId, { resolve, reject, cleanup });
     });
+  }
+
+  _dispatch(method, params, sessionId, { resolve, reject, cleanup = () => {} }) {
+    const id = ++this.nextId;
+    if (!this.isOpen) {
+      cleanup();
+      reject(new Error("CDP connection is not open"));
+      return id;
+    }
+    this.pending.set(id, { resolve, reject, cleanup, sessionId });
+    try {
+      this.ws.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
+    } catch (err) {
+      cleanup();
+      this.pending.delete(id);
+      reject(err);
+    }
+    return id;
+  }
+
+  /**
+   * A second client of the same browser over this one connection, with its own
+   * browser session: attachments, enabled domains and events do not mix with
+   * the ones used here. The returned object is a Playwright CDP transport, so
+   * semantic tools work wherever this connection works, pipes included.
+   *
+   * `hold(targetId)` may return a promise: the client then learns about that
+   * target when it settles. A page paused by a dialog answers nothing, and
+   * would block the client from attaching to every other page.
+   */
+  async channel({ hold } = {}) {
+    const { sessionId: root } = await this.send("Target.attachToBrowserTarget");
+    const queue = [];
+    const held = new Map(); // sessionId -> messages waiting for its target
+    const channel = {
+      rootSession: root,
+      // Keep the order of the wire and give each message its own task.
+      deliver: (message) => {
+        const { sessionId, ...rest } = message;
+        if (held.has(sessionId)) { held.get(sessionId).push(message); return; }
+        const child = message.params?.sessionId;
+        if (message.method === "Target.detachedFromTarget" && held.delete(child)) return;
+        const wait = message.method === "Target.attachedToTarget" && !message.released && hold?.(message.params.targetInfo.targetId);
+        if (wait) {
+          held.set(child, []);
+          void wait.then(() => {
+            const messages = held.get(child);
+            if (!messages) return;
+            held.delete(child);
+            channel.deliver({ ...message, released: true });
+            for (const item of messages) channel.deliver(item);
+          });
+          return;
+        }
+        delete rest.released;
+        queue.push(sessionId === root ? rest : { ...rest, sessionId });
+        setImmediate(() => { const next = queue.shift(); if (!closed) channel.onmessage?.(next); });
+      },
+      send: ({ id, method, params, sessionId = root }) => this._dispatch(method, params, sessionId, {
+        resolve: (result) => channel.deliver({ id, sessionId, result }),
+        reject: (error) => channel.deliver({ id, sessionId, error: error.protocolError || { message: error.message } }),
+      }),
+      close: () => {
+        if (closed) return;
+        this.send("Target.detachFromTarget", { sessionId: root }).catch(() => {});
+        finish();
+      },
+    };
+    let closed = false;
+    const finish = () => {
+      if (closed) return;
+      closed = true;
+      offClose();
+      for (const [sessionId, owner] of this.channels) if (owner === channel) this.channels.delete(sessionId);
+      channel.onclose?.();
+    };
+    const offClose = this.onClose(finish);
+    this.channels.set(root, channel);
+    return channel;
   }
 
   /** Register an event listener. Returns an unsubscribe function. */
