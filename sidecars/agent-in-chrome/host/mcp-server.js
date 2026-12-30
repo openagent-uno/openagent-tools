@@ -1095,7 +1095,7 @@ const MCP_INSTRUCTIONS = process.env.OPENAGENT_BROWSER_LOCATION === "server"
   : "Control OpenAgent's dedicated Chromium profile on the current client. " +
     "Call tabs_context_mcp before tab-specific tools. This is not the server's browser.";
 const server = new McpServer(
-  { name: "agent-in-chrome", version: "3.1.0" },
+  { name: "agent-in-chrome", version: "3.2.0" },
   { instructions: MCP_INSTRUCTIONS },
 );
 

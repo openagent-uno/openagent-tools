@@ -1180,7 +1180,7 @@
         "name": "browser_permissions"
       }
     ],
-    "version": "3.1.0"
+    "version": "3.2.0"
   },
   "computer-control": {
     "id": "computer-control",
@@ -2381,6 +2381,6 @@
         "name": "computer_window_input"
       }
     ],
-    "version": "0.1.7"
+    "version": "0.2.0"
   }
 }

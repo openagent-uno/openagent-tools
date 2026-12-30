@@ -143,11 +143,16 @@ def run(helper, fixture):
     listed = helper("observe", pid=pid, query=fixture.title)
     check("both owned windows are listed", listed["ok"] and {row["window_id"] for row in listed["result"]["windows"]} == {window, fixture.state["twin"]})
     check("conditions are true or false, not numbers", all(row["front"] is False and row["on_screen"] is True for row in listed["result"]["windows"]))
-    started = time.time()
     first = observe()
     if first.get("code") == "accessibility_permission_required":
         print("skipped: " + first["error"])
         return
+    check("identical windows are refused", first.get("code") == "window_ambiguous")
+    refused = act({"action": "key", "key": "tab"})
+    check("ambiguous targets receive no input", refused.get("code") == "window_ambiguous" and not fixture.state["keys"])
+    fixture.control("move")
+    started = time.time()
+    first = observe()
     elapsed = (time.time() - started) * 1000
     text = first["result"]["text"]
     print("--- outline"); print(text); print("---")
@@ -164,6 +169,7 @@ def run(helper, fixture):
     check("typing without an element reaches the focused field", fixture.until(lambda state: state["field"] == long), json.dumps(answer["result"]["steps"]) + repr(fixture.state["field"]))
     answer = act({"action": "focus", "element": element("field Recipient")}, {"action": "key", "key": "tab"})
     check("a key moves the focus inside the window", answer["result"]["ok"] and fixture.state["keys"][-1].startswith("48:"), json.dumps(answer["result"]["changes"]))
+    act({"action": "focus", "element": element("field Recipient")})
     started = time.time()
     answer = act({"action": "key", "key": "cmd+k"})
     print(f"      one step with its report: {(time.time() - started) * 1000:.0f} ms, {len(json.dumps(answer))} characters")
@@ -193,6 +199,11 @@ def run(helper, fixture):
     typed = act(password, {"action": "type", "text": "x"})
     pressed = act({"action": "key", "key": "x"})
     check("text never goes into a focused password field", step(typed, 1).get("code") == "secure_field" and step(pressed).get("code") == "secure_field" and fixture.state["password_length"] == len("secret-must-not-appear"), json.dumps(step(typed, 1)))
+    count = fixture.state["menu"]
+    shortcut = step(act({"action": "key", "key": "cmd+k"}))
+    command = step(act({"action": "menu", "path": ["Fixture", "Count"]}))
+    check("secure fields refuse shortcuts and menu commands", shortcut.get("code") == command.get("code") == "secure_field" and fixture.state["menu"] == count)
+    check("Tab can leave a password field", step(act({"action": "key", "key": "tab"})).get("ok") is True)
     act({"action": "focus", "element": element("field Recipient")})
     keys = len(fixture.state["keys"])
     check("an unknown key sends nothing", act({"action": "key", "key": "insert"}).get("code") == "invalid_key" and len(fixture.state["keys"]) == keys)
@@ -204,7 +215,7 @@ def run(helper, fixture):
 
     twin = fixture.state["twin"]
     answer = act({"action": "press", "element": element("button Twin", twin)}, {"action": "type", "element": element("Twin field", twin), "text": "twin"}, target=twin)
-    check("an identical window is told apart", fixture.state["twin_clicks"] == 1 and fixture.state["twin_field"] == "twin", json.dumps(answer["result"]["steps"]))
+    check("a second window of the same application receives its own actions", fixture.state["twin_clicks"] == 1 and fixture.state["twin_field"] == "twin", json.dumps(answer["result"]["steps"]))
     answer = step(act({"action": "key", "key": "tab"}, target=twin))
     check("keys never go to the other window", answer.get("code") == "needs_foreground" and answer.get("sent") == "no", json.dumps(answer))
     apply = element("button Apply")

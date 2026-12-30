@@ -58,28 +58,41 @@ static NSString *OWAppName(pid_t pid) { return [NSRunningApplication runningAppl
 static BOOL OWSameShape(CGRect a, CGRect b) { if (a.size.width < 1 || a.size.height < 1 || b.size.width < 1 || b.size.height < 1) return NO; double first = a.size.width / a.size.height, second = b.size.width / b.size.height; return fabs(first - second) <= 0.04 * MAX(first, second); }
 static CGRect OWRect(NSArray<NSNumber *> *numbers) { return numbers.count == 4 ? CGRectMake(numbers[0].doubleValue, numbers[1].doubleValue, numbers[2].doubleValue, numbers[3].doubleValue) : CGRectZero; }
 static NSArray *OWNumbers(CGRect rect) { return @[@(rect.origin.x), @(rect.origin.y), @(rect.size.width), @(rect.size.height)]; }
-// Which accessibility window is the window server's window `number`? No system
-// call here, so the rules are testable. `ax` and `cg` list the same process from
-// front to back; every entry has a frame and perhaps a title. While macOS shows a
-// window reduced (window overview, stage strip), the window server reports the
-// reduced frame: then title, shape and order decide, never a guess.
+// AX and the window server can omit different windows or list them in a
+// different order. Only bind a unique pair. Never use a list position as proof.
 static NSDictionary *OWMatch(NSNumber *number, NSArray<NSDictionary *> *ax, NSArray<NSDictionary *> *cg) {
-    NSDictionary *wanted = nil; for (NSDictionary *window in cg) if ([window[@"number"] isEqual:number]) wanted = window;
+    NSDictionary *wanted = nil;
+    for (NSDictionary *window in cg) if ([window[@"number"] isEqual:number]) wanted = window;
     NSDictionary *missing = OWError(@"window_not_readable", @"The application exposes no readable element for this window. It may be minimised, on another desktop, or not support accessibility. Use a window image instead.");
-    if (!wanted) return missing; NSString *title = wanted[@"title"]; CGRect frame = OWRect(wanted[@"frame"]);
+    NSDictionary *ambiguous = OWError(@"window_ambiguous", @"These windows cannot be told apart. Move or rename one of them, then observe again.");
+    if (!wanted) return missing;
+    NSString *title = wanted[@"title"];
+    CGRect frame = OWRect(wanted[@"frame"]);
     for (int reduced = 0; reduced < 2; reduced++) {
-        if (reduced && !title.length && ax.count != cg.count) return missing;
-        BOOL (^fits)(NSDictionary *) = ^BOOL(NSDictionary *window) { return reduced ? OWSameShape(OWRect(window[@"frame"]), frame) : OWSame(OWRect(window[@"frame"]), frame); };
-        NSMutableArray *found = [NSMutableArray new], *named = [NSMutableArray new], *twins = [NSMutableArray new];
-        [ax enumerateObjectsUsingBlock:^(NSDictionary *window, NSUInteger index, BOOL *stop) { if (!fits(window)) return; [found addObject:@(index)]; if (title.length && [window[@"title"] isEqual:title]) [named addObject:@(index)]; }];
-        if (named.count) found = named; else if (reduced && title.length) return missing;
-        if (!found.count) continue;
-        // Identical windows: both lists have the same order.
-        for (NSDictionary *window in cg) if (fits(window) && (!title.length || ![window[@"title"] length] || [window[@"title"] isEqual:title])) [twins addObject:window[@"number"]];
-        if (found.count == 1 && (!reduced || twins.count == 1)) return @{@"index": found[0], @"binding": reduced ? @"shape" : @"geometry"};
-        NSUInteger rank = [twins indexOfObject:number];
-        if (twins.count != found.count || rank == NSNotFound) return OWError(@"window_ambiguous", @"Several windows of this application look identical and cannot be told apart. Close or move one of them, then observe again.");
-        return @{@"index": found[rank], @"binding": @"stacking_order"};
+        // Without Screen Recording, titles may be unavailable. A unique
+        // exact frame is sufficient, but a similar shape alone never is.
+        if (reduced && !title.length) break;
+        NSUInteger match = NSNotFound;
+        for (NSUInteger i = 0; i < ax.count; i++) {
+            CGRect candidate = OWRect(ax[i][@"frame"]);
+            if (reduced) {
+                if (frame.size.width >= candidate.size.width * 0.95 || frame.size.height >= candidate.size.height * 0.95 || !OWSameShape(candidate, frame)) continue;
+            } else if (!OWSame(candidate, frame)) continue;
+            if (title.length && ![ax[i][@"title"] isEqual:title]) continue;
+            if (match != NSNotFound) return ambiguous;
+            match = i;
+        }
+        if (match == NSNotFound) continue;
+        // The inverse must also be unique. For example, AX may expose just
+        // one of two windows occupying the same frame.
+        CGRect candidate = OWRect(ax[match][@"frame"]);
+        for (NSDictionary *window in cg) {
+            if ([window[@"number"] isEqual:number]) continue;
+            CGRect other = OWRect(window[@"frame"]);
+            if (reduced ? !OWSameShape(other, candidate) : !OWSame(other, candidate)) continue;
+            if (!title.length || ![window[@"title"] length] || [window[@"title"] isEqual:title]) return ambiguous;
+        }
+        return @{@"index": @(match), @"binding": reduced ? @"shape" : @"geometry"};
     }
     return missing;
 }
@@ -89,7 +102,7 @@ static NSDictionary *OWBind(OWSession *session, NSDictionary *info, OWRequest re
     if (status == kAXErrorCannotComplete) return OWError(@"app_not_responding", @"The application did not answer in time. Wait, then observe again.");
     NSMutableArray *elements = [NSMutableArray new], *ax = [NSMutableArray new], *cg = [NSMutableArray new]; BOOL listed = NO;
     for (id window in [windows isKindOfClass:NSArray.class] ? windows : @[]) { CGRect frame; if (OWStop(request)) return OWError(@"time_budget", @"The window could not be identified in time. Observe again."); if (!OWIsElement(window) || !OWFrame(window, &frame)) continue; [elements addObject:window]; [ax addObject:@{@"frame": OWNumbers(frame), @"title": OWText(OWGet(window, @"AXTitle", NULL)) ?: @""}]; }
-    for (NSDictionary *other in OWWindows(kCGWindowListOptionOnScreenOnly, kCGNullWindowID)) if ([other[(id)kCGWindowOwnerPID] intValue] == session.pid && [other[(id)kCGWindowLayer] intValue] == [info[(id)kCGWindowLayer] intValue]) { if ([other[(id)kCGWindowNumber] unsignedIntValue] == session.windowID) listed = YES; [cg addObject:@{@"number": other[(id)kCGWindowNumber], @"frame": OWNumbers(OWBounds(other)), @"title": other[(id)kCGWindowName] ?: @""}]; }
+    for (NSDictionary *other in OWWindows(kCGWindowListOptionAll, kCGNullWindowID)) if ([other[(id)kCGWindowOwnerPID] intValue] == session.pid && [other[(id)kCGWindowLayer] intValue] == [info[(id)kCGWindowLayer] intValue]) { if ([other[(id)kCGWindowNumber] unsignedIntValue] == session.windowID) listed = YES; [cg addObject:@{@"number": other[(id)kCGWindowNumber], @"frame": OWNumbers(OWBounds(other)), @"title": other[(id)kCGWindowName] ?: @""}]; }
     if (!listed) [cg addObject:@{@"number": @(session.windowID), @"frame": OWNumbers(OWBounds(info)), @"title": info[(id)kCGWindowName] ?: @""}];
     NSDictionary *match = OWMatch(@(session.windowID), ax, cg); if (match[@"error"]) return match;
     session.window = elements[[match[@"index"] unsignedIntegerValue]]; session.binding = match[@"binding"]; return nil;
@@ -235,13 +248,23 @@ static NSDictionary *OWFocusProblem(OWSession *session, id element) {
     for (int depth = 0; OWIsElement(focused) && depth < 6; depth++) { if ([focused isEqual:element]) return nil; focused = OWGet(focused, @"AXParent", NULL); }
     return OWError(@"needs_foreground", @"This element could not take the keyboard focus inside its application. Repeat with route foreground.");
 }
-// Text without a named element goes to the focused one: never into a password.
-static NSDictionary *OWSecretProblem(OWSession *session) {
-    id focused = OWGet(session.app, @"AXFocusedUIElement", NULL); if (!OWIsElement(focused)) return nil;
-    if (![OWText(OWGet(focused, @"AXRole", NULL)) isEqual:@"AXSecureTextField"] && ![OWText(OWGet(focused, @"AXSubrole", NULL)) isEqual:@"AXSecureTextField"]) return nil;
-    return OWError(@"secure_field", @"A password field has the keyboard focus. The person at this computer has to fill it in.");
+// Shared by the window and snapshot input paths. Menu equivalents can
+// insert, erase or submit a secret just as direct keyboard input can.
+NSDictionary *oa_window_input_refusal(AXUIElementRef app, NSDictionary *key) {
+    if ([key[@"code"] unsignedShortValue] == kVK_Tab && ![key[@"cmd"] boolValue] && ![key[@"alt"] boolValue] && ![key[@"ctrl"] boolValue]) return nil;
+    AXError status;
+    id focused = OWGet((__bridge id)app, @"AXFocusedUIElement", &status);
+    if (status == kAXErrorNoValue) return nil;
+    NSDictionary *unknown = OWError(@"needs_foreground", @"Cannot verify the focused element. Observe the window again.");
+    if (!OWIsElement(focused)) return unknown;
+    AXUIElementSetMessagingTimeout(OWRef(focused), 0.25);
+    for (NSString *attribute in @[@"AXRole", @"AXSubrole"]) {
+        NSString *role = OWText(OWGet(focused, attribute, &status));
+        if ([role isEqual:@"AXSecureTextField"]) return OWError(@"secure_field", @"A password field has the keyboard focus. The person at this computer has to fill it in.");
+        if (!role && !([attribute isEqual:@"AXSubrole"] && (status == kAXErrorNoValue || status == kAXErrorAttributeUnsupported))) return unknown;
+    }
+    return nil;
 }
-static BOOL OWPrintable(NSString *text) { if (!text.length) return NO; unichar first = [text characterAtIndex:0]; return first >= 0x20 && first != 0x7f && !(first >= 0xF700 && first <= 0xF8FF); }
 static void OWPostKey(pid_t pid, CGKeyCode code, CGEventFlags flags, NSString *text) {
     CGEventSourceRef source = CGEventSourceCreate(kCGEventSourceStatePrivate);
     for (int down = 1; down >= 0; down--) { CGEventRef event = CGEventCreateKeyboardEvent(source, code, down); if (!event) continue; CGEventSetFlags(event, flags); if (text.length) { UniChar characters[32]; NSUInteger length = MIN((NSUInteger)32, text.length); [text getCharacters:characters range:NSMakeRange(0, length)]; CGEventKeyboardSetUnicodeString(event, length, characters); } CGEventPostToPid(pid, event); CFRelease(event); }
@@ -250,7 +273,7 @@ static void OWPostKey(pid_t pid, CGKeyCode code, CGEventFlags flags, NSString *t
 static NSDictionary *OWType(NSDictionary *a, OWSession *session, id element, OWRequest request) {
     NSUInteger sent = 0;
     for (NSDictionary *part in a[@"parts"]) {
-        NSDictionary *problem = OWStop(request) ? OWError(@"time_budget", @"Typing stopped at the time limit.") : OWFocusProblem(session, element) ?: OWSecretProblem(session);
+        NSDictionary *problem = OWStop(request) ? OWError(@"time_budget", @"Typing stopped at the time limit.") : OWFocusProblem(session, element) ?: oa_window_input_refusal(OWRef(session.app), nil);
         if (problem) return sent ? OWUncertain(problem[@"error"][@"code"], [NSString stringWithFormat:@"Typing stopped after %lu characters because the focus or the time limit changed. Read the field before continuing.", (unsigned long)sent], @"partial") : problem;
         NSString *text = part[@"text"]; if (text) { OWPostKey(session.pid, 0, 0, text); sent += text.length; } else { OWPostKey(session.pid, [part[@"code"] unsignedShortValue], 0, nil); sent++; }
         usleep(2000);
@@ -275,6 +298,8 @@ static NSDictionary *OWMenu(NSArray<NSString *> *path, OWSession *session, OWReq
     if ([OWGet(item, @"AXEnabled", NULL) isEqual:@NO]) return OWError(@"element_disabled", @"This menu item is disabled now.");
     if (OWMenuItems(item).count) return OWError(@"invalid_arguments", @"This menu item opens a submenu; add the item to choose at the end of path.");
     if (!OWKeyWindow(session)) return OWError(@"needs_foreground", @"This menu would act on another window of the application. Repeat with route foreground.");
+    NSDictionary *problem = oa_window_input_refusal(OWRef(session.app), nil);
+    if (problem) return problem;
     AXUIElementSetMessagingTimeout(OWRef(item), OWTimeout(request, 1.5)); return OWStatus(AXUIElementPerformAction(OWRef(item), kAXPressAction));
 }
 // Look for the shortcut among the application's own menu commands: key events
@@ -293,11 +318,15 @@ static id OWShortcut(NSString *key, NSUInteger modifiers, OWSession *session, OW
 static NSDictionary *OWKeyPress(NSDictionary *a, OWSession *session, id element, OWRequest request) {
     NSDictionary *problem = OWFocusProblem(session, element); if (problem) return problem;
     BOOL cmd = [a[@"cmd"] boolValue], shift = [a[@"shift"] boolValue], alt = [a[@"alt"] boolValue], ctrl = [a[@"ctrl"] boolValue]; NSString *menuKey = a[@"menu_key"];
-    if (!cmd && !ctrl && OWPrintable(a[@"characters"]) && (problem = OWSecretProblem(session))) return problem;
+    problem = oa_window_input_refusal(OWRef(session.app), a);
+    if (problem) return problem;
     if (cmd && menuKey.length) {
         BOOL ambiguous = NO; NSUInteger modifiers = (shift ? kAXMenuItemModifierShift : 0) | (alt ? kAXMenuItemModifierOption : 0) | (ctrl ? kAXMenuItemModifierControl : 0); id item = OWShortcut(menuKey, modifiers, session, request, &ambiguous);
         if (OWStop(request)) return OWError(@"time_budget", @"The application's shortcuts could not be read in time. Nothing was sent.");
-        if (item && !ambiguous) { problem = OWFocusProblem(session, element); if (problem) return problem; AXUIElementSetMessagingTimeout(OWRef(item), OWTimeout(request, 1.5)); NSMutableDictionary *result = [OWStatus(AXUIElementPerformAction(OWRef(item), kAXPressAction)) mutableCopy]; result[@"menu"] = @YES; return result; }
+        // Looking up a shortcut may have taken long enough for focus to change.
+        problem = OWFocusProblem(session, element) ?: oa_window_input_refusal(OWRef(session.app), a);
+        if (problem) return problem;
+        if (item && !ambiguous) { AXUIElementSetMessagingTimeout(OWRef(item), OWTimeout(request, 1.5)); NSMutableDictionary *result = [OWStatus(AXUIElementPerformAction(OWRef(item), kAXPressAction)) mutableCopy]; result[@"menu"] = @YES; return result; }
     }
     CGEventFlags flags = (cmd ? kCGEventFlagMaskCommand : 0) | (shift ? kCGEventFlagMaskShift : 0) | (alt ? kCGEventFlagMaskAlternate : 0) | (ctrl ? kCGEventFlagMaskControl : 0);
     OWPostKey(session.pid, [a[@"code"] unsignedShortValue], flags, a[@"characters"]); return @{@"status": @"posted"};
@@ -356,9 +385,35 @@ static NSDictionary *OWActivate(OWSession *session, OWRequest request) {
 static NSDictionary *OWList(NSDictionary *a, OWRequest request) {
     BOOL everything = [a[@"include_offscreen"] boolValue], trusted = AXIsProcessTrusted(), names = CGPreflightScreenCaptureAccess(); NSMutableArray *result = [NSMutableArray new]; NSMutableDictionary *titles = [NSMutableDictionary new]; BOOL truncated = NO; pid_t front = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
     for (NSDictionary *info in OWWindows((everything ? kCGWindowListOptionAll : kCGWindowListOptionOnScreenOnly) | kCGWindowListExcludeDesktopElements, kCGNullWindowID)) {
-        CGRect bounds = OWBounds(info); pid_t pid = [info[(id)kCGWindowOwnerPID] intValue]; if ([info[(id)kCGWindowLayer] intValue] != 0 || [info[(id)kCGWindowAlpha] doubleValue] <= 0 || bounds.size.width < 50 || bounds.size.height < 50) continue;
-        NSString *title = info[(id)kCGWindowName]; BOOL visible = [info[(id)kCGWindowIsOnscreen] boolValue]; if (!visible && names && !title.length) continue;
-        if (!names && trusted && !OWStop(request)) { NSMutableArray *open = titles[@(pid)]; if (!open) { open = [NSMutableArray new]; id app = CFBridgingRelease(AXUIElementCreateApplication(pid)); AXUIElementSetMessagingTimeout(OWRef(app), 0.2f); NSArray *windows = OWGet(app, @"AXWindows", NULL); for (id window in [windows isKindOfClass:NSArray.class] ? windows : @[]) { CGRect frame; if (OWIsElement(window) && OWFrame(window, &frame)) [open addObject:@[[NSValue valueWithRect:NSRectFromCGRect(frame)], OWText(OWGet(window, @"AXTitle", NULL)) ?: @""]]; } titles[@(pid)] = open; } for (NSArray *entry in open) if (OWSame(NSRectToCGRect([entry[0] rectValue]), bounds)) { title = entry[1]; break; } }
+        pid_t pid = [info[(id)kCGWindowOwnerPID] intValue];
+        if (a[@"pid"] && [a[@"pid"] intValue] != pid) continue;
+        CGRect bounds = OWBounds(info);
+        if ([info[(id)kCGWindowLayer] intValue] != 0 || [info[(id)kCGWindowAlpha] doubleValue] <= 0 || bounds.size.width < 50 || bounds.size.height < 50) continue;
+        NSString *title = info[(id)kCGWindowName];
+        BOOL visible = [info[(id)kCGWindowIsOnscreen] boolValue];
+        if (!visible && names && !title.length) continue;
+        if (!names && trusted && !OWStop(request)) {
+            NSMutableArray *open = titles[@(pid)];
+            if (!open) {
+                open = [NSMutableArray new];
+                id app = CFBridgingRelease(AXUIElementCreateApplication(pid));
+                AXUIElementSetMessagingTimeout(OWRef(app), OWTimeout(request, 0.2));
+                NSArray *windows = OWGet(app, @"AXWindows", NULL);
+                for (id window in [windows isKindOfClass:NSArray.class] ? windows : @[]) {
+                    if (OWStop(request)) { truncated = YES; break; }
+                    CGRect frame;
+                    if (OWIsElement(window) && OWFrame(window, &frame)) [open addObject:@[[NSValue valueWithRect:NSRectFromCGRect(frame)], OWText(OWGet(window, @"AXTitle", NULL)) ?: @""]];
+                }
+                titles[@(pid)] = open;
+            }
+            // Never advertise one window's title for a same-frame sibling.
+            title = nil;
+            for (NSArray *entry in open) {
+                if (!OWSame(NSRectToCGRect([entry[0] rectValue]), bounds)) continue;
+                if (title && ![title isEqual:entry[1]]) { title = nil; break; }
+                title = entry[1];
+            }
+        }
         if (result.count >= 200) { truncated = YES; break; }
         [result addObject:@{@"window_id": info[(id)kCGWindowNumber], @"pid": @(pid), @"app": info[(id)kCGWindowOwnerName] ?: OWAppName(pid), @"title": title ?: @"", @"width": @(bounds.size.width), @"height": @(bounds.size.height), @"on_screen": OWFlag(visible), @"front": OWFlag(pid == front)}];
     }
@@ -368,7 +423,6 @@ static NSDictionary *OWRun(NSDictionary *a, OWRequest request) {
     NSString *op = a[@"op"]; if ([op isEqual:@"list"]) return OWList(a, request); if ([op isEqual:@"front"]) return @{@"pid": @(NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier)};
     if ([op isEqual:@"match"]) return OWMatch(a[@"window_id"], a[@"ax"], a[@"cg"]);
     NSDictionary *error = nil, *info = nil; OWSession *session = OWSessionFor(a, request, &error, &info); if (!session) return error;
-    if ([op isEqual:@"tree"]) return OWTree(a, session, info, request);
     if ([a[@"epoch"] isKindOfClass:NSNumber.class] && [a[@"epoch"] unsignedIntegerValue] != session.epoch) return OWError(@"observation_expired", @"The window was rebuilt since it was observed, so its numbers changed. Observe it again.");
     id element = nil; if ([a[@"key"] isKindOfClass:NSNumber.class]) {
         element = session.elements[a[@"key"]]; if (!element) return OWError(@"element_not_found", @"This number was never shown for this window."); AXUIElementSetMessagingTimeout(OWRef(element), OWTimeout(request, 0.5));
@@ -376,6 +430,7 @@ static NSDictionary *OWRun(NSDictionary *a, OWRequest request) {
         if (!OWOwned(session, element) && ![OWText(OWGet(element, @"AXRole", NULL)) hasPrefix:@"AXMenu"]) return OWError(@"element_gone", @"This element is no longer part of this window. Observe the window again.");
     }
     if (OWStop(request)) return OWError(@"time_budget", @"The time limit ended before this step. Nothing was sent.");
+    if ([op isEqual:@"tree"]) return OWTree(a, session, info, request);
     if ([op isEqual:@"element"]) return OWElement(session, element ?: session.window, MAX((NSUInteger)100, [a[@"text_limit"] unsignedIntegerValue]));
     if ([op isEqual:@"perform"]) { AXUIElementSetMessagingTimeout(OWRef(element), OWTimeout(request, 1.5)); return OWStatus(AXUIElementPerformAction(OWRef(element), (__bridge CFStringRef)a[@"action"])); }
     if ([op isEqual:@"set"]) {

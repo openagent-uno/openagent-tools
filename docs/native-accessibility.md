@@ -1,7 +1,7 @@
 # Native accessibility: one window in the background
 
 Two generations of tools share this implementation. `computer_observe` and
-`computer_act` (source candidate, 29 December 2026) read and operate one window
+`computer_act` (Device Tools 1.0.0, computer-control 0.2.0) read and operate one window
 as text, in the background, several steps at a time. The single-use snapshot
 tools described [further down](#native-accessibility-snapshots-and-actions) keep
 their names and arguments for existing hosts. All of them are macOS only; on Windows
@@ -12,7 +12,7 @@ to use instead.
 
 | Argument | Meaning |
 | --- | --- |
-| `window_id`, `pid` | Window to read. Without `window_id` the open windows are listed (`query` and `pid` filter them). |
+| `window_id`, `pid` | Window to read. Without `window_id` the open windows are listed. A `pid` filter is applied before reading titles through Accessibility. Use `query` to narrow the results. |
 | `query` | Only lines with all these words, also from parts out of view. |
 | `element` | Only this element, with its complete text in `value`. |
 | `since` | An earlier `observation` id: return only `changes`. |
@@ -95,7 +95,9 @@ brought to the front only with `route: "foreground"`, never as a fallback. Keys
 reach only the window that holds its own application's keyboard focus: in another
 window of the same application a key step answers `needs_foreground`, while
 `type` and `set_value` with an element still work. Password fields are neither
-read nor filled, also when one merely has the focus. A value that somebody else
+read nor filled. Keyboard shortcuts, menu commands and paste are refused
+while a password field has focus. Tab or Shift+Tab without an element can
+move focus out of the field. A value that somebody else
 changed since it was shown is not overwritten.
 
 Codes: `invalid_arguments`, `invalid_key`, `unsupported_platform`,
@@ -110,10 +112,12 @@ Codes: `invalid_arguments`, `invalid_key`, `unsupported_platform`,
 ## Which window
 
 The window server id is matched once to an accessibility window through public
-attributes: same frame, then title, then front-to-back order for identical
-windows. While macOS shows a window reduced (window overview, stage strip) it
-reports the reduced frame; then title and shape must agree. If windows cannot be
-told apart the answer is `window_ambiguous`. From then on the element itself, the
+attributes. A matching frame and title must identify a unique pair in both
+inventories. If macOS withholds the title, a unique frame is sufficient. A
+reduced window (window overview, stage strip) also needs a matching title
+and shape. When two windows cannot be distinguished, the helper refuses
+the request with `window_ambiguous` even if both appear in the same order.
+Move or rename one and observe again. Once bound, the element itself, the
 process and its start time are the identity.
 
 ## Qualification of the background tools

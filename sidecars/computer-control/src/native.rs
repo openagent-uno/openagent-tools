@@ -138,7 +138,7 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn a_window_is_found_by_its_frame_and_twins_by_their_order() {
+    fn a_window_needs_a_unique_match_in_both_inventories() {
         use serde_json::json;
         let ax = json!([{"frame": [0, 0, 500, 400], "title": "A"}, {"frame": [10, 10, 500, 400], "title": "B"}]);
         let cg = json!([{"number": 1, "frame": [0, 0, 500, 400], "title": "A"}, {"number": 2, "frame": [10, 10, 500, 400], "title": "B"}]);
@@ -147,8 +147,21 @@ mod tests {
         assert_eq!(matched(2, ax, json!([{"number": 2, "frame": [10, 10, 500, 400], "title": ""}])), Ok((1, "geometry".into())));
         let twins = json!([{"frame": [0, 0, 500, 400], "title": "A"}, {"frame": [0, 0, 500, 400], "title": "A"}]);
         let both = json!([{"number": 5, "frame": [0, 0, 500, 400], "title": "A"}, {"number": 4, "frame": [0, 0, 500, 400], "title": "A"}]);
-        assert_eq!(matched(4, twins.clone(), both), Ok((1, "stacking_order".into())));
+        assert_eq!(matched(4, twins.clone(), both), Err(Code::WindowAmbiguous));
         assert_eq!(matched(4, twins, json!([{"number": 4, "frame": [0, 0, 500, 400], "title": "A"}])), Err(Code::WindowAmbiguous));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn incomplete_or_reordered_window_lists_never_redirect_an_action() {
+        let a = json!({"number": 1, "frame": [100, 100, 400, 500], "title": "Target"});
+        let b = json!({"number": 2, "frame": [100, 100, 400, 500], "title": "Other"});
+        let windows = json!([a, b]);
+        assert_eq!(matched(1, json!([b, a]), windows.clone()), Ok((1, "geometry".into())));
+        assert_eq!(matched(1, json!([b]), windows), Err(Code::WindowNotReadable));
+        let unnamed = json!([{"number": 1, "frame": a["frame"], "title": ""}, {"number": 2, "frame": b["frame"], "title": ""}]);
+        assert_eq!(matched(1, json!([b, a]), unnamed.clone()), Err(Code::WindowAmbiguous));
+        assert_eq!(matched(1, json!([b]), unnamed), Err(Code::WindowAmbiguous));
     }
 
     #[cfg(target_os = "macos")]
@@ -160,6 +173,9 @@ mod tests {
         let small = |title: &str| json!([{"number": 1, "frame": [20, 90, 124, 112], "title": title}, {"number": 2, "frame": [20, 300, 124, 112], "title": "B"}]);
         assert_eq!(matched(1, ax.clone(), small("A")), Ok((0, "shape".into())));
         assert_eq!(matched(1, ax.clone(), small("C")), Err(Code::WindowNotReadable));
+        // A displaced window of the same size, or just a similar shape without a title, is insufficient.
+        assert_eq!(matched(1, json!([ax[0]]), json!([{"number": 1, "frame": [20, 90, 520, 468], "title": "A"}])), Err(Code::WindowNotReadable));
+        assert_eq!(matched(1, json!([ax[0]]), json!([{"number": 1, "frame": [20, 90, 124, 112], "title": ""}])), Err(Code::WindowNotReadable));
         // Another shape or an unlisted window is another window.
         assert_eq!(matched(1, ax.clone(), json!([{"number": 1, "frame": [20, 90, 300, 112], "title": "A"}])), Err(Code::WindowNotReadable));
         assert_eq!(matched(1, ax, json!([{"number": 1, "frame": [20, 90, 124, 112], "title": ""}])), Err(Code::WindowNotReadable));

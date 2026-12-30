@@ -119,6 +119,15 @@ static BOOL OATargetFocused(pid_t pid,OARequest request) {
     AXError status=AXUIElementCopyAttributeValue(app,kAXFocusedWindowAttribute,(CFTypeRef*)&focused);CFRelease(app);
     BOOL exact=status==kAXErrorSuccess&&focused&&CFEqual(focused,request.window);if(focused)CFRelease(focused);return exact&&!OACheck(request);
 }
+// Use the same secure-field policy for the single-use snapshot tools.
+extern NSDictionary *oa_window_input_refusal(AXUIElementRef app, NSDictionary *key);
+static NSDictionary *OAInputRefusal(pid_t pid, OARequest request, NSDictionary *key) {
+    AXUIElementRef app = AXUIElementCreateApplication(pid);
+    AXUIElementSetMessagingTimeout(app, (float)MAX(0.001, MIN(0.25, request.deadline - NSDate.timeIntervalSinceReferenceDate)));
+    NSDictionary *refusal = oa_window_input_refusal(app, key);
+    CFRelease(app);
+    return refusal;
+}
 static BOOL OAElementStable(pid_t pid,OARequest request) {
     if(!OATargetFocused(pid,request))return NO;if(!request.element)return YES;
     AXUIElementRef app=AXUIElementCreateApplication(pid),focused=NULL;CFTypeRef value=NULL;
@@ -160,7 +169,7 @@ static int OAMenuEquivalent(pid_t pid,NSString *key,CGEventFlags flags,OARequest
         if(OACheck(request)){if(match)CFRelease(match);return -1;}
         AXUIElementSetMessagingTimeout(match,(float)MAX(0.001,MIN(0.25,request.deadline-NSDate.timeIntervalSinceReferenceDate)));
         CFArrayRef actions=NULL;AXError status=AXUIElementCopyActionNames(match,&actions);BOOL press=status==0&&actions&&CFArrayContainsValue(actions,CFRangeMake(0,CFArrayGetCount(actions)),kAXPressAction);if(actions)CFRelease(actions);
-        if(press&&OAMenuMatches(match,key,modifiers,request)&&OAElementStable(pid,request))result=AXUIElementPerformAction(match,kAXPressAction)==kAXErrorSuccess?1:-1;else result=-1;
+        if(press&&OAMenuMatches(match,key,modifiers,request)&&OAElementStable(pid,request)&&!OAInputRefusal(pid,request,nil)&&!OACheck(request))result=AXUIElementPerformAction(match,kAXPressAction)==kAXErrorSuccess?1:-1;else result=-1;
     }
     if(match)CFRelease(match);return result;
 }
@@ -172,7 +181,7 @@ static BOOL OAKeyPress(pid_t pid,NSDictionary *event,OARequest request,NSUIntege
     NSString *menuKey=[event[@"menu_key"]isKindOfClass:NSString.class]?event[@"menu_key"]:@"",*characters=[event[@"characters"]isKindOfClass:NSString.class]?event[@"characters"]:nil;
     int equivalent=hold==0?OAMenuEquivalent(pid,menuKey,flags,request):0;
     if(equivalent!=0)return equivalent>0;
-    if(!OAElementStable(pid,request))return NO;
+    if(!OAElementStable(pid,request)||OAInputRefusal(pid,request,event)||OACheck(request))return NO;
     CGKeyCode code=[event[@"code"]unsignedShortValue];CGEventSourceRef source=CGEventSourceCreate(kCGEventSourceStatePrivate);
     CGEventRef down=CGEventCreateKeyboardEvent(source,code,true),up=CGEventCreateKeyboardEvent(source,code,false);
     if(source)CFRelease(source);
@@ -207,11 +216,16 @@ static NSDictionary *OAInput(NSDictionary *a,OARequest request) {
     if(keyboard&&!OATargetFocused(pid,request))return OAError(@"native_target_not_focused",@"Another window of this application receives its keyboard input; focus the exact window first");
     if(OACheck(request))return OAError(@"native_cancelled",@"Input was not started");
     if(keyboard&&!OAElementStable(pid,request))return OAError(@"stale_accessibility_element",@"Selected element/focus/value changed before native input");
-    if([action isEqual:@"key"]) { if(!OAKeyPress(pid,a[@"event"],request,[a[@"duration_ms"]isKindOfClass:NSNumber.class]?[a[@"duration_ms"]unsignedIntegerValue]:0))return OAError(@"native_key_not_confirmed",@"Key command was not confirmed and may have reached the target; inspect the exact app before another attempt"); }
+    if ([action isEqual:@"key"]) {
+        NSDictionary *problem = OAInputRefusal(pid, request, a[@"event"]);
+        if (problem) return problem;
+        if(!OAKeyPress(pid,a[@"event"],request,[a[@"duration_ms"]isKindOfClass:NSNumber.class]?[a[@"duration_ms"]unsignedIntegerValue]:0))return OAError(@"native_key_not_confirmed",@"Key command was not confirmed and may have reached the target; inspect the exact app before another attempt"); }
     else if([action isEqual:@"type"]) {
         BOOL started=NO;
         for(NSDictionary *part in a[@"parts"]){
             if(OACheck(request)||!OATargetFocused(pid,request))return started?OAError(@"native_input_indeterminate",@"Focus/cancellation changed after typing started; inspect target before another attempt"):OAError(@"native_target_not_focused",@"The target changed before typing; nothing was sent");
+            NSDictionary *problem = OAInputRefusal(pid, request, nil);
+            if (problem) return started ? OAError(@"native_input_indeterminate", @"Typing stopped because the focused field changed. Inspect the window before another attempt.") : problem;
             NSString *text=[part[@"text"]isKindOfClass:NSString.class]?part[@"text"]:nil;CGKeyCode code=text?0:[part[@"code"]unsignedShortValue];
             CGEventRef down=CGEventCreateKeyboardEvent(NULL,code,true),up=CGEventCreateKeyboardEvent(NULL,code,false);if(!down||!up){if(down)CFRelease(down);if(up)CFRelease(up);return OAError(@"native_event_failed",@"Cannot construct keyboard event");}
             CGEventSetFlags(down,0);CGEventSetFlags(up,0);
@@ -237,6 +251,8 @@ static NSDictionary *OAInput(NSDictionary *a,OARequest request) {
 }
 static NSString *OAType(NSString *mime) { return @{@"text/plain":@"public.utf8-plain-text",@"text/html":@"public.html",@"text/rtf":@"public.rtf",@"image/png":@"public.png"}[mime]; }
 static NSDictionary *OAPasteLocked(NSDictionary *a,OARequest request) {
+    NSDictionary *problem = OAInputRefusal([a[@"pid"] intValue], request, nil);
+    if (problem) return problem;
     NSPasteboard *board=NSPasteboard.generalPasteboard;NSInteger originalCount=board.changeCount;NSMutableArray *saved=[NSMutableArray new];NSUInteger bytes=0;
     NSArray *original=board.pasteboardItems ?: @[];
     if(original.count>32)return OAError(@"clipboard_restore_limit",@"Existing clipboard has too many items; clipboard untouched");

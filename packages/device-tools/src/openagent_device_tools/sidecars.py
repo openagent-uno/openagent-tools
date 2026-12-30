@@ -38,7 +38,7 @@ _COMPUTER_ACTION_CLASSIFICATIONS = {
 
 COMPUTER_CONTROL_MANIFEST = ServerManifest(
     name="computer-control",
-    version="1.0.0",
+    version="0.2.0",
     instructions=(
         "Mouse, keyboard, screenshot and screen recording control on the current client "
         "computer. The signed sidecar may require OS Accessibility and Screen Recording access."
@@ -196,7 +196,7 @@ _TAB_ID = {"type": "number", "description": "Tab ID from tabs_context_mcp"}
 _OBSERVE = {"type": "string", "enum": ["changes", "compact", "none"]}
 AGENT_IN_CHROME_MANIFEST = ServerManifest(
     name="agent-in-chrome",
-    version="3.1.0",
+    version="3.2.0",
     instructions=(
         "Control OpenAgent's dedicated Chromium profile on the current client. Call "
         "tabs_context_mcp before tab-specific tools. This is not the server's browser."

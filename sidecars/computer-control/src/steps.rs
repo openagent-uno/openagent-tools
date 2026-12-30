@@ -330,7 +330,9 @@ pub fn plan(step: &Step, element: &ElementState) -> Result<Plan, Refusal> {
     if element.disabled && !matches!(step.action, Reveal | SelectText) {
         return Err(Refusal::new(Code::ElementDisabled, "This element is disabled now. Something else in the window must change first."));
     }
-    let secure = || Refusal::new(Code::SecureField, "This is a password field. The person at this computer has to fill it in.");
+    if element.secure && !matches!(step.action, Focus | Reveal) {
+        return Err(Refusal::new(Code::SecureField, "This is a password field. The person at this computer has to fill it in."));
+    }
     let value = step.value.as_deref().unwrap_or_default();
     match step.action {
         Press => Ok(if let Some(action) = ["AXPress", "AXPick", "AXConfirm", "AXOpen"].into_iter().find(|action| element.offers(action)) {
@@ -340,7 +342,6 @@ pub fn plan(step: &Step, element: &ElementState) -> Result<Plan, Refusal> {
         } else {
             Plan::Click("left")
         }),
-        SetValue if element.secure => Err(secure()),
         SetValue if is_toggle(&element.role) || is_toggle(&element.subrole) => {
             let wanted = switch_value(value).ok_or_else(|| invalid("Set this element to on or off."))?;
             if wanted == element.on() {
@@ -361,7 +362,6 @@ pub fn plan(step: &Step, element: &ElementState) -> Result<Plan, Refusal> {
             Ok(Plan::SetNumber(number))
         }
         SetValue => Ok(Plan::SetText(value.into())),
-        Type if element.secure => Err(secure()),
         Type => {
             let text = step.text.as_deref().unwrap_or_default();
             if element.single_line() && text.contains(['\n', '\r', '\t']) {
@@ -382,7 +382,6 @@ pub fn plan(step: &Step, element: &ElementState) -> Result<Plan, Refusal> {
         Select if element.can_set("AXSelected") => Ok(Plan::SetFlag("AXSelected")),
         Select if element.offers("AXPress") => Ok(Plan::Perform("AXPress".into())),
         Select => Err(element.not_offered("select")),
-        SelectText if element.secure => Err(secure()),
         SelectText if !element.can_set("AXSelectedTextRange") => Err(element.not_offered("select_text")),
         SelectText => {
             let content = element.text().unwrap_or_default();
@@ -544,6 +543,7 @@ mod tests {
         assert_eq!(plan(&set("maybe"), &check).unwrap_err().code, Code::InvalidArguments);
         let password = element("AXTextField", |e| { e.secure = true; e.settable = names(&["AXValue", "AXSelectedText"]); });
         assert_eq!(plan(&set("x"), &password).unwrap_err().code, Code::SecureField);
+        assert_eq!(plan(&step(json!({"action": "perform", "element": 1, "value": "AXConfirm"})), &password).unwrap_err().code, Code::SecureField);
         assert_eq!(plan(&step(json!({"action": "type", "element": 1, "text": "x"})), &password).unwrap_err().code, Code::SecureField);
         let refusal = plan(&set("x"), &element("AXButton", |e| e.actions = names(&["AXPress"]))).unwrap_err();
         assert!(refusal.code == Code::ActionNotOffered && refusal.message.contains("AXPress"));

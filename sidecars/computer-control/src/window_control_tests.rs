@@ -21,6 +21,7 @@ struct App {
     /// Runs before each reading, with the number of the reading.
     tick: Option<Tick>,
     reads: usize,
+    list_pid: Option<u64>,
     scroll: Value,
 }
 
@@ -33,10 +34,17 @@ impl Backend for Fake {
         let op = request["op"].as_str().unwrap().to_string();
         match op.as_str() {
             "front" => return Ok(json!({"pid": app.front})),
-            "list" => return Ok(json!({"windows": [
-                {"window_id": 7, "pid": 70, "app": "Mail", "title": "Inbox", "width": 800.0, "height": 600.0, "on_screen": true, "front": false},
-                {"window_id": 8, "pid": 80, "app": "Notes", "title": "Ideas", "width": 400.0, "height": 300.0, "on_screen": true, "front": 1}], "truncated": false, "titles_available": true})),
+            "list" => {
+                app.list_pid = request["pid"].as_u64();
+                return Ok(json!({"windows": [
+                    {"window_id": 7, "pid": 70, "app": "Mail", "title": "Inbox", "width": 800.0, "height": 600.0, "on_screen": true, "front": false},
+                    {"window_id": 8, "pid": 80, "app": "Notes", "title": "Ideas", "width": 400.0, "height": 300.0, "on_screen": true, "front": 1}
+                ], "truncated": false, "titles_available": true}));
+            }
             "tree" => {
+                if request["key"].is_number() && request["epoch"] != json!(app.epoch) {
+                    return Err(Refusal::new(Code::ObservationExpired, "window changed"));
+                }
                 app.reads += 1;
                 let reads = app.reads;
                 if let Some(mut tick) = app.tick.take() {
@@ -127,7 +135,11 @@ fn an_observation_is_compact_and_a_second_one_only_lists_changes() {
 
 #[test]
 fn windows_are_listed_and_filtered_without_a_window_id() {
-    let (mut control, _) = setup(mail());
+    let (mut control, app) = setup(mail());
+    let by_process = observe(&mut control, json!({"pid": 80})).unwrap();
+    assert_eq!(app.borrow().list_pid, Some(80));
+    assert_eq!(by_process["windows"].as_array().unwrap().len(), 1);
+    assert_eq!(by_process["windows"][0]["pid"], 80);
     assert_eq!(observe(&mut control, json!({})).unwrap()["windows"].as_array().unwrap().len(), 2);
     let found = observe(&mut control, json!({"query": "notes"})).unwrap();
     assert_eq!((&found["windows"][0]["window_id"], &found["windows"][0]["front"], &found["windows"][0]["on_screen"]), (&json!(8), &json!(true), &json!(true)));
@@ -305,6 +317,18 @@ fn a_front_application_that_changed_meanwhile_is_reported() {
 }
 
 #[test]
+fn password_keys_never_take_the_shortcut_or_confirm_route() {
+    let (mut control, app) = setup(mail());
+    app.borrow_mut().details.get_mut(&2).unwrap()["secure"] = json!(true);
+    observe(&mut control, json!({"window_id": 7})).unwrap();
+    for key in ["return", "cmd+v", "backspace"] {
+        let reply = act(&mut control, json!({"window_id": 7, "steps": [{"action": "key", "key": key, "element": 2}]})).unwrap();
+        assert_eq!(reply["steps"][0]["code"], "secure_field");
+    }
+    assert!(app.borrow().calls.is_empty());
+}
+
+#[test]
 fn return_uses_the_published_confirm_action_and_other_keys_need_the_focus() {
     let (mut control, app) = setup(mail());
     observe(&mut control, json!({"window_id": 7})).unwrap();
@@ -391,6 +415,7 @@ fn numbers_belong_to_one_session_and_one_generation_of_the_window() {
     let press: ActArgs = serde_json::from_value(json!({"window_id": 7, "steps": [{"action": "press", "element": 3}]})).unwrap();
     assert_eq!(control.act(&press, "another", &AtomicBool::new(false)).unwrap_err().code, Code::ElementNotFound);
     app.borrow_mut().epoch = 2;
+    assert_eq!(observe(&mut control, json!({"window_id": 7, "element": 3})).unwrap_err().code, Code::ObservationExpired);
     let result = control.act(&press, "s", &AtomicBool::new(false)).unwrap();
     assert_eq!(result["steps"][0]["code"], "element_not_found");
     assert!(app.borrow().calls.is_empty());

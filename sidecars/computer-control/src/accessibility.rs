@@ -699,7 +699,7 @@ mod macos {
             }
         }
         if matches.len() != 1 {
-            return Err(anyhow!("ambiguous_accessibility_window: expected exactly one matching AX window, found {}; refresh window inventory, or use computer_observe, which tells identical windows apart", matches.len()));
+            return Err(anyhow!("ambiguous_accessibility_window: expected exactly one matching AX window, found {}; move or rename one of the windows and refresh the inventory", matches.len()));
         }
         Ok(matches.pop().expect("exactly one match"))
     }
@@ -1252,6 +1252,9 @@ mod macos {
                 return Ok(result);
             }
             Mutation::Paste(items) => {
+                if secure {
+                    return Err(anyhow!("secure_field: paste to a password field is disabled"));
+                }
                 crate::advanced::validate_clipboard(&items)?;
                 require_focused(&snapshot.root, &current)?;
                 focus_element(&entry.element)?;

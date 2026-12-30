@@ -14,7 +14,7 @@ def main():
         data=json.loads(manifest.read_text());assert data['protocol']=='openagent-native-artifacts/2'
         assert len(data['artifacts'])==1
         target,artifact=next(iter(data['artifacts'].items()));assert target in TARGETS and target not in manifests
-        assert artifact['source_revision']==args.source and artifact['version']=='0.1.7'
+        assert artifact['source_revision']==args.source and artifact['version']=='0.2.0'
         assert set(artifact['roles'])=={'control','view'}
         for role in artifact['roles'].values():
             assert confined(role['root']) and role['root'].startswith(target+'/') or role['root']==target

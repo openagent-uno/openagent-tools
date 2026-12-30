@@ -329,7 +329,7 @@ impl<B: Backend> WindowControl<B> {
 
     fn list(&mut self, args: &ObserveArgs, query: Option<&str>, limit: usize, cancelled: &AtomicBool) -> Result<Value, Refusal> {
         let limits = Limits { cancelled, deadline: Instant::now() + OBSERVE_BUDGET };
-        let found = self.backend.call(json!({"op": "list", "include_offscreen": args.include_offscreen}), limits)?;
+        let found = self.backend.call(json!({"op": "list", "pid": args.pid, "include_offscreen": args.include_offscreen}), limits)?;
         let words: Vec<String> = query.unwrap_or_default().split_whitespace().map(str::to_lowercase).collect();
         let mut rows = Vec::new();
         let (mut size, mut hidden) = (0, 0);
@@ -568,6 +568,9 @@ impl<B: Backend> WindowControl<B> {
         let mut arguments = crate::advanced::key_event(&crate::chord::resolve(&chord, &self.backend.layout()).map_err(refused)?);
         if let Some(number) = step.element {
             let element = self.element(target, number, limits)?;
+            if element.secure {
+                return Err(Refusal::new(Code::SecureField, "Direct keyboard input to a password field is disabled. Focus a different element."));
+            }
             // Return in a field is an action many applications publish.
             let confirm = chord.key == crate::chord::Key::Code(crate::chord::RETURN) && !chord.modifiers.any() && element.actions.iter().any(|name| name == "AXConfirm");
             if confirm {
@@ -704,6 +707,9 @@ impl<B: Backend> WindowControl<B> {
         request["text_limit"] = json!(TEXT_LIMIT);
         if element.is_some() {
             request["key"] = json!(element);
+            if let Some(session) = self.sessions.get(&target.key()) {
+                request["epoch"] = json!(session.epoch);
+            }
         }
         let mut meta = self.backend.call(request, limits)?;
         let nodes: Vec<Node> = serde_json::from_value(meta["nodes"].take()).map_err(|_| Refusal::new(Code::WindowNotReadable, "The window returned elements that cannot be read."))?;

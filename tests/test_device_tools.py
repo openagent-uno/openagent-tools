@@ -40,7 +40,7 @@ def test_agent_in_chrome_sources_and_manifest_ship_with_device_tools() -> None:
     assert window_tools["computer_capture_window"].classification.value == "read_only"
     assert set(window_tools["computer_capture_window"].input_schema["required"]) == {"window_id", "pid"}
     assert "display_id" in window_tools["computer"].input_schema["properties"]
-    assert COMPUTER_CONTROL_MANIFEST.version == "0.1.7"
+    assert COMPUTER_CONTROL_MANIFEST.version == "0.2.0"
     assert (source / "host" / "browser-read.js").is_file()
 
 
@@ -79,7 +79,7 @@ def test_native_accessibility_tools_have_explicit_target_and_mutation_contracts(
 
 def test_advanced_sidecar_catalog_preserves_argument_classification():
     browser = {tool.name: tool for tool in AGENT_IN_CHROME_MANIFEST.tools}
-    assert AGENT_IN_CHROME_MANIFEST.version == "3.1.0"
+    assert AGENT_IN_CHROME_MANIFEST.version == "3.2.0"
     assert browser["browser_control"].classification_for({"action": "inventory"}).value == "read_only"
     assert browser["browser_control"].classification_for({"action": "request_takeover"}).value == "mutating"
     assert browser["browser_downloads"].classification_for({"action": "read"}).value == "read_only"
