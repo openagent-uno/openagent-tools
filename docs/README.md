@@ -119,6 +119,15 @@ capability-host and standalone composition packages from their own release
 manifests. Do not mix earlier integration wheelhouses that contain packages with
 the same beta version but different builds.
 
+The stable Python runtime set `v1.0.0` pairs Shell and Execution `1.0.0`.
+Install the exact pair from the same manifest. A host that releases idle
+machines should start a background command in a disposable directory and
+check `CapabilityHost.activity()` on the installed packages. The report
+must remain busy after the call returns and clear when the process exits.
+A shell package without activity reporting is unsuitable for idle release.
+The protocol, editor and filesystem wheels retain their previous bytes.
+Device and connector packages follow their own release schedules.
+
 Tools beta 10 publishes shell `1.0.0b6` and execution `1.0.0b6`. The shell
 server reports its running background shells through `activity()`, so a host
 that releases idle machines keeps one running while such a shell is alive.
