@@ -20,7 +20,7 @@ static NSDictionary *OWUncertain(NSString *code, NSString *message, NSString *se
 
 @interface OWSession : NSObject
 @property uint32_t windowID; @property pid_t pid; @property double started; @property NSUInteger epoch;
-@property id app; @property id window; @property NSString *binding; @property BOOL prepared;
+@property id app; @property id window; @property NSString *binding;
 @property NSMapTable *keys; @property NSMutableDictionary<NSNumber *, id> *elements; @property NSUInteger next;
 @property NSTimeInterval used;
 @end
@@ -58,6 +58,19 @@ static NSString *OWAppName(pid_t pid) { return [NSRunningApplication runningAppl
 static BOOL OWSameShape(CGRect a, CGRect b) { if (a.size.width < 1 || a.size.height < 1 || b.size.width < 1 || b.size.height < 1) return NO; double first = a.size.width / a.size.height, second = b.size.width / b.size.height; return fabs(first - second) <= 0.04 * MAX(first, second); }
 static CGRect OWRect(NSArray<NSNumber *> *numbers) { return numbers.count == 4 ? CGRectMake(numbers[0].doubleValue, numbers[1].doubleValue, numbers[2].doubleValue, numbers[3].doubleValue) : CGRectZero; }
 static NSArray *OWNumbers(CGRect rect) { return @[@(rect.origin.x), @(rect.origin.y), @(rect.size.width), @(rect.size.height)]; }
+// An accessible title can include the owning app name and a profile. Preserve
+// the entire window title. Never accept a generic prefix or infer the owner
+// from page text. Only exact geometry can use this alternate spelling.
+static BOOL OWTitleMatches(NSDictionary *element, NSString *title, BOOL reduced) {
+    NSString *accessible = element[@"title"], *owner = element[@"owner"];
+    if ([accessible isEqual:title]) return YES;
+    if (reduced || !owner.length || !title.length || ![accessible hasPrefix:title]) return NO;
+    NSString *decorated = [NSString stringWithFormat:@"%@ - %@", title, owner];
+    if ([accessible isEqual:decorated]) return YES;
+    NSString *profile = [decorated stringByAppendingString:@" - "];
+    return accessible.length > profile.length && [accessible hasPrefix:profile];
+}
+
 // AX and the window server can omit different windows or list them in a
 // different order. Only bind a unique pair. Never use a list position as proof.
 static NSDictionary *OWMatch(NSNumber *number, NSArray<NSDictionary *> *ax, NSArray<NSDictionary *> *cg) {
@@ -78,7 +91,7 @@ static NSDictionary *OWMatch(NSNumber *number, NSArray<NSDictionary *> *ax, NSAr
             if (reduced) {
                 if (frame.size.width >= candidate.size.width * 0.95 || frame.size.height >= candidate.size.height * 0.95 || !OWSameShape(candidate, frame)) continue;
             } else if (!OWSame(candidate, frame)) continue;
-            if (title.length && ![ax[i][@"title"] isEqual:title]) continue;
+            if (title.length && !OWTitleMatches(ax[i], title, reduced)) continue;
             if (match != NSNotFound) return ambiguous;
             match = i;
         }
@@ -90,7 +103,7 @@ static NSDictionary *OWMatch(NSNumber *number, NSArray<NSDictionary *> *ax, NSAr
             if ([window[@"number"] isEqual:number]) continue;
             CGRect other = OWRect(window[@"frame"]);
             if (reduced ? !OWSameShape(other, candidate) : !OWSame(other, candidate)) continue;
-            if (!title.length || ![window[@"title"] length] || [window[@"title"] isEqual:title]) return ambiguous;
+            if (!title.length || ![window[@"title"] length] || OWTitleMatches(ax[match], window[@"title"], reduced)) return ambiguous;
         }
         return @{@"index": @(match), @"binding": reduced ? @"shape" : @"geometry"};
     }
@@ -98,12 +111,33 @@ static NSDictionary *OWMatch(NSNumber *number, NSArray<NSDictionary *> *ax, NSAr
 }
 // Find the accessibility element of a window through public attributes only.
 static NSDictionary *OWBind(OWSession *session, NSDictionary *info, OWRequest request) {
+    // Some applications expose their window tree only after AX is enabled.
+    // Request it once, on the identified process, before resolving AXWindows.
+    if (AXUIElementSetAttributeValue(OWRef(session.app), CFSTR("AXManualAccessibility"), kCFBooleanTrue) == kAXErrorSuccess) {
+        NSTimeInterval until = OWNow() + 0.25;
+        while (OWNow() < until && !OWStop(request)) usleep(10000);
+    }
+    if (OWStop(request)) return OWError(@"time_budget", @"The window could not be identified in time. Observe again.");
     AXError status; NSArray *windows = OWGet(session.app, @"AXWindows", &status);
     if (status == kAXErrorCannotComplete) return OWError(@"app_not_responding", @"The application did not answer in time. Wait, then observe again.");
     NSMutableArray *elements = [NSMutableArray new], *ax = [NSMutableArray new], *cg = [NSMutableArray new]; BOOL listed = NO;
-    for (id window in [windows isKindOfClass:NSArray.class] ? windows : @[]) { CGRect frame; if (OWStop(request)) return OWError(@"time_budget", @"The window could not be identified in time. Observe again."); if (!OWIsElement(window) || !OWFrame(window, &frame)) continue; [elements addObject:window]; [ax addObject:@{@"frame": OWNumbers(frame), @"title": OWText(OWGet(window, @"AXTitle", NULL)) ?: @""}]; }
-    for (NSDictionary *other in OWWindows(kCGWindowListOptionAll, kCGNullWindowID)) if ([other[(id)kCGWindowOwnerPID] intValue] == session.pid && [other[(id)kCGWindowLayer] intValue] == [info[(id)kCGWindowLayer] intValue]) { if ([other[(id)kCGWindowNumber] unsignedIntValue] == session.windowID) listed = YES; [cg addObject:@{@"number": other[(id)kCGWindowNumber], @"frame": OWNumbers(OWBounds(other)), @"title": other[(id)kCGWindowName] ?: @""}]; }
-    if (!listed) [cg addObject:@{@"number": @(session.windowID), @"frame": OWNumbers(OWBounds(info)), @"title": info[(id)kCGWindowName] ?: @""}];
+    NSString *owner = OWAppName(session.pid);
+    if (!owner.length) owner = OWText(info[(id)kCGWindowOwnerName]) ?: @"";
+    for (id window in [windows isKindOfClass:NSArray.class] ? windows : @[]) {
+        CGRect frame;
+        if (OWStop(request)) return OWError(@"time_budget", @"The window could not be identified in time. Observe again.");
+        if (!OWIsElement(window)) continue;
+        AXUIElementSetMessagingTimeout(OWRef(window), OWTimeout(request, 0.5));
+        if (!OWFrame(window, &frame)) continue;
+        [elements addObject:window];
+        [ax addObject:@{@"frame": OWNumbers(frame), @"owner": owner, @"title": OWText(OWGet(window, @"AXTitle", NULL)) ?: @""}];
+    }
+    for (NSDictionary *other in OWWindows(kCGWindowListOptionAll, kCGNullWindowID)) {
+        if ([other[(id)kCGWindowOwnerPID] intValue] != session.pid || [other[(id)kCGWindowLayer] intValue] != [info[(id)kCGWindowLayer] intValue]) continue;
+        if ([other[(id)kCGWindowNumber] unsignedIntValue] == session.windowID) listed = YES;
+        [cg addObject:@{@"number": other[(id)kCGWindowNumber], @"frame": OWNumbers(OWBounds(other)), @"title": other[(id)kCGWindowName] ?: @""}];
+    }
+    if (!listed) return OWError(@"window_not_found", @"The window disappeared during observation. List windows again.");
     NSDictionary *match = OWMatch(@(session.windowID), ax, cg); if (match[@"error"]) return match;
     session.window = elements[[match[@"index"] unsignedIntegerValue]]; session.binding = match[@"binding"]; return nil;
 }
@@ -126,7 +160,14 @@ static id OWSessionFor(NSDictionary *a, OWRequest request, NSDictionary **error,
         session = [OWSession new]; session.windowID = identifier; session.pid = pid; session.started = started; session.epoch = ++OWEpoch; session.next = 1;
         session.app = CFBridgingRelease(AXUIElementCreateApplication(pid)); session.keys = [NSMapTable strongToStrongObjectsMapTable]; session.elements = [NSMutableDictionary new];
         AXUIElementSetMessagingTimeout(OWRef(session.app), OWTimeout(request, 0.5));
-        *error = OWBind(session, info, request); if (*error) { [OWSessions removeObjectForKey:key]; return nil; }
+        *error = OWBind(session, info, request);
+        // AX and WindowServer publish title changes asynchronously. Retry only
+        // a missing match, before input, with fresh lists and the same owner.
+        if ([(*error)[@"error"][@"code"] isEqual:@"window_not_readable"] && !OWStop(request)) {
+            usleep(100000);
+            if (!OWStop(request) && OWStarted(pid) == started) *error = OWBind(session, info, request);
+        }
+        if (*error) { [OWSessions removeObjectForKey:key]; return nil; }
         if (OWSessions.count >= 32) { NSString *oldest = nil; for (NSString *name in OWSessions) if (!oldest || OWSessions[name].used < OWSessions[oldest].used) oldest = name; [OWSessions removeObjectForKey:oldest]; }
         OWSessions[key] = session;
     }
@@ -172,7 +213,6 @@ static BOOL OWNeedsActions(NSString *role) { static NSSet *roles; static dispatc
 // Breadth first, so a limit keeps the whole window at less depth rather than
 // one corner of it. Output is in reading order with parents first.
 static NSDictionary *OWTree(NSDictionary *a, OWSession *session, NSDictionary *info, OWRequest request) {
-    if (!session.prepared) { session.prepared = YES; if (AXUIElementSetAttributeValue(OWRef(session.app), CFSTR("AXManualAccessibility"), kCFBooleanTrue) == kAXErrorSuccess) usleep(250000); }
     id root = session.window; if ([a[@"key"] isKindOfClass:NSNumber.class]) { root = session.elements[a[@"key"]]; if (!root) return OWError(@"element_not_found", @"This number was never shown for this window."); }
     BOOL everything = [a[@"include_offscreen"] boolValue]; NSUInteger limit = MIN((NSUInteger)8000, MAX((NSUInteger)1, [a[@"max_nodes"] unsignedIntegerValue])), textLimit = MAX((NSUInteger)100, [a[@"text_limit"] unsignedIntegerValue]), count = 0, unreadable = 0;
     // The application's own frame: the window server reports a reduced one while

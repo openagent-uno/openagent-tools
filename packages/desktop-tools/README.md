@@ -5,6 +5,12 @@ and process cancellation. Hosts inject verified process launch configurations an
 authenticated principals. Importing this package starts no process and grants no
 access. It defines no account, enrollment, UI or sharing policy.
 
+Await `ComputerExecutor.start()` before dispatch. Until the first successful
+native handshake all operations reject with `computer_disconnected`, including
+file and shell requests. Once connected, a native helper restart leaves
+independent operations available. Calling `stop()` closes access until the
+next successful start.
+
 Native desktop requests use the versioned `openagent-desktop/1` adapter of the
 canonical computer-control sidecar (`--desktop-stdio`). File and shell execution
 and native/browser resource ownership are implemented here, never copied into

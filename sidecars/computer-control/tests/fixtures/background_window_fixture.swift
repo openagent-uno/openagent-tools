@@ -21,9 +21,17 @@ final class Surface: NSView {
     override func scrollWheel(with event: NSEvent) { scroll += Double(event.scrollingDeltaY) }
 }
 
+// Browser-style AX captions can differ from the title in the window list.
+final class FixtureWindow: NSWindow {
+    var decorated = false
+    override func accessibilityTitle() -> String? {
+        decorated ? title + " - " + ProcessInfo.processInfo.processName : super.accessibilityTitle()
+    }
+}
+
 final class Background: NSObject, NSApplicationDelegate, NSTableViewDataSource {
     let title: String, output: URL, control: URL
-    var window: NSWindow!, twin: NSWindow!
+    var window: FixtureWindow!, twin: FixtureWindow!
     let field = NSTextField(frame: NSRect(x: 20, y: 380, width: 260, height: 24))
     let twinField = NSTextField(frame: NSRect(x: 20, y: 60, width: 260, height: 24))
     let name = NSTextField(labelWithString: "Recipient")
@@ -89,8 +97,8 @@ final class Background: NSObject, NSApplicationDelegate, NSTableViewDataSource {
         Timer.scheduledTimer(withTimeInterval: 120, repeats: false) { _ in NSApp.terminate(nil) }
         tick()
     }
-    func make(_ title: String) -> NSWindow {
-        let value = NSWindow(contentRect: NSRect(x: 60, y: 120, width: 520, height: 440), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+    func make(_ title: String) -> FixtureWindow {
+        let value = FixtureWindow(contentRect: NSRect(x: 60, y: 120, width: 520, height: 440), styleMask: [.titled, .closable], backing: .buffered, defer: false)
         value.title = title; value.isReleasedWhenClosed = false; value.orderBack(nil); return value
     }
     func applicationDidBecomeActive(_ notification: Notification) { activations += 1 }
@@ -107,6 +115,11 @@ final class Background: NSObject, NSApplicationDelegate, NSTableViewDataSource {
             lastCommand = line
             let command = line.split(separator: " ").last.map(String.init) ?? ""
             if command == "quit" { NSApp.terminate(nil) }
+            if command == "decorate" {
+                window.decorated = true
+                twin?.decorated = true
+                twin?.title = title + " twin"
+            }
             if command == "move" {
                 // Every move goes to a new place and changes the title.
                 let first = window.frame.origin.x != 90

@@ -22,7 +22,7 @@
 - [Using the kernel, clients, tools and runners](USAGE.md)
 
 
-- [One window in the background](native-accessibility.md) covers macOS text observations and actions in Device Tools 1.0.0. [Browser controls](../sidecars/agent-in-chrome/README.md) cover document-bound references, compact text and change reports in Agent in Chrome 3.2.0. Each host must ship the matching helpers.
+- [One window in the background](native-accessibility.md) covers macOS text observations and actions in Device Tools 1.0.1. [Browser controls](../sidecars/agent-in-chrome/README.md) cover document-bound references, compact text and change reports in Agent in Chrome 3.2.0. Each host must ship the matching helpers.
 
 - [Native X11 typing: published Linux x64 component0.1.3 and native regression](native-x11-typing.md)
 - [Gmail central technical qualification](central-gmail-qualification-2026-10-22.md) — seven-operation composite evidence, corrected attachment limits and Google review still pending; general availability remains disabled.

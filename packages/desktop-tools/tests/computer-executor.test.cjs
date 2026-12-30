@@ -81,6 +81,33 @@ test('a missing screen permission is checked by a new helper next time',posix,as
  }finally{f.close();}
 });
 
+test('an absent helper leaves shell and file operations disconnected',async()=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'openagent-missing-'));
+ const executor=new ComputerExecutor(path.join(root,'missing'));
+ try{
+  await assert.rejects(executor.start(),/computer_helper_not_packaged/);
+  await assert.rejects(executor.invoke({tool:'shell',args:{command:'echo probe'}}),/computer_disconnected/);
+  await assert.rejects(executor.invoke({tool:'write_file',args:{path:path.join(root,'probe'),text:'probe'}}),/computer_disconnected/);
+  assert.deepEqual(fs.readdirSync(root),[]);
+ }finally{executor.stop();fs.rmSync(root,{recursive:true,force:true});}
+});
+
+test('the first handshake must finish before dispatch and stop cancels it',posix,async()=>{
+ const f=fixture();try{
+  const startup=f.executor.start();
+  const early=assert.rejects(f.executor.invoke({tool:'read_file',args:{path:f.binary}}),/computer_disconnected/);
+  await Promise.all([startup,early]);
+  f.executor.stop();
+  const rejected=assert.rejects(f.executor.start());
+  f.executor.stop();
+  await rejected;
+  await assert.rejects(f.executor.invoke({tool:'shell',args:{command:'true'}}),/computer_disconnected/);
+  await Promise.all([f.executor.start(),f.executor.start()]);
+  assert.equal((await f.call({action:'monitors',n:1})).n,1);
+  assert.deepEqual(f.sent('click'),[]);
+ }finally{f.close();}
+});
+
 test('stop is final until the host starts again',posix,async()=>{
  const f=fixture();try{
   await assert.rejects(f.call({action:'monitors'}),/computer_disconnected/);await f.executor.start();f.executor.stop();

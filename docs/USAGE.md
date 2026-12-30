@@ -87,6 +87,10 @@ to select compatible binaries/runtime inputs. Register them through the public
 host adapter; do not use consumer-local copies. The browser sidecar speaks MCP
 and controls a dedicated browser over CDP. Browser download/provisioning,
 system permissions, device consent and operator approvals are separate actions.
+Hosts can include `openagent_device_tools.guidance.DEVICE_OPERATION_GUIDANCE`
+with their device catalog. This gives direct and mapped calls the same guidance
+on selecting the host, working in the background and checking uncertain effects.
+The host must still enforce authorization and target binding.
 See [browser](browser-advanced.md), [native controls](native-controls-advanced.md)
 and [native accessibility](native-accessibility.md). Source tests are not a signed
 installer or live GUI acceptance.

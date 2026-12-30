@@ -16,6 +16,19 @@ from openagent_device_tools import (
 from openagent_device_tools._version import __version__
 
 
+def test_device_guidance_preserves_target_and_background_policy() -> None:
+    from openagent_device_tools.guidance import DEVICE_OPERATION_GUIDANCE as guidance
+
+    for term in ("computers_execute", "same host", "generations", "taking focus", "background", "compact",
+                 "dedicated profile", "unknown", "before retrying", "Never repeat a completed step"):
+        assert term in guidance
+    assert AGENT_IN_CHROME_MANIFEST.name in guidance
+    for name in ("computer_observe", "computer_act"):
+        tool = COMPUTER_CONTROL_MANIFEST.tool(name)
+        assert tool.name in guidance
+        assert {"pid", "window_id"} <= tool.input_schema["properties"].keys()
+
+
 def test_device_tools_bundle_version_matches_package_release() -> None:
     project = Path(__file__).resolve().parents[1] / "packages/device-tools/pyproject.toml"
     assert __version__ == tomllib.loads(project.read_text(encoding="utf-8"))["project"]["version"]
@@ -40,7 +53,7 @@ def test_agent_in_chrome_sources_and_manifest_ship_with_device_tools() -> None:
     assert window_tools["computer_capture_window"].classification.value == "read_only"
     assert set(window_tools["computer_capture_window"].input_schema["required"]) == {"window_id", "pid"}
     assert "display_id" in window_tools["computer"].input_schema["properties"]
-    assert COMPUTER_CONTROL_MANIFEST.version == "0.2.0"
+    assert COMPUTER_CONTROL_MANIFEST.version == "0.2.1"
     assert (source / "host" / "browser-read.js").is_file()
 
 

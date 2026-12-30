@@ -1,8 +1,15 @@
 """Reusable device-operation guidance, independent of host identity and UI."""
 DEVICE_OPERATION_GUIDANCE = (
-    "Use the exact discovered destination and generation for all operations. "
-    "Do not substitute a server environment, another device, or another generation. "
+    "Use the exact discovered destination and generation, including through computers_execute if available. "
+    "Confirm the host and OS before acting. A server desktop is separate from a connected device. "
+    "Keep subagents on the same host. Never reuse IDs or references across hosts or generations. "
+    "Ask before switching devices, taking focus or using global input. "
+    "For web work prefer agent-in-chrome on that host, background tabs, compact text and same-document references. "
+    "Its dedicated profile does not share the user's existing sign-ins. "
+    "For an existing macOS window prefer computer_observe then computer_act in background with its window_id and pid. "
+    "If text is insufficient, capture only that window. "
     "Discover displays before pointer input and inspect the chosen display before using coordinates. "
     "Resolve paths on that device, preserve existing files and verify results on the same host. "
+    "If an effect is unknown, check the original target before retrying. Never repeat a completed step. "
     "Connectivity, generations and device paths are ephemeral execution context, not a persistent computer profile."
 )

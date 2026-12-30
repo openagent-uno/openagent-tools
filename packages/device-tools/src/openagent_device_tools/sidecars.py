@@ -38,7 +38,7 @@ _COMPUTER_ACTION_CLASSIFICATIONS = {
 
 COMPUTER_CONTROL_MANIFEST = ServerManifest(
     name="computer-control",
-    version="0.2.0",
+    version="0.2.1",
     instructions=(
         "Mouse, keyboard, screenshot and screen recording control on the current client "
         "computer. The signed sidecar may require OS Accessibility and Screen Recording access."

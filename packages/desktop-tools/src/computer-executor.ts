@@ -153,7 +153,7 @@ type NativeRequest = {
 export class ComputerExecutor {
   private child: ChildProcessWithoutNullStreams | null = null;
   private starting: Promise<void> | null = null;
-  /** The host wants this executor available; only stop() clears it. */
+  /** The first helper completed its handshake. Only stop() clears this. */
   private running = false;
   private buffer = "";
   /** The protocol is sequential: one request is with the helper at a time. */
@@ -209,7 +209,6 @@ export class ComputerExecutor {
   }
 
   start(): Promise<void> {
-    this.running = true;
     return this.ensureHelper();
   }
 
@@ -274,6 +273,9 @@ export class ComputerExecutor {
       ) {
         throw new Error("computer_helper_protocol_mismatch");
       }
+      // A late hello must not reopen an executor stopped by the host.
+      if (this.child !== child) throw new Error("computer_disconnected");
+      this.running = true;
     } catch (error) {
       this.retire(child);
       throw error;

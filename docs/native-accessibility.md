@@ -1,7 +1,7 @@
 # Native accessibility: one window in the background
 
 Two generations of tools share this implementation. `computer_observe` and
-`computer_act` (Device Tools 1.0.0, computer-control 0.2.0) read and operate one window
+`computer_act` (Device Tools 1.0.1, computer-control 0.2.1) read and operate one window
 as text, in the background, several steps at a time. The single-use snapshot
 tools described [further down](#native-accessibility-snapshots-and-actions) keep
 their names and arguments for existing hosts. All of them are macOS only; on Windows
@@ -113,7 +113,12 @@ Codes: `invalid_arguments`, `invalid_key`, `unsupported_platform`,
 
 The window server id is matched once to an accessibility window through public
 attributes. A matching frame and title must identify a unique pair in both
-inventories. If macOS withholds the title, a unique frame is sufficient. A
+inventories. The helper requests Accessibility before looking up windows.
+Some apps append their name and a profile to the accessible title. With
+matching geometry, the helper accepts the full title followed by the owning
+app name supplied by macOS, with an optional profile. It rejects collisions
+with literal titles in either inventory and never chooses by list position.
+If macOS withholds the title, a unique frame is sufficient. A
 reduced window (window overview, stage strip) also needs a matching title
 and shape. When two windows cannot be distinguished, the helper refuses
 the request with `window_ambiguous` even if both appear in the same order.
@@ -124,7 +129,10 @@ process and its start time are the identity.
 
 `tests/background_window.py` starts `tests/fixtures/background_window_fixture.swift`,
 an owned accessory application that never activates, and drives it over both
-protocols. It sends no global input and requests no permission.
+protocols. It sends no global input and requests no permission. The fixture
+includes two overlapping windows whose accessible titles have the app name
+appended. It first checks that indistinguishable windows get no input, then
+gives the windows different titles and verifies the selected form.
 
 ```sh
 cd sidecars/computer-control
@@ -149,7 +157,7 @@ applications, macOS 12–14, a signed bundle and any real third-party applicatio
 
 # Native accessibility snapshots and actions
 
-Source candidate, 30 October 2026: device-tools `1.0.0b5`, native
+Source candidate, 30 October 2026: device-tools `1.0.1b5`, native
 computer-control `0.1.4`. This adds original OpenAgent implementations of native
 accessibility observation and element actions. The behavioral comparison used
 installed desktop client interfaces; no third-party implementation was copied.

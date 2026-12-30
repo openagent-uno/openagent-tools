@@ -166,6 +166,28 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
+    fn app_decorated_ax_titles_still_require_a_unique_pair() {
+        let cg = |number, title: &str| json!({"number": number, "frame": [100, 100, 500, 300], "title": title});
+        let ax = |title: &str| json!({"frame": [100, 100, 500, 300], "title": title, "owner": "Example Browser"});
+        let pair = json!([cg(10, "One"), cg(11, "Two")]);
+        let one = ax("One - Example Browser");
+        let two = ax("Two - Example Browser - Work");
+        assert_eq!(matched(10, json!([two, one]), pair.clone()), Ok((1, "geometry".into())));
+        assert_eq!(matched(11, json!([two, one]), pair.clone()), Ok((0, "geometry".into())));
+        assert_eq!(matched(10, json!([two]), pair.clone()), Err(Code::WindowNotReadable));
+        assert_eq!(matched(10, json!([ax("One - Example Browser Fake")]), pair.clone()), Err(Code::WindowNotReadable));
+        assert_eq!(matched(10, json!([ax("One - Different Owner")]), pair.clone()), Err(Code::WindowNotReadable));
+        // A tab can have a literal title equal to another tab's decorated title.
+        let collision = json!([cg(10, "One"), cg(11, "One - Example Browser")]);
+        for id in [10, 11] {
+            assert_eq!(matched(id, json!([one]), collision.clone()), Err(Code::WindowAmbiguous));
+        }
+        assert_eq!(matched(10, json!([one, ax("One")]), pair.clone()), Err(Code::WindowAmbiguous));
+        assert_eq!(matched(10, json!([one]), json!([cg(10, "One"), cg(11, "")])), Err(Code::WindowAmbiguous));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
     fn a_window_shown_reduced_is_still_found_but_never_guessed() {
         use serde_json::json;
         // Measured: a 520 by 468 window reported as 124 by 112.
