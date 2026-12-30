@@ -258,6 +258,13 @@ button "Archive" [br4_30]
   `wrong_tab_ref` in another tab. Numbers are never reused for other elements.
 - Frames (also from other sites) and shadow roots, open or closed, appear in
   place. Their refs work in `computer`, `form_input` and `read_page(ref_id=...)`.
+- On the dedicated profile, use a bracketed page ref directly in the same tab.
+  For the textbox above, call `form_input` with `ref: "br4_8"` and the new
+  `value`. For the button, call `computer` with `action: "left_click"` and
+  `ref: "br4_30"`. Both calls require the same `tabId`.
+- `browser_action` and `browser_upload` accept a `locator` or the
+  `element_ref` returned by `browser_locate`. Bracketed page refs in an
+  observation are separate, even when the observation follows `browser_action`.
 - Passwords, one-time codes and card data are shown only as filled or empty.
   Other field values are shown.
 - Nothing is cut silently. The last lines say how many controls and text lines

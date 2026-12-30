@@ -13,6 +13,26 @@ const json = async (page, name, args) => {
   return result.structuredContent;
 };
 
+test('compact page refs and browser_locate handles stay separate in the same tab', { skip: !binary, timeout: 60000 }, async (t) => {
+  const site = await pages(t, { '/': '<label>Colour <input></label>' });
+  const page = await browser(t);
+  const tabId = await page.open();
+  const view = await page.ok('navigate', { tabId, url: site.url(), observe: 'compact' });
+  const ref = view.match(/textbox "Colour".*?\[(\w+_\d+)\]/)?.[1];
+  assert.ok(ref);
+  const failed = await page.call('browser_action', { tabId, action: 'fill', element_ref: ref, value: 'blue' });
+  assert.equal(failed.structuredContent.error.code, 'wrong_element_target');
+  assert.match(page.textOf(failed), /browser_locate/);
+  assert.match(page.textOf(failed), /form_input/);
+  const value = () => page.evaluate(tabId, 'document.querySelector("input").value');
+  assert.equal(await value(), '');
+  await page.ok('form_input', { tabId, ref, value: 'blue' });
+  assert.equal(await value(), 'blue');
+  const found = await json(page, 'browser_locate', { tabId, locator: { label: 'Colour' } });
+  await json(page, 'browser_action', { tabId, action: 'fill', element_ref: found.matches[0].element_ref, value: 'green' });
+  assert.equal(await value(), 'green');
+});
+
 test('semantic tools work when the browser is reached through pipes', { skip: !binary || process.platform === 'win32', timeout: 90000 }, async (t) => {
   let site;
   site = await pages(t, {

@@ -40,6 +40,13 @@ timeout ends only that operation: no further input is sent, and the connection,
 the other tabs and all handles stay valid. Already dispatched external effects
 cannot be undone and are never replayed automatically.
 
+Pass exactly one `locator` or a current `matches[i].element_ref` from
+`browser_locate` to `browser_action` or `browser_upload`. Keep the same
+browser, tab, frame and document. A bracketed page ref such as `[br4_8]`
+in an observation belongs to the page view. On the dedicated profile use
+`form_input` or `computer` with `ref: "br4_8"` and the same `tabId`. For
+another browser profile keep its `browser_id` and use the locator tools.
+
 `browser_action`, `browser_upload` and `browser_file_chooser` also return
 `observation`, `settled`, `navigated` and, if one is open, `dialog`, as described in the
 [sidecar guide](../sidecars/agent-in-chrome/README.md#what-an-action-returns).

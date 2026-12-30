@@ -68,7 +68,7 @@
       },
       {
         "classification": "mutating",
-        "description": "Open URL in the exact tab, or navigate back/forward. Returns the loaded page as text with refs, or why it did not load. observe:\"compact\" does not wait for images.",
+        "description": "Open URL in the exact tab or go back/forward. Returns page text with [ref] for form_input and computer, or a load error. observe:\"compact\" does not wait for images.",
         "input_schema": {
           "$schema": "http://json-schema.org/draft-07/schema#",
           "properties": {
@@ -297,7 +297,7 @@
       },
       {
         "classification": "mutating",
-        "description": "Fill a field, select an option or toggle a checkbox by its ref. Returns what changed.",
+        "description": "Fill a field, select an option or toggle a checkbox using a page [ref] from navigate, read_page or find. Returns what changed.",
         "input_schema": {
           "$schema": "http://json-schema.org/draft-07/schema#",
           "properties": {
@@ -372,7 +372,7 @@
       },
       {
         "classification": "read_only",
-        "description": "Page as text with refs, frames included. Prefer filter:\"compact\": controls with values, headings, status and text in the viewport. Use interactive for all controls or all for the full tree. A cut result says what is missing and how to get it.",
+        "description": "Page as text with [ref] for form_input and computer, frames included. Prefer filter:\"compact\": controls with values, headings, status and text in the viewport. Use interactive for all controls or all for the full tree. A cut result says what is missing and how to get it.",
         "input_schema": {
           "$schema": "http://json-schema.org/draft-07/schema#",
           "properties": {
@@ -721,7 +721,7 @@
       },
       {
         "classification": "read_only",
-        "description": "Find semantic or CSS locators with bounded attached/visible/hidden/detached waits. Returns document-bound opaque element refs; never chooses the first ambiguous match.",
+        "description": "Find semantic or CSS locators with bounded attached/visible/hidden/detached waits. Returns document-bound element_ref handles for browser_action and browser_upload.",
         "input_schema": {
           "$schema": "http://json-schema.org/draft-07/schema#",
           "properties": {
@@ -791,7 +791,7 @@
       },
       {
         "classification": "mutating",
-        "description": "Click, fill, press, select or hover on one exact ref or locator with bounded waits, and report what changed. Pins the actual element and document; no mutation replay after cancellation or uncertain execution.",
+        "description": "Click, fill, press, select or hover by locator or element_ref from browser_locate. For [ref] in dedicated page text use form_input or computer. Reports changes. Pins the element and document with bounded waits. Never replay uncertain actions.",
         "input_schema": {
           "$schema": "http://json-schema.org/draft-07/schema#",
           "properties": {
@@ -888,7 +888,7 @@
       },
       {
         "classification": "mutating",
-        "description": "Set files on one exact file-input element. Inline base64 payloads or absolute paths within host-configured upload roots only; at most 10 files and 32 MiB total.",
+        "description": "Set files on one file input by locator or element_ref from browser_locate. Inline base64 or absolute paths under host-configured roots only. Up to 10 files and 32 MiB total.",
         "input_schema": {
           "$schema": "http://json-schema.org/draft-07/schema#",
           "properties": {

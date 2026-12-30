@@ -1144,7 +1144,7 @@ server.tool(
 
 server.tool(
   "navigate",
-  'Open URL in the exact tab, or navigate back/forward. Returns the loaded page as text with refs, or why it did not load. observe:"compact" does not wait for images.',
+  'Open URL in the exact tab or go back/forward. Returns page text with [ref] for form_input and computer, or a load error. observe:"compact" does not wait for images.',
   { url: z.string().describe('URL, or "back"/"forward".'), tabId: tabIdParam, observe },
   (a, extra) => callTool("navigate", a, extra),
 );
@@ -1193,7 +1193,7 @@ server.tool(
 
 server.tool(
   "form_input",
-  "Fill a field, select an option or toggle a checkbox by its ref. Returns what changed.",
+  "Fill a field, select an option or toggle a checkbox using a page [ref] from navigate, read_page or find. Returns what changed.",
   { observe, ref: z.string().describe("Element ref."), value: z.union([z.string(), z.boolean(), z.number()]).describe("Value to set."), tabId: tabIdParam },
   (a, extra) => callTool("form_input", a, extra),
 );
@@ -1212,7 +1212,7 @@ server.tool(
 
 server.tool(
   "read_page",
-  'Page as text with refs, frames included. Prefer filter:"compact": controls with values, headings, status and text in the viewport. Use interactive for all controls or all for the full tree. A cut result says what is missing and how to get it.',
+  'Page as text with [ref] for form_input and computer, frames included. Prefer filter:"compact": controls with values, headings, status and text in the viewport. Use interactive for all controls or all for the full tree. A cut result says what is missing and how to get it.',
   {
     tabId: tabIdParam,
     filter: z.enum(["interactive", "all", "compact"]).optional().describe('Defaults to "all".'),

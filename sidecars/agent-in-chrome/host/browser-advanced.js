@@ -285,7 +285,11 @@ export class AdvancedBrowser {
       if (located.matches.length !== 1) fail('multiple_matches', 'Action requires exactly one matching element.', { count: located.matches.length });
       record = this.elements.get(located.matches[0].element_ref);
     }
-    if (!record || record.frame !== frame) fail('wrong_element_target', 'Element reference is stale or belongs to another frame/tab/browser.');
+    if (!record || record.frame !== frame) {
+      const pageHint = this.slot.id === 'dedicated' && args.action
+        ? ' For [ref] in page text use form_input to fill or computer to click with ref in the same tab.' : '';
+      fail('wrong_element_target', 'Use a locator or a current element_ref from browser_locate in this exact browser, tab and frame.' + pageHint);
+    }
     this.validFrame(frame);
     if (!await this.bounded(frame.pageRecord, () => record.handle.evaluate((el) => el.isConnected), signal)) fail('detached_element', 'Element was detached; locate it again.');
     return record;

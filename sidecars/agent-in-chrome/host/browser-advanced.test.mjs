@@ -283,6 +283,12 @@ test('actual MCP takeover/permissions require one-use host approval; explicit br
   assert.equal(capabilities.browsers.length, 2);
   const secondary = await f.call('browser_control', { browser_id: 'secondary', action: 'attach' });
   assert.ok(secondary.tabs.length);
+  await assert.rejects(f.call('browser_action', { browser_id: 'secondary', tabId: secondary.tabs[0].tabId, element_ref: 'abc_1', action: 'fill', value: 'blue' }), (error) => {
+    assert.equal(error.code, 'wrong_element_target');
+    assert.match(error.message, /browser_locate/);
+    assert.doesNotMatch(error.message, /form_input|computer/);
+    return true;
+  });
   const main = (await f.call('browser_frames', { tabId: f.tabId })).frames.find((frame) => frame.parent_ref === null);
   await assert.rejects(f.call('browser_action', { browser_id: 'secondary', tabId: secondary.tabs[0].tabId, frame_ref: main.frame_ref, locator: { text: 'x' }, action: 'click' }), /frame/i);
   await assert.rejects(f.call('browser_control', { browser_id: 'unknown', action: 'attach' }), /browser_not_configured/);
